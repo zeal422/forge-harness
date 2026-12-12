@@ -148,7 +148,16 @@ export function decryptJson<T>(payload: string): T {
     if (!ivPart || !tagPart || !dataPart) {
       throw new Error('Invalid encrypted payload.');
     }
-    return open(getLegacyKey(), ivPart, tagPart, dataPart);
+    try {
+      return open(getLegacyKey(), ivPart, tagPart, dataPart);
+    } catch (error) {
+      // A v1 row sealed under the generated file key must stay readable after
+      // an env secret is configured later, when the legacy key above resolves
+      // to the SHA-256 of that secret instead. Try the file key before giving up.
+      const fileKey = keyFromFile();
+      if (fileKey.equals(getLegacyKey())) throw error;
+      return open(fileKey, ivPart, tagPart, dataPart);
+    }
   }
   throw new Error('Invalid encrypted payload.');
 }

@@ -95,6 +95,19 @@ describe('provider credential crypto', () => {
     resetCryptoCache();
   });
 
+  it('still decrypts file-key v1 rows after an env secret is set later', () => {
+    delete process.env.FORGE_SECRET_KEY;
+    resetCryptoCache();
+    const payload = { kind: 'api-key', apiKey: 'sk-file-key' };
+    const encrypted = encryptJson(payload);
+    expect(encrypted).toMatch(/^v1:/);
+    process.env.FORGE_SECRET_KEY = 'later-secret';
+    resetCryptoCache();
+    expect(decryptJson<typeof payload>(encrypted)).toEqual(payload);
+    delete process.env.FORGE_SECRET_KEY;
+    resetCryptoCache();
+  });
+
   it('refuses v2 payloads when the env secret is missing', () => {
     process.env.FORGE_SECRET_KEY = 'test-secret';
     resetCryptoCache();

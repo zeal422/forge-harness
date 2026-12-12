@@ -10,7 +10,7 @@ Forge is a full-stack LLM harness for coding tasks: a tool registry, a permissio
 | [Tools](./tools.md)                         | The 12 built-in tools: arguments, risks, output shape and limits                      |
 | [Permissions & security](./permissions.md)  | Permission modes, approval flow, sandboxing and threat model                          |
 | [Providers, BYOK & OAuth](./providers.md)   | Multi-provider setup, API keys, environment fallbacks, OAuth login                    |
-| [Development](./development.md)             | Running, testing, coverage thresholds, e2e, linting, CI and configuration             |
+| [Development](./development.md)             | Running, testing, coverage thresholds, e2e, linting and configuration                 |
 | [Research](./research/harness-landscape.md) | Comparison with opencode, Claude Code, Codex CLI and Gemini CLI, gap list and roadmap |
 
 ## Quick links
@@ -18,4 +18,4 @@ Forge is a full-stack LLM harness for coding tasks: a tool registry, a permissio
 - Getting started: `bun install && bun run dev`, then open the app on port 3000.
 - Adding a provider key: open the **Providers** modal in the sidebar, paste a key, hit **Save**. Keys are encrypted with AES-256-GCM before they touch the database (see [providers](./providers.md)).
 - Changing how much the agent can do without asking: switch the permission mode in the composer (`auto`, `default` or `plan`; see [permissions](./permissions.md)).
-- Test everything: `bun run verify` runs typecheck, ESLint, Prettier and the full Vitest suite with enforced coverage thresholds (see [development](./development.md)).
+- Test everything: `bun run check` runs verify (architecture guard, typecheck, ESLint, Prettier, full Vitest suite with enforced coverage thresholds) plus the production build (see [development](./development.md)).

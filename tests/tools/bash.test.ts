@@ -108,6 +108,10 @@ describe('bash tool', () => {
 
   it('blocks dangerous and credential-reading commands', () => {
     expect(isBlockedCommand('cat ~/.env')).toMatch(/credentials/);
+    expect(isBlockedCommand('cat data/.secret')).toMatch(/credentials/);
+    expect(isBlockedCommand('cat data/.secret.backup')).toMatch(/credentials/);
+    expect(isBlockedCommand('cat ".env"')).toMatch(/credentials/);
+    expect(isBlockedCommand("cat 'certs/server.pem'")).toMatch(/credentials/);
     expect(isBlockedCommand('rm -rf /')).toMatch(/blocked/);
     expect(isBlockedCommand(':(){ :|:& };:')).toMatch(/Fork bomb/);
     expect(isBlockedCommand('cat /proc/self/environ')).toMatch(/environments/);

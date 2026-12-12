@@ -40,13 +40,37 @@ const VALUE_PATTERNS: RegExp[] = [
  * short, and an unbounded `[\w./-]*` prefix backtracks quadratically on large
  * blobs of word characters (a 120k bash capture took 22s to scan; the capped
  * form takes 23ms).
+ *
+ * A quoted value is scanned through its closing quote, spaces and newlines
+ * included, so multi-line values cannot leak their continuation lines.
+ * Escaped pairs tokenize deterministically (a backslash always consumes the
+ * next character), so the lazy scan stays linear without a length cap, and
+ * an unterminated quote masks to end of input instead of falling back to
+ * bare-token handling.
  */
 const ASSIGNMENT_PATTERN =
-  /([\w./-]{0,40}(?:api[-_]?key|apikey|secret|client[-_]?secret|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|token|password|passwd|pwd|authorization|private[-_]?key)[\w-]{0,40}["']?\s*(?:=|:|=>)\s*)(["']?)([^\s"'`]{8,})\2/gi;
+  /([\w./-]{0,40}(?:api[-_]?key|apikey|secret|client[-_]?secret|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|token|password|passwd|pwd|authorization|private[-_]?key)[\w-]{0,40}["']?\s*(?:=|:|=>)\s*)(?:(["'])((?:\\[\s\S]|\\$|[^\\])*?)(\2|$)|([^\s"'`]{8,}))/gi;
+
+/**
+ * Whole-line assignments for credential-shaped files. Shape patterns alone
+ * miss .env entries whose keys name no known secret (`ENCRYPTION_KEY=...`,
+ * `DATABASE_URL=postgres://user:pass@host`), so a credential file read masks
+ * every assignment value instead. The optional digit prefix tolerates the
+ * line numbers `read_file` prepends. A quoted value masks through its
+ * closing quote across lines, escape-aware and without a length cap,
+ * continuation lines included.
+ */
+const ENV_ASSIGNMENT_PATTERN =
+  /((?:^|\n)(?:[ \t]*\d+[ \t]*)?(?:[ \t]*(?:export[ \t]+)?[\w.-]+[ \t]*=[ \t]*))(?:(["'])((?:\\[\s\S]|\\$|[^\\])*?)(\2|$)|([^\r\n]*))/g;
 
 export interface RedactionOptions {
   /** Configured secret values (API keys, tokens) that must never leak verbatim. */
   secrets?: ReadonlyArray<string>;
+  /**
+   * Mask every assignment value, not only secret-shaped ones. Enabled only
+   * for credential-shaped file reads, never for general tool output.
+   */
+  maskAllAssignments?: boolean;
 }
 
 /** Replaces every credential-shaped value in `input` with `[redacted]`. */
@@ -71,7 +95,18 @@ export function redactText(input: string, options: RedactionOptions = {}): strin
   );
   output = output.replace(
     ASSIGNMENT_PATTERN,
-    (match, prefix: string, quote: string, value: string) => {
+    (
+      match,
+      prefix: string,
+      quote: string | undefined,
+      quoted: string | undefined,
+      closing: string | undefined,
+      bare: string | undefined,
+    ) => {
+      const value = quoted ?? bare ?? '';
+      // Quoted values keep the old length floor: short quoted strings are
+      // prose, not credentials, and masking them would corrupt output.
+      if (quoted !== undefined && value.length < 8) return match;
       // A pure-digit value is a timestamp, a count or an id in practice
       // (access_token_expires_at, max_tokens, prompt_tokens): masking it
       // corrupts output without protecting anything, because real tokens in
@@ -85,10 +120,29 @@ export function redactText(input: string, options: RedactionOptions = {}): strin
       ) {
         return match;
       }
-      // A quoted JSON value keeps its quotes; a bare shell assignment does not.
-      return `${prefix}${quote}${REDACTED}${quote}`;
+      // A quoted JSON value keeps its quotes; a bare shell assignment does
+      // not. An unterminated quote masks to end of input with no invented
+      // closing quote.
+      if (quote === undefined) return `${prefix}${REDACTED}`;
+      return closing ? `${prefix}${quote}${REDACTED}${quote}` : `${prefix}${quote}${REDACTED}`;
     },
   );
+  if (options.maskAllAssignments) {
+    output = output.replace(
+      ENV_ASSIGNMENT_PATTERN,
+      (
+        match,
+        prefix: string,
+        _quote: string | undefined,
+        quoted: string | undefined,
+        _closing: string | undefined,
+        bare: string | undefined,
+      ) => {
+        const value = quoted ?? bare ?? '';
+        return value.trim() ? `${prefix}${REDACTED}` : match;
+      },
+    );
+  }
   return output;
 }
 

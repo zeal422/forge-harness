@@ -3,7 +3,13 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildSystemPrompt, collectGitInfo, collectProjectInstructions } from '@/lib/agent/prompts';
+import {
+  MAX_INSTRUCTION_BYTES,
+  MAX_LESSONS_BYTES,
+  buildSystemPrompt,
+  collectGitInfo,
+  collectProjectInstructions,
+} from '@/lib/agent/prompts';
 import { getTool, getToolsForRun, toolIndexForPrompt } from '@/lib/tools/registry';
 
 describe('collectGitInfo', () => {
@@ -142,7 +148,7 @@ describe('buildSystemPrompt', () => {
       toolIndex: '',
       instructions: { file: 'AGENTS.md', content: 'guidance', truncated: true },
     });
-    expect(prompt).toContain('truncated to 8KB');
+    expect(prompt).toContain(`truncated to ${MAX_INSTRUCTION_BYTES / 1024}KB`);
   });
 
   it('uses the subagent tool subset', () => {
@@ -200,12 +206,20 @@ describe('collectProjectInstructions', () => {
     expect(collectProjectInstructions(workspace)).toBeNull();
   });
 
-  it('truncates oversized files to 8KB', () => {
-    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'a'.repeat(20_000));
+  it('truncates oversized files to the instruction cap', () => {
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'a'.repeat(40_000));
     const instructions = collectProjectInstructions(workspace)!;
     expect(instructions.truncated).toBe(true);
-    expect(instructions.content.length).toBeLessThanOrEqual(8192);
-    expect(Buffer.byteLength(instructions.content, 'utf8')).toBeLessThanOrEqual(8192);
+    expect(Buffer.byteLength(instructions.content, 'utf8')).toBeLessThanOrEqual(
+      MAX_INSTRUCTION_BYTES,
+    );
+  });
+
+  it('loads instruction files between the old and new caps untruncated', () => {
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'a'.repeat(12_000));
+    const instructions = collectProjectInstructions(workspace)!;
+    expect(instructions.truncated).toBe(false);
+    expect(instructions.content.length).toBe(12_000);
   });
 
   it('injects the instructions block into the system prompt', () => {
@@ -231,12 +245,131 @@ describe('collectProjectInstructions', () => {
     });
     expect(plain).not.toContain('# Project instructions');
   });
+
+  it('loads LESSONS.md alongside the instruction file', () => {
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), '# Agents\nUse pnpm.');
+    fs.writeFileSync(path.join(workspace, 'LESSONS.md'), '## WAL order\nBusy timeout first.');
+    const instructions = collectProjectInstructions(workspace)!;
+    expect(instructions).toMatchObject({ file: 'AGENTS.md', content: '# Agents\nUse pnpm.' });
+    expect(instructions.lessons).toEqual({
+      content: '## WAL order\nBusy timeout first.',
+      truncated: false,
+    });
+  });
+
+  it('loads LESSONS.md when no instruction file exists', () => {
+    fs.writeFileSync(path.join(workspace, 'LESSONS.md'), '## WAL order\nBusy timeout first.');
+    const instructions = collectProjectInstructions(workspace)!;
+    expect(instructions.file).toBeNull();
+    expect(instructions.content).toBe('');
+    expect(instructions.lessons).toEqual({
+      content: '## WAL order\nBusy timeout first.',
+      truncated: false,
+    });
+  });
+
+  it('ignores an empty LESSONS.md', () => {
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), '# Agents\nUse pnpm.');
+    fs.writeFileSync(path.join(workspace, 'LESSONS.md'), '   ');
+    const instructions = collectProjectInstructions(workspace)!;
+    expect(instructions.file).toBe('AGENTS.md');
+    expect(instructions.lessons).toBeNull();
+  });
+
+  it('keeps the newest entries when LESSONS.md exceeds its cap', () => {
+    const body = `## oldest-entry\n${'x'.repeat(20_000)}\n## newest-entry\nnewest tail`;
+    fs.writeFileSync(path.join(workspace, 'LESSONS.md'), body);
+    const instructions = collectProjectInstructions(workspace)!;
+    expect(instructions.lessons?.truncated).toBe(true);
+    expect(Buffer.byteLength(instructions.lessons?.content ?? '', 'utf8')).toBeLessThanOrEqual(
+      MAX_LESSONS_BYTES,
+    );
+    expect(instructions.lessons?.content).toContain('newest-entry');
+    expect(instructions.lessons?.content).toContain('newest tail');
+    expect(instructions.lessons?.content).not.toContain('oldest-entry');
+  });
+
+  it('keeps the first line when the lessons tail cut lands on a boundary', () => {
+    // Prefix ends with a newline and the tail segment is exactly one cap
+    // long, so the cut starts at the first character of `boundary-line`.
+    const tail = `boundary-line\n${'z'.repeat(MAX_LESSONS_BYTES - 'boundary-line\n'.length)}`;
+    fs.writeFileSync(path.join(workspace, 'LESSONS.md'), `${'a'.repeat(100)}\n${tail}`);
+    const instructions = collectProjectInstructions(workspace)!;
+    expect(instructions.lessons?.truncated).toBe(true);
+    expect(instructions.lessons?.content).toContain('boundary-line');
+  });
+
+  it('injects the lessons block into the system prompt', () => {
+    const prompt = buildSystemPrompt({
+      workspace,
+      mode: 'default',
+      todos: [],
+      model: 'm',
+      toolIndex: '',
+      instructions: {
+        file: 'AGENTS.md',
+        content: 'Always use pnpm.',
+        truncated: false,
+        lessons: { content: 'Busy timeout before WAL.', truncated: false },
+      },
+    });
+    expect(prompt).toContain('## Lessons learned (LESSONS.md)');
+    expect(prompt).toContain('Busy timeout before WAL.');
+
+    const lessonsOnly = buildSystemPrompt({
+      workspace,
+      mode: 'default',
+      todos: [],
+      model: 'm',
+      toolIndex: '',
+      instructions: {
+        file: null,
+        content: '',
+        truncated: false,
+        lessons: { content: 'Busy timeout before WAL.', truncated: true },
+      },
+    });
+    expect(lessonsOnly).toContain('No instruction file was found');
+    expect(lessonsOnly).toContain(
+      `## Lessons learned (LESSONS.md, truncated to ${MAX_LESSONS_BYTES / 1024}KB, newest entries kept)`,
+    );
+    expect(lessonsOnly).not.toContain('Loaded from');
+  });
 });
 
 describe('collectProjectInstructions edge cases', () => {
-  it('skips files whose content disappears after the 8KB cut', () => {
+  it('refuses an instruction file that symlinks outside the workspace', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-instr-symlink-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-instr-outside-'));
+    const outsideFile = path.join(outside, 'AGENTS.md');
+    fs.writeFileSync(outsideFile, 'outside guidance');
+    fs.symlinkSync(outsideFile, path.join(workspace, 'AGENTS.md'));
+    try {
+      expect(collectProjectInstructions(workspace)).toBeNull();
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('still loads an instruction file symlinked inside the workspace', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-instr-inside-'));
+    const realFile = path.join(workspace, 'real-agents.md');
+    fs.writeFileSync(realFile, 'inside guidance');
+    fs.symlinkSync(realFile, path.join(workspace, 'AGENTS.md'));
+    try {
+      expect(collectProjectInstructions(workspace)).toMatchObject({
+        file: 'AGENTS.md',
+        content: 'inside guidance',
+      });
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('skips files whose content disappears after the 16KB cut', () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-instr-blank-'));
-    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), `${' '.repeat(10_000)}real`);
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), `${' '.repeat(20_000)}real`);
     try {
       expect(collectProjectInstructions(workspace)).toBeNull();
     } finally {

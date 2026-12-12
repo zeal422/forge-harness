@@ -4,7 +4,7 @@ import { decryptJsonWithSecret, encryptJsonWithSecret } from './crypto';
 export interface CredentialRotationResult {
   /** v2 rows re-sealed under the new secret. */
   rotated: number;
-  /** v1 rows use the generated file key and are intentionally left alone. */
+  /** v1 rows are intentionally left alone; only file-key v1 rows stay readable across a secret change. */
   skipped: number;
   /** v2 rows the old secret could not open; they stay untouched. */
   failed: number;
@@ -13,8 +13,9 @@ export interface CredentialRotationResult {
 
 /**
  * Re-seals every v2 credential row from one operator secret to another.
- * v1 rows are sealed under the generated file key instead of the secret, so
- * they stay readable across any secret change and are skipped. A row that the
+ * All v1 rows are skipped. File-key v1 rows stay readable across a secret
+ * change through the decrypt fallback. Legacy env-key v1 rows are not
+ * migrated, so they stop decrypting under the new secret. A row that the
  * old secret cannot open (already rotated, or corrupted) is reported and left
  * untouched rather than aborting the whole rotation.
  */

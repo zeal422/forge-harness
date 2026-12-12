@@ -15,7 +15,6 @@ tool-results
 *.log
 *.log.*
 logs/
-.husky/_
 
 # Secrets and local credentials
 .env*

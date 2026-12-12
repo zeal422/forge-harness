@@ -1,10 +1,12 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  agentRules: false,
   reactStrictMode: true,
   poweredByHeader: false,
   allowedDevOrigins: ['127.0.0.1', 'localhost'],
   experimental: {
+    agentUpgrade: false,
     serverActions: { bodySizeLimit: '2mb' },
   },
   async headers() {

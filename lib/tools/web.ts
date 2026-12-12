@@ -1,5 +1,9 @@
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import type { LookupAddress } from 'node:dns';
+import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isIP, type LookupFunction } from 'node:net';
+import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { z } from 'zod';
 import { stripHtml, truncate } from '../utils';
 import {
@@ -87,25 +91,140 @@ function isPrivateIpAddress(rawAddress: string): boolean {
   );
 }
 
+export interface PinnedFetchResponse {
+  status: number;
+  headers: Headers;
+  body: AsyncIterable<Uint8Array>;
+  /** Destroys the underlying response without iterating its body. */
+  cancel: () => void;
+}
+
+export type PinnedTransport = (
+  url: URL,
+  records: LookupAddress[],
+  signal: AbortSignal,
+) => Promise<PinnedFetchResponse>;
+
 /**
- * DNS names pass the literal checks in assertPublicUrl while still resolving
- * to private addresses, so resolve here and refuse when any answer is
- * private. A lookup failure is left for fetch to surface on its own. The
- * re-resolution inside fetch remains a narrow rebinding window; checking
- * immediately before the request is what this layer can honestly promise.
+ * Resolves a hostname and refuses when resolution fails or any answer is
+ * private. The returned records are the only addresses the transport may
+ * dial: pinning matters because a second unrestricted lookup at connect
+ * time is a DNS rebinding window between validation and connection. IP
+ * literals need no resolution and return no records, after the same
+ * private-range check.
  */
-async function assertHostResolvesPublic(hostnameRaw: string): Promise<void> {
+async function resolvePublicAddresses(hostnameRaw: string): Promise<LookupAddress[]> {
   const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, '');
-  if (isIP(hostname) !== 0) return;
-  let records: Array<{ address: string }>;
+  if (isIP(hostname) !== 0) {
+    if (isPrivateIpAddress(hostname)) {
+      throw new ToolInputError('Fetching private or local network addresses is not allowed.');
+    }
+    return [];
+  }
+  let records: LookupAddress[];
   try {
     records = await lookup(hostname, { all: true, verbatim: true });
   } catch {
-    return;
+    throw new ToolInputError(`Could not resolve ${hostname} to a public address.`);
+  }
+  if (records.length === 0) {
+    throw new ToolInputError(`Could not resolve ${hostname} to a public address.`);
   }
   if (records.some((record) => isPrivateIpAddress(record.address))) {
     throw new ToolInputError('Fetching private or local network addresses is not allowed.');
   }
+  return records;
+}
+
+/**
+ * Lookup that always answers the first validated record, ignoring fresh
+ * DNS. Honors the dns contract: `{ all: true }` callers (Node's connector
+ * uses it for happy eyeballs) get the array form, others the scalar form.
+ */
+export function pinnedLookup(records: LookupAddress[]): LookupFunction {
+  const first = records[0]!;
+  return (_hostname, options, callback) => {
+    if (options.all) {
+      (callback as (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void)(null, [
+        first,
+      ]);
+      return;
+    }
+    (callback as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(
+      null,
+      first.address,
+      first.family,
+    );
+  };
+}
+
+/**
+ * Decodes a response body per its Content-Encoding. node:http does not
+ * decompress, unlike fetch, so gzip, deflate, and Brotli bodies must be
+ * decoded here; the size cap downstream then applies to decoded bytes.
+ * Uncompressed and unrecognized encodings pass through untouched.
+ */
+function decodeBody(
+  res: IncomingMessage,
+  encoding: string | null,
+): AsyncIterable<Uint8Array> & { destroy?: () => void } {
+  const token = encoding?.toLowerCase().split(',')[0]?.trim();
+  const stream =
+    token === 'gzip'
+      ? createGunzip()
+      : token === 'deflate'
+        ? createInflate()
+        : token === 'br'
+          ? createBrotliDecompress()
+          : null;
+  return stream ? res.pipe(stream) : res;
+}
+
+/**
+ * GETs a URL through node:http(s), dialing only the validated records via a
+ * pinned lookup. The real hostname still drives the Host header and TLS
+ * server name, so certificates validate against the name that was asked for.
+ */
+function pinnedHttpTransport(
+  url: URL,
+  records: LookupAddress[],
+  signal: AbortSignal,
+): Promise<PinnedFetchResponse> {
+  return new Promise((resolve, reject) => {
+    const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+    const req = request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname.replace(/^\[|\]$/g, ''),
+        port: url.port ? Number(url.port) : undefined,
+        path: `${url.pathname}${url.search}`,
+        method: 'GET',
+        headers: { 'user-agent': 'forge-harness' },
+        signal,
+        ...(records.length > 0 ? { lookup: pinnedLookup(records) } : {}),
+      },
+      (res) => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) {
+          if (value !== undefined) {
+            headers.set(name, Array.isArray(value) ? value.join(', ') : value);
+          }
+        }
+        const body = decodeBody(res, headers.get('content-encoding'));
+        resolve({
+          status: res.statusCode ?? 0,
+          headers,
+          body,
+          cancel: () => {
+            body.destroy?.();
+            res.destroy();
+          },
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 function fetchSignal(signal: AbortSignal): AbortSignal {
@@ -113,28 +232,19 @@ function fetchSignal(signal: AbortSignal): AbortSignal {
   return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : signal;
 }
 
-async function readBodyCapped(response: Response, maxBytes: number): Promise<string> {
+async function readBodyCapped(body: AsyncIterable<Uint8Array>, maxBytes: number): Promise<string> {
   const tooLarge = () =>
     new ToolInputError(
       `Response is larger than ${Math.round(maxBytes / 1_000_000)} MB and was not read.`,
     );
-  if (!response.body) {
-    const buffer = await response.arrayBuffer();
-    if (buffer.byteLength > maxBytes) throw tooLarge();
-    return new TextDecoder().decode(buffer);
-  }
-  const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw tooLarge();
-    }
-    chunks.push(value);
+  // Throwing out of the loop returns the iterator, which destroys the
+  // underlying response stream instead of draining an oversized body.
+  for await (const chunk of body) {
+    total += chunk.byteLength;
+    if (total > maxBytes) throw tooLarge();
+    chunks.push(chunk);
   }
   const merged = new Uint8Array(total);
   let offset = 0;
@@ -148,17 +258,19 @@ async function readBodyCapped(response: Response, maxBytes: number): Promise<str
 async function fetchPublicPage(
   url: string,
   signal: AbortSignal,
+  transport: PinnedTransport = pinnedHttpTransport,
 ): Promise<{ html: string; finalUrl: string }> {
   let current = url;
   for (let hop = 0; hop <= 5; hop += 1) {
     assertPublicUrl(current);
-    await assertHostResolvesPublic(new URL(current).hostname);
-    const response = await fetch(current, {
-      redirect: 'manual',
-      signal,
-      headers: { 'user-agent': 'forge-harness' },
-    });
+    const parsed = new URL(current);
+    // Every hop, redirects included, resolves and pins fresh records.
+    const records = await resolvePublicAddresses(parsed.hostname);
+    const response = await transport(parsed, records, signal);
     if (response.status >= 300 && response.status < 400) {
+      // Destroy the redirect response outright instead of iterating its
+      // body just to abandon it; the next hop gets a fresh connection.
+      response.cancel();
       const location = response.headers.get('location');
       if (!location) {
         throw new ToolInputError(`Redirect from ${current} had no Location header.`);
@@ -166,14 +278,14 @@ async function fetchPublicPage(
       current = new URL(location, current).href;
       continue;
     }
-    if (!response.ok) {
+    if (response.status < 200 || response.status >= 300) {
       throw new Error(`HTTP ${response.status}`);
     }
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType && !/(text\/|application\/(xhtml\+xml|json|xml))/.test(contentType)) {
       throw new ToolInputError(`Unsupported content type: ${contentType}`);
     }
-    return { html: await readBodyCapped(response, MAX_FETCH_BYTES), finalUrl: current };
+    return { html: await readBodyCapped(response.body, MAX_FETCH_BYTES), finalUrl: current };
   }
   throw new ToolInputError('Too many redirects.');
 }

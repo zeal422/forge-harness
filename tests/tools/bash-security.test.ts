@@ -37,6 +37,18 @@ describe('bash blocklist hardening', () => {
 
   it('keeps the credential and device guards', () => {
     expect(isBlockedCommand('cat ~/.env')).toBeTruthy();
+    expect(isBlockedCommand('cat data/.secret')).toBeTruthy();
+    expect(isBlockedCommand('cat data/.secret.backup')).toBeTruthy();
+    expect(isBlockedCommand('rm "data/.secret"')).toBeTruthy();
+    expect(isBlockedCommand("rm -rf 'data/.secret'")).toBeTruthy();
+    // An attached output redirect is still a word boundary after the file.
+    expect(isBlockedCommand('cat data/.secret>/dev/stdout')).toBeTruthy();
+    expect(isBlockedCommand('cat .env>/dev/stdout')).toBeTruthy();
+    expect(isBlockedCommand('cat certs/server.pem>/dev/stdout')).toBeTruthy();
+    // An attached input redirect is a boundary before the file too.
+    expect(isBlockedCommand('cat<.secret')).toBeTruthy();
+    expect(isBlockedCommand('cat<.env')).toBeTruthy();
+    expect(isBlockedCommand('echo x>.secret')).toBeTruthy();
     expect(isBlockedCommand('dd if=/dev/zero of=/dev/sda')).toBeTruthy();
     expect(isBlockedCommand('shutdown now')).toBeTruthy();
     expect(isBlockedCommand('mkfs.ext4 /dev/sdb')).toBeTruthy();

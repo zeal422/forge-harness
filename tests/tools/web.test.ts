@@ -1,11 +1,20 @@
+import { EventEmitter } from 'node:events';
+import { Readable } from 'node:stream';
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assertPublicUrl, fetchUrlTool, webSearchTool } from '@/lib/tools/web';
+import { assertPublicUrl, fetchUrlTool, pinnedLookup, webSearchTool } from '@/lib/tools/web';
 import { ToolInputError } from '@/lib/tools/types';
 import type { ToolContext } from '@/lib/tools/types';
 
 const lookupMock = vi.hoisted(() => vi.fn());
 
 vi.mock('node:dns/promises', () => ({ lookup: lookupMock }));
+
+const httpRequestMock = vi.hoisted(() => vi.fn());
+const httpsRequestMock = vi.hoisted(() => vi.fn());
+
+vi.mock('node:http', () => ({ request: httpRequestMock }));
+vi.mock('node:https', () => ({ request: httpsRequestMock }));
 
 const fetchMock = vi.fn();
 
@@ -28,17 +37,95 @@ function searchResponse(body: unknown, status = 200): Response {
   });
 }
 
-function htmlResponse(html: string): Response {
-  return new Response(html, {
-    status: 200,
-    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+interface CannedResponse {
+  status: number;
+  headers: Record<string, string | string[]>;
+  body: string;
+  rawBody?: Buffer;
+  error?: unknown;
+}
+
+const responseQueue: CannedResponse[] = [];
+const requestOptionsSeen: Array<Record<string, unknown>> = [];
+const fakeResponses: Readable[] = [];
+
+function queuePage(
+  body: string,
+  status = 200,
+  headers: Record<string, string | string[]> = { 'content-type': 'text/html; charset=utf-8' },
+): void {
+  responseQueue.push({ status, headers, body });
+}
+
+function queueTransportError(error: unknown): void {
+  responseQueue.push({ status: 0, headers: {}, body: '', error });
+}
+
+// fetch_url dials through node:http(s) with a pinned lookup, so the fake
+// transport sits at that layer and records the options it was asked for.
+function installFakeHttpTransport(): void {
+  const handler = (options: unknown, callback: (res: unknown) => void) => {
+    requestOptionsSeen.push(options as Record<string, unknown>);
+    const canned: CannedResponse = responseQueue.shift() ?? {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+      body: '<html><body><p>default page</p></body></html>',
+    };
+    const req = new EventEmitter() as EventEmitter & { end: () => void };
+    req.end = () => {
+      if (canned.error !== undefined) {
+        req.emit('error', canned.error);
+        return;
+      }
+      const raw: Readable = Readable.from(
+        canned.rawBody ? [canned.rawBody] : canned.body ? [Buffer.from(canned.body)] : [],
+      );
+      const res = raw as unknown as {
+        statusCode: number;
+        headers: Record<string, string | string[]>;
+      };
+      res.statusCode = canned.status;
+      res.headers = canned.headers;
+      fakeResponses.push(raw);
+      callback(res);
+    };
+    return req;
+  };
+  httpRequestMock.mockImplementation(handler as never);
+  httpsRequestMock.mockImplementation(handler as never);
+}
+
+function expectNoFetchTransportCall(): void {
+  expect(httpsRequestMock).not.toHaveBeenCalled();
+  expect(httpRequestMock).not.toHaveBeenCalled();
+}
+
+function lookupAnswer(
+  options: Record<string, unknown>,
+  hostname: string,
+): [unknown, string, number] {
+  const lookup = options.lookup as (
+    host: string,
+    opts: unknown,
+    cb: (err: unknown, address: string, family: number) => void,
+  ) => void;
+  let answer: [unknown, string, number] | undefined;
+  lookup(hostname, {}, (err, address, family) => {
+    answer = [err, address, family];
   });
+  return answer!;
 }
 
 beforeEach(() => {
   fetchMock.mockReset();
   lookupMock.mockReset();
   lookupMock.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+  httpRequestMock.mockReset();
+  httpsRequestMock.mockReset();
+  responseQueue.length = 0;
+  requestOptionsSeen.length = 0;
+  fakeResponses.length = 0;
+  installFakeHttpTransport();
   vi.stubGlobal('fetch', fetchMock);
   delete process.env.ZAI_API_KEY;
   delete process.env.ZHIPUAI_API_KEY;
@@ -156,51 +243,55 @@ describe('web_search', () => {
 
 describe('fetch_url', () => {
   it('strips HTML to readable text with a title', async () => {
-    fetchMock.mockResolvedValueOnce(
-      htmlResponse(
-        '<html><head><title>Doc</title></head><script>bad()</script><style>x</style><h1>Doc</h1><p>Hello &amp; bye</p></html>',
-      ),
+    queuePage(
+      '<html><head><title>Doc</title></head><script>bad()</script><style>x</style><h1>Doc</h1><p>Hello &amp; bye</p></html>',
     );
     const result = await fetchUrlTool.execute({ url: 'https://example.com' }, ctx);
     expect(result.output).toContain('# Doc');
     expect(result.output).toContain('Hello & bye');
     expect(result.output).not.toContain('bad()');
+    // The connection must be pinned to the validated public record.
+    expect(lookupAnswer(requestOptionsSeen[0]!, 'example.com')).toEqual([null, '93.184.216.34', 4]);
   });
 
   it('rejects malformed urls and unreadable pages', async () => {
     await expect(fetchUrlTool.execute({ url: 'not-a-url' }, ctx)).rejects.toThrow(ToolInputError);
-    fetchMock.mockResolvedValueOnce(
-      htmlResponse('<html><body><script>only()</script></body></html>'),
-    );
+    queuePage('<html><body><script>only()</script></body></html>');
     await expect(fetchUrlTool.execute({ url: 'https://example.com/empty' }, ctx)).rejects.toThrow(
       /no readable content/,
     );
-    fetchMock.mockRejectedValueOnce(new Error('socket hung up'));
+    queueTransportError(new Error('socket hung up'));
     await expect(fetchUrlTool.execute({ url: 'https://example.com/fail' }, ctx)).rejects.toThrow(
       /Fetch failed: socket hung up/,
     );
   });
 
   it('follows a public redirect and reads the final page', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(null, { status: 302, headers: { location: 'https://example.com/final' } }),
-    );
-    fetchMock.mockResolvedValueOnce(
-      htmlResponse('<html><head><title>Final</title></head><body><p>landed</p></body></html>'),
-    );
+    queuePage('redirect-body-never-read', 302, { location: 'https://example.com/final' });
+    queuePage('<html><head><title>Final</title></head><body><p>landed</p></body></html>');
     const result = await fetchUrlTool.execute({ url: 'https://example.com/start' }, ctx);
     expect(result.output).toContain('# Final');
     expect(result.output).toContain('landed');
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(httpsRequestMock).toHaveBeenCalledTimes(2);
+    // The redirect response is destroyed outright, never iterated.
+    expect(fakeResponses[0]?.destroyed).toBe(true);
   });
 
   it('refuses redirects into private addresses', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/admin' } }),
-    );
+    queuePage('', 302, { location: 'http://127.0.0.1/admin' });
     await expect(fetchUrlTool.execute({ url: 'https://example.com/start' }, ctx)).rejects.toThrow(
       /private or local/,
     );
+  });
+
+  it('refuses redirects whose host resolves to a private address', async () => {
+    lookupMock.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+    lookupMock.mockResolvedValue([{ address: '10.0.0.5', family: 4 }]);
+    queuePage('', 302, { location: 'https://evil.example/final' });
+    await expect(fetchUrlTool.execute({ url: 'https://example.com/start' }, ctx)).rejects.toThrow(
+      /private or local/,
+    );
+    expect(httpsRequestMock).toHaveBeenCalledTimes(1);
   });
 
   it('refuses hostnames that resolve to private addresses', async () => {
@@ -208,29 +299,89 @@ describe('fetch_url', () => {
     await expect(fetchUrlTool.execute({ url: 'https://evil.example/' }, ctx)).rejects.toThrow(
       /private or local/,
     );
-    expect(fetchMock).not.toHaveBeenCalled();
+    expectNoFetchTransportCall();
   });
 
   it('rejects unsupported content types', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response('binary', {
-        status: 200,
-        headers: { 'Content-Type': 'application/octet-stream' },
-      }),
-    );
+    queuePage('binary', 200, { 'content-type': 'application/octet-stream' });
     await expect(fetchUrlTool.execute({ url: 'https://example.com/file' }, ctx)).rejects.toThrow(
       /Unsupported content type/,
     );
   });
 
-  it('falls through to fetch when DNS lookup fails', async () => {
+  it('refuses when DNS lookup fails because no validated address exists', async () => {
     lookupMock.mockRejectedValue(new Error('ENOTFOUND'));
-    fetchMock.mockResolvedValueOnce(
-      htmlResponse('<html><body><p>looked up nothing</p></body></html>'),
+    await expect(fetchUrlTool.execute({ url: 'https://no-dns.example/' }, ctx)).rejects.toThrow(
+      /Could not resolve/,
     );
-    const result = await fetchUrlTool.execute({ url: 'https://no-dns.example/' }, ctx);
-    expect(result.output).toContain('looked up nothing');
-    expect(result.output).toContain('# https://no-dns.example/');
+    expectNoFetchTransportCall();
+  });
+
+  it('fetches public IP literals without DNS pinning', async () => {
+    queuePage('<html><body><p>literal</p></body></html>', 200, { 'content-type': ['text/html'] });
+    const result = await fetchUrlTool.execute({ url: 'http://8.8.8.8:8080/' }, ctx);
+    expect(result.output).toContain('literal');
+    expect(httpRequestMock).toHaveBeenCalledTimes(1);
+    expect(httpsRequestMock).not.toHaveBeenCalled();
+    expect(requestOptionsSeen[0]).toMatchObject({ port: 8080 });
+    expect(requestOptionsSeen[0]?.lookup).toBeUndefined();
+  });
+
+  it('refuses when DNS returns no addresses', async () => {
+    lookupMock.mockResolvedValue([]);
+    await expect(fetchUrlTool.execute({ url: 'https://no-host.example/' }, ctx)).rejects.toThrow(
+      /Could not resolve/,
+    );
+    expectNoFetchTransportCall();
+  });
+
+  it('surfaces HTTP error statuses', async () => {
+    queuePage('nope', 500);
+    await expect(fetchUrlTool.execute({ url: 'https://example.com/broken' }, ctx)).rejects.toThrow(
+      /Fetch failed: HTTP 500/,
+    );
+  });
+
+  it('pins lookups to the first validated record', () => {
+    const callback = vi.fn();
+    const lookup = pinnedLookup([{ address: '93.184.216.34', family: 4 }]) as unknown as (
+      host: string,
+      opts: unknown,
+      cb: unknown,
+    ) => void;
+    lookup('example.com', {}, callback);
+    expect(callback).toHaveBeenCalledWith(null, '93.184.216.34', 4);
+    const allCallback = vi.fn();
+    lookup('example.com', { all: true }, allCallback);
+    expect(allCallback).toHaveBeenCalledWith(null, [{ address: '93.184.216.34', family: 4 }]);
+  });
+
+  it('decodes gzip, deflate, and brotli bodies with the cap on decoded bytes', async () => {
+    const html = '<html><body><p>decoded text</p></body></html>';
+    const cases = [
+      ['gzip', gzipSync(html)],
+      ['deflate', deflateSync(html)],
+      ['br', brotliCompressSync(html)],
+    ] as const;
+    for (const [encoding, rawBody] of cases) {
+      responseQueue.push({
+        status: 200,
+        headers: { 'content-type': 'text/html', 'content-encoding': encoding },
+        body: '',
+        rawBody,
+      });
+      const result = await fetchUrlTool.execute({ url: 'https://example.com/encoded' }, ctx);
+      expect(result.output).toContain('decoded text');
+    }
+    responseQueue.push({
+      status: 200,
+      headers: { 'content-type': 'text/html', 'content-encoding': 'gzip' },
+      body: '',
+      rawBody: gzipSync('x'.repeat(2_000_001)),
+    });
+    await expect(fetchUrlTool.execute({ url: 'https://example.com/big' }, ctx)).rejects.toThrow(
+      /larger than 2 MB/,
+    );
   });
 
   it('refuses every private DNS answer range', async () => {
@@ -245,43 +396,42 @@ describe('fetch_url', () => {
       'fd00::1',
     ]) {
       lookupMock.mockResolvedValue([{ address, family: address.includes(':') ? 6 : 4 }]);
-      fetchMock.mockClear();
+      httpsRequestMock.mockClear();
+      httpRequestMock.mockClear();
       await expect(fetchUrlTool.execute({ url: 'https://evil.example/' }, ctx)).rejects.toThrow(
         /private or local/,
       );
-      expect(fetchMock).not.toHaveBeenCalled();
+      expectNoFetchTransportCall();
     }
   });
 
   it('rejects redirects without a location and redirect loops', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 302 }));
+    queuePage('', 302, {});
     await expect(fetchUrlTool.execute({ url: 'https://example.com/start' }, ctx)).rejects.toThrow(
       /no Location header/,
     );
-    fetchMock.mockResolvedValue(
-      new Response(null, { status: 302, headers: { location: 'https://example.com/loop' } }),
-    );
+    for (let i = 0; i < 6; i += 1) {
+      queuePage('', 302, { location: 'https://example.com/loop' });
+    }
     await expect(fetchUrlTool.execute({ url: 'https://example.com/loop' }, ctx)).rejects.toThrow(
       /Too many redirects/,
     );
   });
 
   it('rejects oversized and empty bodies', async () => {
-    fetchMock.mockResolvedValueOnce(htmlResponse('x'.repeat(2_000_001)));
+    queuePage('x'.repeat(2_000_001));
     await expect(fetchUrlTool.execute({ url: 'https://example.com/big' }, ctx)).rejects.toThrow(
       /larger than 2 MB/,
     );
-    fetchMock.mockResolvedValueOnce(
-      new Response(null, { status: 200, headers: { 'Content-Type': 'text/html' } }),
-    );
+    queuePage('', 200, { 'content-type': 'text/html' });
     await expect(fetchUrlTool.execute({ url: 'https://example.com/empty' }, ctx)).rejects.toThrow(
       /no readable content/,
     );
   });
 
-  it('rejects schema failures and non-Error fetch rejections', async () => {
+  it('rejects schema failures and non-Error transport failures', async () => {
     await expect(fetchUrlTool.execute({ url: 123 } as never, ctx)).rejects.toThrow(ToolInputError);
-    fetchMock.mockRejectedValueOnce('plain fetch failure');
+    queueTransportError('plain fetch failure');
     await expect(fetchUrlTool.execute({ url: 'https://example.com/boom' }, ctx)).rejects.toThrow(
       /Fetch failed: plain fetch failure/,
     );

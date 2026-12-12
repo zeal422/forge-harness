@@ -6,7 +6,7 @@
 const BLOCKED_COMMANDS: Array<{ pattern: RegExp; reason: string }> = [
   {
     pattern:
-      /(^|[\s/])(\.env(\.|$)|id_(rsa|dsa|ecdsa|ed25519)(\s|$)|[^\s]*\.(pem|key)(\s|$)|credentials\.json)/i,
+      /(^|[\s/"'=<>])(\.env(?:\.|[\s/"';|&><]|$)|\.secret(?:\.|[\s/"';|&><]|$)|id_(?:rsa|dsa|ecdsa|ed25519)(?:[\s/"';|&><]|$)|[^\s"']*\.(?:pem|key)(?:[\s/"';|&><]|$)|credentials\.json)/i,
     reason: 'Reading or modifying harness credentials is not allowed.',
   },
   {

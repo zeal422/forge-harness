@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import path from 'node:path';
 import type { PermissionMode, TodoItem } from '../types';
+import { resolveInsideWorkspace } from '../workspace';
 
 interface SystemPromptInput {
   workspace: string;
@@ -69,44 +69,123 @@ function renderTodos(todos: TodoItem[]): string {
 /** Instruction files checked in order at the workspace root. */
 export const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
 
-export const MAX_INSTRUCTION_BYTES = 8 * 1024;
+// 16KB rather than 8KB: real instruction files commonly exceed 8KB, and a
+// mid-file cut drops whole rule sections. This cap stays a guardrail against
+// runaway files, not a sizing target for well-kept instructions.
+export const MAX_INSTRUCTION_BYTES = 16 * 1024;
+
+// Lessons load independently of the instruction file: the log is useful in
+// workspaces that keep no AGENTS.md, and it grows by appends, so it carries
+// its own cap instead of sharing the instruction budget.
+export const LESSONS_FILE = 'LESSONS.md' as const;
+
+export const MAX_LESSONS_BYTES = 8 * 1024;
 
 export interface ProjectInstructions {
-  file: (typeof INSTRUCTION_FILES)[number];
+  // Null when a workspace keeps a lessons log but no instruction file.
+  file: (typeof INSTRUCTION_FILES)[number] | null;
   content: string;
   truncated: boolean;
+  lessons?: { content: string; truncated: boolean } | null;
+}
+
+/**
+ * Reads one workspace root file capped at maxBytes with a byte-safe cut.
+ * `keep: 'tail'` retains the newest content instead of the opening, for
+ * append-only logs where the latest entries matter most. Returns null when
+ * the file is missing, not a regular file, or empty after trimming
+ * (including content that vanishes inside the cut).
+ */
+function readCappedTextFile(
+  workspace: string,
+  name: string,
+  maxBytes: number,
+  keep: 'head' | 'tail' = 'head',
+): { content: string; truncated: boolean } | null {
+  let raw: string;
+  try {
+    // Containment first: a symlinked instruction file must not smuggle
+    // outside content into the prompt. Escapes read as missing files.
+    const full = resolveInsideWorkspace(workspace, name);
+    const stat = fs.statSync(/*turbopackIgnore: true*/ full);
+    if (!stat.isFile()) return null;
+    raw = fs.readFileSync(/*turbopackIgnore: true*/ full, 'utf8');
+  } catch {
+    return null;
+  }
+
+  const buffer = Buffer.from(raw, 'utf8');
+  if (buffer.byteLength > maxBytes) {
+    if (keep === 'tail') {
+      // A cut landing mid line leaves a partial first line to drop through
+      // the first line break. A cut landing exactly on a boundary (the byte
+      // before it is a newline) starts at a complete line, which stays.
+      const start = buffer.byteLength - maxBytes;
+      let cut = buffer
+        .subarray(start)
+        .toString('utf8')
+        .replace(/^\uFFFD+/, '');
+      if (buffer[start - 1] !== 0x0a) {
+        const firstBreak = cut.indexOf('\n');
+        if (firstBreak >= 0) cut = cut.slice(firstBreak + 1);
+      }
+      cut = cut.trim();
+      return cut ? { content: cut, truncated: true } : null;
+    }
+    const cut = buffer
+      .subarray(0, maxBytes)
+      .toString('utf8')
+      .replace(/\uFFFD+$/, '')
+      .trim();
+    return cut ? { content: cut, truncated: true } : null;
+  }
+  const content = raw.trim();
+  return content ? { content, truncated: false } : null;
 }
 
 /**
  * Reads the workspace's instruction file (AGENTS.md, CLAUDE.md or GEMINI.md,
- * first match wins; empty files are skipped) capped at 8KB.
+ * first match wins; empty files are skipped) capped at 16KB, plus LESSONS.md
+ * under its own 8KB cap keeping the newest entries. Returns null only when
+ * neither file yields content.
  */
 export function collectProjectInstructions(workspace: string): ProjectInstructions | null {
+  let instructions: ProjectInstructions | null = null;
   for (const name of INSTRUCTION_FILES) {
-    const full = path.join(/*turbopackIgnore: true*/ workspace, name);
-    let raw: string;
-    try {
-      const stat = fs.statSync(/*turbopackIgnore: true*/ full);
-      if (!stat.isFile()) continue;
-      raw = fs.readFileSync(/*turbopackIgnore: true*/ full, 'utf8');
-    } catch {
-      continue;
+    const read = readCappedTextFile(workspace, name, MAX_INSTRUCTION_BYTES);
+    if (read) {
+      instructions = { file: name, content: read.content, truncated: read.truncated };
+      break;
     }
-
-    const buffer = Buffer.from(raw, 'utf8');
-    if (buffer.byteLength > MAX_INSTRUCTION_BYTES) {
-      const cut = buffer
-        .subarray(0, MAX_INSTRUCTION_BYTES)
-        .toString('utf8')
-        .replace(/\uFFFD+$/, '')
-        .trim();
-      if (cut) return { file: name, content: cut, truncated: true };
-      continue;
-    }
-    const content = raw.trim();
-    if (content) return { file: name, content, truncated: false };
   }
-  return null;
+
+  const lessons = readCappedTextFile(workspace, LESSONS_FILE, MAX_LESSONS_BYTES, 'tail');
+  if (!instructions && !lessons) return null;
+  return {
+    file: instructions?.file ?? null,
+    content: instructions?.content ?? '',
+    truncated: instructions?.truncated ?? false,
+    lessons,
+  };
+}
+
+function renderProjectInstructions(instructions: ProjectInstructions): string {
+  const lessons = instructions.lessons ?? null;
+  if (!instructions.file && !lessons) return '';
+
+  const parts = [
+    '# Project instructions',
+    instructions.file
+      ? `Loaded from ${instructions.file}${instructions.truncated ? ` (truncated to ${MAX_INSTRUCTION_BYTES / 1024}KB)` : ''}. This repository describes itself below; where it conflicts with the generic advice above, the repository guidance wins.`
+      : 'No instruction file was found in this workspace, but its lessons log was loaded below.',
+  ];
+  if (instructions.content) parts.push(instructions.content);
+  if (lessons) {
+    parts.push(
+      `## Lessons learned (LESSONS.md${lessons.truncated ? `, truncated to ${MAX_LESSONS_BYTES / 1024}KB, newest entries kept` : ''})\nRecorded failure modes for this project, each with its symptom, cause, guard, and proof. Treat them as standing warnings: do not repeat a guarded mistake, and when a fix reveals a new recurring failure mode, append a matching entry to LESSONS.md.\n\n${lessons.content}`,
+    );
+  }
+  return parts.join('\n\n');
 }
 
 export function buildSystemPrompt(input: SystemPromptInput): string {
@@ -127,12 +206,7 @@ Recent commits:
 ${git.recentCommits.length > 0 ? git.recentCommits.join('\n') : '(none)'}`.trim()
     : 'Repository: not a git repository';
 
-  const instructionsBlock = input.instructions
-    ? `# Project instructions
-Loaded from ${input.instructions.file}${input.instructions.truncated ? ' (truncated to 8KB)' : ''}. This repository describes itself below; where it conflicts with the generic advice above, the repository guidance wins.
-
-${input.instructions.content}`
-    : '';
+  const instructionsBlock = input.instructions ? renderProjectInstructions(input.instructions) : '';
 
   const agentsBlock =
     input.agents && input.agents.length > 0

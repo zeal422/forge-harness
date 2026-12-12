@@ -2,6 +2,8 @@
 
 Research note, December 2026. Written for Forge maintainers.
 
+> Historical snapshot. Counts, provider names, and roadmap status below describe the codebase at that time. Use the guides in this folder and the top-level README for current behavior.
+
 ## Why this report
 
 Forge works. The agent loop streams over SSE, twelve tools run behind a permission system, runs persist in SQLite, credentials encrypt at rest, and 546 tests hold a 94% coverage floor. The open question is what the mature harnesses do that Forge does not. This report reads the current documentation of four leaders (opencode, Claude Code, OpenAI Codex CLI, Gemini CLI), extracts the mechanisms that matter, and turns the differences into a ranked gap list with a build order.
@@ -21,7 +23,7 @@ A quick inventory, so every gap later is checkable against something concrete.
 - Multi-provider: built-in Z.AI plus DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Ollama. BYOK keys and OAuth tokens encrypted with AES-256-GCM, connection tests in the Providers modal, published pricing converted to an estimated cost per run.
 - Headless: `bun run exec` (scripts/forge-exec.mjs) drives a run over the same API from scripts and CI.
 - Persistence: SQLite for sessions, messages, tool calls, diffs, usage, todos, credentials, permission rules and snapshots. Transcript export to Markdown.
-- Engineering: TypeScript strict, ESLint 9, Prettier, Husky, Vitest with enforced thresholds, Playwright e2e, GitHub Actions.
+- Engineering: TypeScript strict, ESLint 9, Prettier, Vitest with enforced thresholds, Playwright e2e, GitHub Actions.
 
 The loop and the safety basics hold up. As of this revision the ranked gaps below have all been built and marked with status notes; the inventory above reflects what ships after the P0/P1/P2 waves.
 

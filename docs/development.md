@@ -10,7 +10,7 @@ bun run start        # Production server on 127.0.0.1:3000
 bun run typecheck    # tsc --noEmit (strict, noUncheckedIndexedAccess)
 bun run lint         # ESLint 9 flat config
 bun run format       # Prettier (tailwind plugin sorts classes)
-bun run format:check # Prettier in CI mode
+bun run format:check # Prettier check
 bun run doctor       # Environment checkup: toolchain vs pin, deps, browsers, config, gate, database
 bun run credentials:rotate # Re-seal v2 credentials from FORGE_PREVIOUS_SECRET_KEY to FORGE_SECRET_KEY
 bun run demo:seed    # Seed a finished demo agent session into the local database
@@ -18,10 +18,11 @@ bun run demo:screenshot # Screenshot the running UI (FORGE_BASE_URL, FORGE_SHOT_
 bun run test         # Vitest run WITH coverage and enforced thresholds
 bun run test:watch   # Vitest in watch mode
 bun run e2e          # Playwright suite (starts a dev server if needed)
-bun run verify       # typecheck + lint + format + tests  ← run before every commit
+bun run verify       # architecture guard + typecheck + lint + format + tests
+bun run check        # golden gate: verify + build  ← run before calling work done
 ```
 
-Husky + lint-staged run `eslint --fix` and `prettier --write` on staged files at commit time.
+No commit hooks are installed in this tree. Run `bun run check` before committing.
 
 ## Secret redaction
 
@@ -48,7 +49,7 @@ coverage: {
 
 - `bun run test` runs with `--coverage`, so every verify fails below 96%. Merging code that lowers coverage means touching the config deliberately.
 - Type-only modules (`types.ts`) and declarations are excluded from the measurement.
-- Current baseline: ~98.3% statements / ~96.7% branches / ~97.6% functions / ~99% lines across `lib/`. Branches sit ~16 branches above the floor, far outside the one-branch run-to-run jitter of the v8 provider.
+- Last full verification measured about 98.2% statements / 96.3% branches / 97.6% functions / 99.0% lines across `lib/`, with 851 tests passing. Branches sit closest to the floor, about six covered branches above it on that run, so treat a small coverage dip as a real failure to fix, not noise to wave through.
 - When adding a feature, add tests for it in the same change; if a new branch is genuinely unreachable, prefer refactoring over weakening the threshold.
 - `tests/setup.ts` points `HARNESS_DATA` at a throwaway per-worker directory, so a stray `getStore()` default never opens the real on-disk database under `data/` and parallel workers cannot fight each other for one file. Tests that need a specific location set `HARNESS_DATA` (or `HARNESS_DB`) themselves; `resetStoreForTests()` closes the store it drops, so leaked connections and their OAuth sweepers do not pile up inside a worker.
 
@@ -58,13 +59,14 @@ coverage: {
 
 - `lib/**` and `components/**` are capped at 450 lines; `app/**` routes at 300. When a file hits the cap, split it by responsibility (see `lib/db/`, `lib/agent/llm/` and `components/app-shell/` for the pattern) instead of raising the budget.
 - Code under `lib/` may not import from `components/`: server modules stay render-free and client-safe modules stay explicit.
+- Tracked files that look like secrets fail the guard.
 - CJK characters are rejected in `lib/`, `components/`, `app/`, `tests/` and `docs/`; the repository is English-only.
 
 Provider breadth has its own contract: `tests/providers/registry-contract.test.ts` calls `validateProviderPresets()` and fails on duplicate ids or env keys, a `defaultModel` missing from `models`, OAuth advertised without a flow, malformed endpoints, or auth requirements with no credential source. Adding a provider means adding data; the contract catches copy/paste rot before it ships.
 
 ## Build tracing
 
-`bun run build` is clean: it emits no warnings. The per-session workspace scanner (`lib/workspace.ts`) and the prompt-file loader (`lib/agent/prompts.ts`) read runtime-resolved paths — per-session directories and project instruction files — which must never be bundled into a standalone deploy's trace, so those call sites carry `/*turbopackIgnore: true*/` markers. The markers are deliberate: they exclude runtime data areas from the output, not code. If a tracing warning reappears, treat it as a real finding — either a new runtime-data access that needs the same marker, or a genuinely static path that Turbopack failed to scope.
+`bun run build` is clean: it emits no warnings. The per-session workspace scanner (`lib/workspace.ts`) and the prompt-file loader (`lib/agent/prompts.ts`) read runtime-resolved paths — per-session directories and project instruction and lessons files — which must never be bundled into a standalone deploy's trace, so those call sites carry `/*turbopackIgnore: true*/` markers. The markers are deliberate: they exclude runtime data areas from the output, not code. If a tracing warning reappears, treat it as a real finding — either a new runtime-data access that needs the same marker, or a genuinely static path that Turbopack failed to scope.
 
 ## Test layout
 
@@ -100,12 +102,9 @@ Playwright expects Chromium. If the bundled revision is unavailable, point `PLAY
 
 When a screenshot looks broken in a way the code cannot explain, separate the app from the evidence pipeline before changing anything: `node scripts/diagnostics/sidebar-truth.mjs` boots the real server against a fresh data directory and saves an unmasked full-UI shot to `artifacts/`. The same rule protects verify itself: vitest caches transforms, and a stale cache once made impossible assertions pass. If a verify result contradicts the code you are looking at, `rm -rf node_modules/.vite` and re-run before drawing conclusions.
 
-## CI
+## Local gates
 
-`.github/workflows/ci.yml` runs two jobs on push/PR:
-
-- **quality**: `bun install --frozen-lockfile`, typecheck, lint, format check, `bun run test` (with coverage thresholds), `bun run build`.
-- **e2e**: `bun install --frozen-lockfile`, Playwright with Chromium (via `bunx`), uploads `playwright-report` on failure.
+No CI workflow is present in this tree. Before committing, run `bun run check` locally, plus `bun run e2e` for user-visible changes.
 
 ## Configuration
 
@@ -114,13 +113,18 @@ When a screenshot looks broken in a way the code cannot explain, separate the ap
 | `HARNESS_DATA`                                                                                      | `./data`             | SQLite database, bash logs and the generated `.secret` key file.                                                                                                                |
 | `HARNESS_DB`                                                                                        | `./data/harness.db`  | SQLite path.                                                                                                                                                                    |
 | `HARNESS_WORKSPACES`                                                                                | `./workspaces`       | One subdirectory per session.                                                                                                                                                   |
-| `HARNESS_MODELS`                                                                                    | `glm-4-plus`         | Comma-separated model choices for the built-in provider.                                                                                                                        |
+| `HARNESS_MODELS`                                                                                    | `glm-4-plus`         | Comma-separated model choices in the UI.                                                                                                                                        |
 | `HARNESS_MODEL`                                                                                     | first model          | Default model for new sessions.                                                                                                                                                 |
-| `HARNESS_THINKING`                                                                                  | `disabled`           | `enabled` requests model thinking on the built-in provider.                                                                                                                     |
+| `HARNESS_THINKING`                                                                                  | `disabled`           | `enabled` requests Z.AI model thinking.                                                                                                                                         |
 | `FORGE_SECRET_KEY`                                                                                  | generated file       | Master secret for credential encryption (see providers docs).                                                                                                                   |
+| `FORGE_PREVIOUS_SECRET_KEY`                                                                         | -                    | Previous secret used by credential rotation to open current rows.                                                                                                               |
 | `FORGE_ACCESS_TOKEN`                                                                                | -                    | Enables the sign-in gate for pages and API requests.                                                                                                                            |
 | `FORGE_TRUST_PROXY`                                                                                 | off                  | When `1`/`true`, trusts `X-Forwarded-For` to segment login failure budgets per client. Keep off unless a reverse proxy overwrites the header; on a direct bind it is spoofable. |
 | `FORGE_OLLAMA_BASE_URL`                                                                             | `127.0.0.1:11434/v1` | Ollama endpoint.                                                                                                                                                                |
+| `FORGE_CUSTOM_BASE_URL`                                                                             | `127.0.0.1:8000/v1`  | Custom OpenAI-compatible endpoint.                                                                                                                                              |
+| `FORGE_CUSTOM_API_KEY`                                                                              | -                    | Optional bearer key for the custom endpoint.                                                                                                                                    |
+| `FORGE_<ID>_BASE_URL`                                                                               | -                    | Regional endpoint or proxy override for any provider preset.                                                                                                                    |
+| `FORGE_CUSTOM_MODELS`                                                                               | `gpt-4o-mini`        | Comma-separated models for the custom endpoint.                                                                                                                                 |
 | `FORGE_ANTHROPIC_OAUTH_CLIENT_ID`                                                                   | -                    | Enables the Anthropic OAuth button when set.                                                                                                                                    |
 | `FORGE_ANTHROPIC_OAUTH_CLIENT_SECRET`                                                               | -                    | Optional confidential client secret.                                                                                                                                            |
 | `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` | -                    | Per-provider environment fallbacks.                                                                                                                                             |

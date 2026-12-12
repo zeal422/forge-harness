@@ -81,8 +81,8 @@ Every session has its own workspace directory under `HARNESS_WORKSPACES/<session
 
 - Runs in its own process group; timeouts and aborts send `SIGTERM` first, then `SIGKILL` to the whole group after a 500 ms grace period so a child can flush pending writes.
 - Minimal environment: harness credentials and inherited API keys are not passed to the command.
-- Output is capped; the full log is stored on disk and viewable per tool call.
-- A blocklist refuses commands that read harness credential files, format filesystems, write to block devices, or attempt fork bombs. The blocklist runs inside `runBash` and is the final deny, independent of permissions.
+- Output is capped; bash keeps a capped log on disk (newest 200 files, 50 MB total) viewable per tool call.
+- A blocklist refuses commands matching dangerous patterns, including reads of common credential files such as `.env`, private keys, and the generated `.secret` key file, plus filesystem formatting, block-device writes, and fork bombs. The blocklist runs inside `runBash` and is the final deny, independent of permissions.
 
 ### Read-only classification
 
@@ -95,7 +95,7 @@ Before the permission gate, bash classifies the command line (`classifyBashComma
 
 ## Web tooling
 
-`fetch_url` resolves the host and refuses localhost, private ranges (RFC 1918), link-local and cloud-metadata addresses before making the request, and re-checks every redirect hop. `web_search` calls the Z.AI search API with the configured provider key.
+`fetch_url` validates the URL, resolves the host, refuses localhost, private ranges (RFC 1918), link-local and cloud-metadata addresses, and hostnames that resolve to private addresses. It re-checks every redirect hop, pins each connection to the validated addresses so a re-lookup at connect time cannot rebind the request, and caps response size and time. `web_search` calls the Z.AI search API with the configured provider key.
 
 ## Credentials
 
@@ -105,21 +105,16 @@ Before the permission gate, bash classifies the command line (`classifyBashComma
 
 ## Network exposure
 
-By default Forge has no authentication: the dev and start scripts bind `0.0.0.0:3000` so the hosted preview works, and any process that can reach the port can use the API, including credential management and `auto` mode. Treat port 3000 like a shell account.
+By default the dev and start scripts bind `127.0.0.1:3000`. With no token configured, Forge runs ungated for loopback hosts only: the proxy warns once at startup path, accepts loopback Host values, and refuses non-loopback hosts with 403. That protects the local instance from DNS-rebinding pages, but it is not authentication for a local user.
 
-For any network-reachable deployment, set `FORGE_ACCESS_TOKEN`. The proxy gate (Next 16's middleware) then requires a session cookie (issued by `/api/auth` after the `/login` page) or `Authorization: Bearer <token>` for every page and API request. Keep the token long and random, and put the app behind TLS; the cookie is `HttpOnly`, `SameSite=Lax`, and gets the `Secure` flag automatically when the request arrived over HTTPS.
+For network-reachable serving, use `dev:network` or `start:network` with `FORGE_ACCESS_TOKEN` set. Those commands bind all interfaces through `scripts/serve-network.mjs` and refuse to start without a token. With a token set, the proxy gate in `proxy.ts` requires a session cookie (issued by `/api/auth` after the `/login` page) or `Authorization: Bearer <token>` for every page and API request. Keep the token long and random, and put the app behind TLS; the cookie is `HttpOnly` and `SameSite=Lax`, and gets the `Secure` flag automatically when the request arrived over HTTPS.
 
-Failed sign-ins are rate limited in memory. Ten failures trip a per-client lockout that releases a minute after the most recent failure (every new failure re-arms it), and a global 30-failure budget backs the per-client one up: on a direct bind the `X-Forwarded-For` header is client-controlled, so rotating it cannot dodge the wall, while behind a proxy that strips or rewrites the header the per-client budget is the accurate one. The 429 answers before the token is validated, so a tripped lockout stops candidates from being tested rather than only slowing responses; a correct sign-in clears the client's own failure history, and `Authorization: Bearer` bypasses `/api/auth` entirely if a lockout ever gets in the way.
+Failed sign-ins are rate limited in memory. Ten failures from one client trip a 60-second lockout measured from the most recent recorded failure, and a global 30-failure budget backs the per-client one up. When a lockout is served, its bucket resets, so one stray failure after release does not immediately re-lock everyone. On a direct bind the `X-Forwarded-For` header is client-controlled, so rotating it cannot create fresh per-client budgets; with `FORGE_TRUST_PROXY` set, forwarded addresses segment the per-client budget behind a proxy that overwrites the header. The 429 answers before the token is validated, so a tripped lockout stops candidates from being tested rather than only slowing responses. A correct sign-in clears that client's failure history, and `Authorization: Bearer` bypasses `/api/auth` entirely if a lockout ever gets in the way.
 
-This is a deliberate availability trade-off: an attacker who keeps sending failures can keep the global wall armed indefinitely (one request per minute sustains it), which blocks browser sign-ins for as long as the attack lasts. The throttle wins over sign-in convenience on purpose — mid-session users keep working (the proxy gate checks the cookie, not the limiter), scripts and operators can authenticate with a `Bearer` header at any time, and the limiter state is per process, so restarting the server or rotating `FORGE_ACCESS_TOKEN` clears it immediately.
+This is a deliberate availability trade-off: while a lockout is armed, browser sign-ins are unavailable, and an attacker can repeatedly trip new lockouts by spending fresh failure budgets. That still loses to rate limiting, because guessing stays slow, while Bearer scripts and operators keep working and restarting the server clears the in-memory limiter.
 
-Also consider binding to `127.0.0.1` or filtering the port with a firewall when no remote access is needed. The scripts hardcode `-H 0.0.0.0` so the hosted preview works; to serve only the local machine, run the server directly with a loopback host:
-
-```sh
-bunx next dev -p 3000 -H 127.0.0.1   # development
-bunx next start -p 3000 -H 127.0.0.1 # after bun run build
-```
+Keep the plain `dev` and `start` commands on loopback when no remote access is needed. Use the network commands only when remote access is required, with a token set and TLS in front.
 
 ## Honest limits
 
-Forge is a local development tool. Without `FORGE_ACCESS_TOKEN` it does not authenticate its own UI, and the bash sandbox is a blocklist, not a jail. Do not expose it to untrusted users. For multi-tenant isolation, put sessions in containers; every filesystem interaction already funnels through one module, so the swap is small.
+Forge is a local development tool. On loopback with no token set it does not authenticate its own UI, and the bash sandbox is a blocklist, not a jail. Do not expose it to untrusted users. For multi-tenant isolation, put sessions in containers; session file tools funnel through `lib/workspace.ts`, so the swap is smaller than the full filesystem surface.

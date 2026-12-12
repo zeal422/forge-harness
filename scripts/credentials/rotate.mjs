@@ -5,7 +5,8 @@
  *   FORGE_PREVIOUS_SECRET_KEY  the secret the rows are sealed under now
  *   FORGE_SECRET_KEY           the secret they should be sealed under after
  *
- * v1 rows (sealed under the generated file key) are reported and left alone.
+ * All v1 rows are reported and left alone. Only file-key v1 rows remain
+ * readable after the secret changes; legacy env-key v1 rows are not migrated.
  * Exits non-zero when any v2 row could not be opened with the previous secret.
  *
  * Usage: bun run credentials:rotate
@@ -34,7 +35,7 @@ try {
   console.log(`[forge] rotated ${result.rotated} credential(s) to the new secret.`);
   if (result.skipped > 0) {
     console.log(
-      `[forge] skipped ${result.skipped} v1 credential(s): they use the generated file key, not the secret.`,
+      `[forge] skipped ${result.skipped} v1 credential(s): rotation leaves v1 rows alone, and legacy env-key v1 rows will not decrypt under the new secret.`,
     );
   }
   if (result.failed > 0) {

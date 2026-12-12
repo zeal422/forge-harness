@@ -280,11 +280,13 @@ export async function executeToolCall(
   // Redact before anything downstream: the store, the transcript and the model
   // all receive this text. Explicit file reads are exempt because the user
   // asked to see exactly that content, unless the file is credential-shaped.
-  const redactionOptions = { secrets: resolvedSecrets };
+  // Credential files mask every assignment value: shape patterns alone miss
+  // generic .env keys and credential-bearing URLs when those secrets were
+  // never configured in Forge.
   const resultPath = (result.data as { path?: unknown } | undefined)?.path;
-  const exempt =
-    REDACTION_EXEMPT_TOOLS.has(toolName) &&
-    !(typeof resultPath === 'string' && isCredentialPath(resultPath));
+  const resultIsCredential = typeof resultPath === 'string' && isCredentialPath(resultPath);
+  const redactionOptions = { secrets: resolvedSecrets, maskAllAssignments: resultIsCredential };
+  const exempt = REDACTION_EXEMPT_TOOLS.has(toolName) && !resultIsCredential;
   const output = truncate(
     exempt ? result.output : redactText(result.output, redactionOptions),
     60_000,

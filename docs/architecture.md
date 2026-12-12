@@ -9,11 +9,11 @@ Browser (Next.js App Router, React 19)
   ├── providers modal (BYOK keys, OAuth, connection tests)
   └── fetch SSE ───────────────┐
                                ▼
-Next.js proxy (optional FORGE_ACCESS_TOKEN gate)
+Next.js proxy (FORGE_ACCESS_TOKEN gate when configured; loopback-only when unset)
                                │
                                ▼
 Next.js API routes (port 3000)
-  ├── /api/sessions                  CRUD + export
+  ├── /api/sessions                  CRUD + export/import + rewind
   ├── /api/sessions/:id/messages     POST → SSE stream (one run)
   ├── /api/sessions/:id/abort        abort the active run
   ├── /api/sessions/:id/compact      summarize and drop older messages now
@@ -37,8 +37,8 @@ lib/agent
   ├── run-types.ts      RunDeps / RunResult shared by loop and tool execution
   ├── subagent.ts       runSubagent factory (isolated, non-persisted loop)
   ├── permissions.ts    deny/allow rules + risk-based decisions per mode
-  ├── compaction.ts     summarization when history exceeds the budget
-  ├── prompts.ts        system prompt with workspace, git, todo and project
+  ├── compaction.ts     summarization when the character count exceeds the budget
+  ├── prompts.ts        system prompt with workspace, git status when available, todos and project
   │                     instruction context (AGENTS.md/CLAUDE.md/GEMINI.md)
   ├── run-registry.ts   active runs, pending approvals/questions, message queue
   ├── session-runner.ts wires a session id to a provider LLM client, loads
@@ -52,12 +52,14 @@ lib/agent
                                │
                                ▼
 lib/providers
-  ├── registry.ts       provider presets (Z.AI, first-party clouds,
+  ├── presets.ts        provider catalog (Z.AI, first-party clouds,
   │                     regional providers, aggregators, local/custom endpoints)
+  ├── registry.ts       preset lookup and environment base URL overrides
   ├── credentials.ts    credential resolution: stored → environment → none
   ├── oauth.ts          PKCE authorization-code flow + token refresh
   ├── crypto.ts         AES-256-GCM encryption for stored secrets
-  └── llm-factory.ts    picks the adapter for a provider id
+  ├── rotation.ts       credential payload rotation between secrets
+  └── llm-factory.ts    resolves credentials, picks the adapter
                                │
                                ▼
 lib/config             forge.json loader (strict zod schema: permissions,
@@ -73,14 +75,14 @@ lib/workspace (path safety) ──▶ lib/db (node:sqlite, incl. the
 `runAgentLoop` in `lib/agent/loop.ts` drives one run:
 
 1. Persist the user message and add it to the in-memory history.
-2. Rebuild the system prompt (`lib/agent/prompts.ts`) with the workspace path, git status, current todos, permission mode, the tool index and the project instruction file (AGENTS.md, CLAUDE.md or GEMINI.md, first match, 8KB cap).
+2. Rebuild the system prompt (`lib/agent/prompts.ts`) with the workspace path, git status, current todos, permission mode, the tool index, the project instruction file (AGENTS.md, CLAUDE.md or GEMINI.md, first match, 16KB cap) and `LESSONS.md` under its own 8KB cap keeping the newest entries when truncated, loaded even when no instruction file exists.
 3. Compact if needed (`lib/agent/compaction.ts`): when the serialized history exceeds the character budget, older messages are summarized by the model and replaced with a context note. Recent tool call/result pairs are kept paired.
 4. Stream the model response through the provider adapter (`LLMClient.stream`). Text deltas are forwarded to the browser immediately as SSE events.
 5. Execute tool calls one at a time. Each call is evaluated against the permission policy (`lib/agent/permissions.ts`): deny rules from `forge.json` and the `permission_rules` table first, then risk defaults and the plan gate, then allow rules. An `ask` decision parks the run in the run registry until the user posts an approval decision; "always allow" persists the proposed rule for future runs.
-6. Feed results back as tool messages, truncated for the model, stored in SQLite (full bash output also goes to a log file on disk). Before any of that happens, every tool result passes the secret redactor (`lib/security/redact.ts`): credential-shaped values (provider key prefixes, bearer/basic credentials, `key=value` assignments to secret-named keys) and the operator's configured secret values are replaced with `[redacted]` in the output text, the structured data blob and the bash log file. `read_file` results are exempt — that output is the user explicitly reading a file. Paths that bypass this choke point redact with the same helper instead: bash capture and its log file inside `runBash` (unconditionally, even with no configured secrets), the forge.json setup phase echoes, subagent loops (secrets forwarded through the subagent runner) and late background subagent results before they are persisted as transcript messages. Digit-only assignment values under token-shaped keys (`access_token_expires_at`, `max_tokens`) pass through unmasked — they are timestamps and counters — while secret-named keys keep masking digit values.
+6. Feed results back as tool messages, truncated for the model, stored in SQLite (bash also keeps a capped log file on disk). Before any of that happens, every tool result passes the secret redactor (`lib/security/redact.ts`): credential-shaped values (provider key prefixes, bearer/basic credentials, `key=value` assignments to secret-named keys) and the operator's configured secret values are replaced with `[redacted]` in the output text, the structured data blob and the bash log file. `read_file` results are exempt for ordinary files; credential-shaped files lose the exemption and are redacted. Paths that bypass this choke point redact with the same helper instead: bash capture and its log file inside `runBash` (unconditionally, even with no configured secrets), the forge.json setup phase echoes, subagent loops (the same refreshed secret getter is forwarded through the subagent runner) and late background subagent results before they are persisted as transcript messages. Digit-only assignment values under token-shaped keys (`access_token_expires_at`, `max_tokens`) pass through unmasked — they are timestamps and counters — while secret-named keys keep masking digit values.
 7. Repeat until the model stops calling tools (`completed`), the turn limit is hit (`max_turns`), the run is aborted (`aborted`), or an error bubbles (`error`).
 
-Subagents reuse the same loop with an isolated context and a restricted tool set (no nested `subagent`, no `ask_user`); they receive the run's configured secret set so their tool output redacts identically. With `background: true` they run detached and their results are redacted and injected at the next turn boundary as transcript messages. Messages posted while a run is active are queued in the run registry and flushed the same way (mid-run steering).
+Subagents reuse the same loop with an isolated context and a restricted tool set (no nested `subagent`, no `ask_user`); they receive the same refreshed secret getter so their tool output redacts identically. With `background: true` they run detached and their results are redacted and injected at the next turn boundary as transcript messages. Messages posted while a run is active are queued in the run registry and flushed the same way (mid-run steering).
 
 ## SSE event protocol
 
@@ -112,7 +114,7 @@ The shell re-syncs from `GET /api/sessions/:id` after the stream ends (normal co
 
 ## Persistence
 
-`lib/db/` (SQLite via `node:sqlite`, one file at `HARNESS_DB`). `store.ts` is a thin facade; each table family owns its SQL in `repositories/`:
+`lib/db/` (SQLite via `node:sqlite`, one file at `HARNESS_DB`). `store.ts` is a thin facade; domain SQL lives in `repositories/`, schema and migrations in `schema.ts`, and credential payload rotation SQL in `lib/providers/rotation.ts`:
 
 | Table                  | Contents                                                                        |
 | ---------------------- | ------------------------------------------------------------------------------- |
@@ -144,4 +146,4 @@ The composer shows a context meter: a rough estimate of the next run's context (
 - `OpenAICompatibleClient`: Chat Completions wire format; used for DeepSeek, OpenAI, OpenRouter, Groq and Ollama. Retries on 429/5xx, parses tool-call index deltas, tolerates missing fields.
 - `AnthropicClient`: Anthropic Messages format with `x-api-key` / `anthropic-version` headers, `content_block_*` deltas and tool_use blocks.
 
-`createLLMClientFor(store, providerId)` resolves the credential first (stored key → environment variable → credential-less local runtime) and then picks the adapter. See [providers](./providers.md) for the credential chain.
+`createLLMClientFor(store, providerId)` resolves the credential first (stored credential with OAuth refresh when configured, then environment variable, then credential-less local runtime) and then picks the adapter. See [providers](./providers.md) for the credential chain.

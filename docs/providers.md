@@ -31,7 +31,7 @@ Forge ships presets for 22 model providers with BYOK (bring your own key) and an
 
 \* OAuth requires the operator to register an OAuth client with the provider first (see below); today that is Anthropic. Ollama's base URL can be moved with `FORGE_OLLAMA_BASE_URL`.
 
-Every preset can also be pointed at a regional endpoint or an internal proxy with `FORGE_<ID>_BASE_URL`, where `<ID>` is the uppercase provider id. For example, Qwen's Singapore endpoint is `FORGE_QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. The override is read when the server starts.
+Every preset can also be pointed at a regional endpoint or an internal proxy with `FORGE_<ID>_BASE_URL`, where `<ID>` is the uppercase provider id. For example, Qwen's Singapore endpoint is `FORGE_QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. The override is read when presets are resolved.
 
 The **Custom / self-hosted** preset covers any OpenAI-compatible endpoint that is not listed above: vLLM, LM Studio, llama.cpp, LocalAI, LiteLLM, an internal gateway, and so on. Set `FORGE_CUSTOM_BASE_URL` to the endpoint (it should end in `/v1`), `FORGE_CUSTOM_API_KEY` when the endpoint requires a bearer token, and `FORGE_CUSTOM_MODELS` to a comma-separated list of the model ids the server has loaded. Without `FORGE_CUSTOM_MODELS` the model dropdown offers `gpt-4o-mini`; replace it with the ids your server actually serves.
 
@@ -45,19 +45,19 @@ For every run, `resolveProviderAuth` picks the first available credential:
 2. **Environment variable**: the provider's key env var, read at run time, never persisted.
 3. **Nothing**: for providers that require auth the run fails fast with a message telling you exactly which env var or UI action unblocks it. Credential-less providers (Ollama) run directly.
 
-If a stored OAuth token is expired and a refresh token exists, it is refreshed transparently before the run and the new token is persisted.
+If a stored OAuth token is expired, a refresh token exists, and OAuth is configured, it is refreshed transparently before the run and the new token is persisted. Concurrent runs share one in-flight refresh. A failed refresh falls through to the existing access token so the provider returns its own auth error.
 
 ## BYOK: storing a key in the UI
 
 1. Open the **Providers** modal (sidebar button).
 2. Find the provider card, paste the API key into the input, press **Save**.
-3. The card flips to a masked preview (`gsk_…cdef`), the badge shows **stored**, and **Test** performs a live `GET /models` against the provider with your key.
+3. The card flips to a masked preview (`gsk_…cdef`), the badge shows **stored**, and **Test** performs a live models request against the provider with your key.
 
 Storage details:
 
 - Keys are encrypted with AES-256-GCM (`lib/providers/crypto.ts`) before they touch the database. Each row stores version, IV, auth tag and ciphertext.
-- The encryption key comes from `FORGE_SECRET_KEY` or, absent that, an auto-generated key file at `HARNESS_DATA/.secret` with mode 0600. Env-derived keys use scrypt with a random 16-byte salt per credential (`v2` payloads). Without `FORGE_SECRET_KEY` the key file is a random 256-bit value, so the `v1` format it uses needs no key stretching; older `v1` rows written with the legacy SHA-256 derivation stay readable so existing credentials survive the upgrade; a row is only re-sealed into `v2` when the credential is saved again after `FORGE_SECRET_KEY` is set.
-- That upgrade path is one-way in practice: `v2` rows decrypt only under the `FORGE_SECRET_KEY` that sealed them. Removing or rotating the secret without notice strands those rows, so the server probes for this at boot (`instrumentation.ts`): when `v2` rows exist and the secret is unset, startup prints a warning instead of waiting for a run to fail. To rotate the secret, re-seal the rows: `FORGE_PREVIOUS_SECRET_KEY=<old> FORGE_SECRET_KEY=<new> bun run credentials:rotate` decrypts every `v2` row with the old secret and re-seals it under the new one (`v1` rows use the file key and are skipped). After a successful rotation the old secret no longer opens anything.
+- The encryption key comes from `FORGE_SECRET_KEY` or, absent that, an auto-generated key file at `HARNESS_DATA/.secret` with mode 0600. With an env secret, new rows use `v2` payloads: AES-256-GCM under a scrypt-derived key with a random 16-byte salt per credential. Without one, new rows use `v1` payloads under the generated file key. Decryption dispatches on the version prefix and tries the legacy key first, then the file key for `v1` rows, so file-key rows stay readable after a secret is set later. Older `v1` rows sealed with the legacy SHA-256 derivation of an env secret stay readable only under that same secret.
+- That upgrade path is one-way in practice: `v2` rows decrypt only under the `FORGE_SECRET_KEY` that sealed them. Removing or rotating the secret without notice strands those rows, so the server probes for this at boot (`instrumentation.ts`): when `v2` rows exist and the secret is unset, startup prints a warning instead of waiting for a run to fail. To rotate the secret, re-seal the rows: `FORGE_PREVIOUS_SECRET_KEY=<old> FORGE_SECRET_KEY=<new> bun run credentials:rotate` decrypts every `v2` row with the old secret and re-seals it under the new one (all `v1` rows are left alone: file-key `v1` rows stay readable through the file-key fallback, but legacy env-key `v1` rows are not migrated and will not decrypt under the new secret). Before rotating away from a secret that sealed legacy env-key `v1` rows, re-save those credentials while the old secret is set so they become `v2` rows, then rotate, or keep the old secret. After a successful rotation the old secret no longer opens any rotated `v2` rows.
 - The browser never sees secrets; it gets masked previews and connection-test results.
 - **Delete** removes the row; the next run falls back to the environment variable.
 
@@ -72,20 +72,20 @@ The OAuth machinery (PKCE + state, `lib/providers/oauth.ts`) implements the stan
 
 Pending flows carry a random `state` + PKCE verifier, expire after 10 minutes, and live in the `oauth_pending` table so a server restart does not strand a login. Expired rows are pruned on boot, whenever a new flow starts or an exchange runs, and by a periodic sweep every 5 minutes, so a long-lived process never accumulates them.
 
-> Anthropic's terms restrict OAuth tokens to first-party clients; Forge ships the flow mechanics and only enables them when you supply your own registered client id. The same pattern applies to any future provider: add an `oauth` preset in `lib/providers/registry.ts` (authorize URL, token URL, scope, client-id env var) and the UI picks it up automatically.
+> Anthropic's terms restrict OAuth tokens to first-party clients; Forge ships the flow mechanics and only enables them when you supply your own registered client id. The same pattern applies to any future provider: add an `oauth` object to the preset in `lib/providers/presets.ts` (authorize URL, token URL, scope, client-id env var) and the UI picks it up automatically.
 
 ## Connection tests and health
 
-- `POST /api/providers/:id/test` performs a real request against the provider (`GET /v1/models` for OpenAI-compatible providers, the Anthropic equivalent with `x-api-key` / `anthropic-version` headers) and reports HTTP status, a snippet of the error body or the model count.
-- `GET /api/health` reports whether the built-in model backend is configured.
+- `POST /api/providers/:id/test` performs a real request against the provider (a models request for OpenAI-compatible providers, the Anthropic equivalent with `x-api-key` / `anthropic-version` headers) and reports HTTP status, a snippet of the error body or the model count.
+- `GET /api/health` reports database state, whether any provider credential is configured, the stranded credential count, gate and secret booleans, schema versions, sweeper state, and a timestamp. It never returns credential values.
 - The sidebar shows a model-health badge when credentials are missing.
 
 ## Switching providers per session
 
-The composer has two dropdowns: **Provider** and **Model**. Changing either applies to the next run of the current session; the session row remembers `providerId` and `model`, so resuming it keeps the provider context. Presets in `lib/providers/registry.ts` also define the model suggestions per provider, so the model list works without `HARNESS_MODELS`.
+The composer has two dropdowns: **Provider** and **Model**. Changing either applies to the next run of the current session; the session row remembers `providerId` and `model`, so resuming it keeps the provider context. Presets in `lib/providers/presets.ts` also define the model suggestions per provider, so the model list works without `HARNESS_MODELS`.
 
 ## Adding a provider
 
-Every provider that speaks the OpenAI Chat Completions API is a data-only change: add one object to `PROVIDER_PRESETS` in `lib/providers/registry.ts` with a unique `id`, `label`, `baseUrl`, `docsUrl`, `envKeys`, `models`, `defaultModel`, `authMethods` and `requiresAuth`. The adapter, the Providers modal, the connection test and the credential chain pick it up automatically. Add the matching row to the table above and the environment variable to `.env.example`.
+Every provider that speaks the OpenAI Chat Completions API is a data-only change: add one object to `PROVIDER_PRESETS` in `lib/providers/presets.ts` with a unique `id`, `label`, `baseUrl`, `docsUrl`, `envKeys`, `models`, `defaultModel`, `authMethods` and `requiresAuth`. The adapter, the Providers modal, the connection test and the credential chain pick it up automatically. Add the matching row to the table above and the environment variable to `.env.example`.
 
 Only two cases need code: a provider with a non-OpenAI wire protocol (add a `ProviderKind` and an `LLMClient` implementation under `lib/agent/llm/`, re-exported from `@/lib/agent/llm`), or an OAuth flow (add an `oauth` preset; the existing PKCE machinery handles the rest).

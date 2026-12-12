@@ -92,6 +92,79 @@ describe('redactText', () => {
     expect(redactText('--api-key: abcdef123456')).toContain('[redacted]');
   });
 
+  it('masks every assignment in credential files, even unconfigured generic names', () => {
+    const env = [
+      'DATABASE_URL=postgres://user:p4ssw0rd-value@db.internal:5432/app',
+      'ENCRYPTION_KEY=9f2c7a41b8d34e6f05aa',
+      'export MY_SIGNING_VALUE=zz9876secretvalue',
+      'EMPTY_VALUE=',
+      '# FOO=not-an-assignment',
+    ].join('\n');
+    const masked = redactText(env, { maskAllAssignments: true });
+    expect(masked).toBe(
+      [
+        'DATABASE_URL=[redacted]',
+        'ENCRYPTION_KEY=[redacted]',
+        'export MY_SIGNING_VALUE=[redacted]',
+        'EMPTY_VALUE=',
+        '# FOO=not-an-assignment',
+      ].join('\n'),
+    );
+    // Without the credential-file option, generic names stay readable.
+    expect(redactText('ENCRYPTION_KEY=9f2c7a41b8d34e6f05aa')).toBe(
+      'ENCRYPTION_KEY=9f2c7a41b8d34e6f05aa',
+    );
+  });
+
+  it('masks assignments behind read_file line numbers', () => {
+    const numbered = ' 12\tENCRYPTION_KEY=9f2c7a41b8d34e6f05aa\n 13\tDEBUG=true';
+    expect(redactText(numbered, { maskAllAssignments: true })).toBe(
+      ' 12\tENCRYPTION_KEY=[redacted]\n 13\tDEBUG=[redacted]',
+    );
+  });
+
+  it('masks quoted values with spaces and continuation lines', () => {
+    expect(redactText('API_KEY="correct horse battery staple"')).toBe('API_KEY="[redacted]"');
+    expect(redactText("DB_PASSWORD='first line\nsecond-secret-line'\nNEXT=ok")).toBe(
+      "DB_PASSWORD='[redacted]'\nNEXT=ok",
+    );
+    expect(redactText('prompt_tokens="12345678"')).toBe('prompt_tokens="12345678"');
+    expect(redactText('API_KEY="short"')).toBe('API_KEY="short"');
+  });
+
+  it('masks multi-line quoted values in credential files, line numbers included', () => {
+    const numbered = ' 12\tENCRYPTION_KEY="line one\n 13\tline two secret"\n 14\tDEBUG=true';
+    expect(redactText(numbered, { maskAllAssignments: true })).toBe(
+      ' 12\tENCRYPTION_KEY=[redacted]\n 14\tDEBUG=[redacted]',
+    );
+    const plain = 'SIGNING="line one\nline two secret"\nOTHER=plainvalue123';
+    expect(redactText(plain, { maskAllAssignments: true })).toBe(
+      'SIGNING=[redacted]\nOTHER=[redacted]',
+    );
+  });
+
+  it('masks quoted values containing escaped quotes', () => {
+    expect(redactText('API_KEY="first\\"part\nsecond-secret-line"')).toBe('API_KEY="[redacted]"');
+    expect(redactText('API_KEY="first line\nsec\\"ond secret tail"')).toBe('API_KEY="[redacted]"');
+    const env = 'SIGNING="a\\"b-secret\ntail-secret"\nNEXT=ok';
+    expect(redactText(env, { maskAllAssignments: true })).toBe(
+      'SIGNING=[redacted]\nNEXT=[redacted]',
+    );
+  });
+
+  it('masks quoted values past the old scan cap and keeps later assignments', () => {
+    const text = `API_KEY="${'x'.repeat(9000)}"\nOTHER_SECRET=plainvalue123`;
+    expect(redactText(text)).toBe('API_KEY="[redacted]"\nOTHER_SECRET=[redacted]');
+    const envText = `SIGNING="${'y'.repeat(17000)}\nsecond-secret-line"\nOTHER=plainvalue123`;
+    expect(redactText(envText, { maskAllAssignments: true })).toBe(
+      'SIGNING=[redacted]\nOTHER=[redacted]',
+    );
+  });
+
+  it('masks unterminated quoted values to end of input', () => {
+    expect(redactText('API_KEY="abc secret tail no closing')).toBe('API_KEY="[redacted]');
+  });
+
   it('leaves digit-only values on token-shaped keys readable', () => {
     // Timestamps, usage counters and ids are numbers, not credentials; the
     // old behavior corrupted them (access_token_expires_at, max_tokens).

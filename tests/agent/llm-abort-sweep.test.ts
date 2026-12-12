@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from 'vitest';
+import { AnthropicClient, ZaiLLMClient } from '@/lib/agent/llm';
+import type { AgentMessage, LLMChunk, LLMClient, LLMRequest } from '@/lib/agent/types';
+import { requireProviderPreset } from '@/lib/providers/registry';
+
+const anthropic = requireProviderPreset('anthropic');
+const zai = requireProviderPreset('zai');
+
+function requestWith(messages: AgentMessage[], model = 'deepseek-chat'): LLMRequest {
+  return { model, messages, tools: [], signal: new AbortController().signal };
+}
+
+async function collect(client: LLMClient, request: LLMRequest): Promise<LLMChunk[]> {
+  const chunks: LLMChunk[] = [];
+  for await (const chunk of client.stream(request)) chunks.push(chunk);
+  return chunks;
+}
+
+const userOnly = [{ role: 'user' as const, content: 'hello' }];
+
+describe('mid-stream aborts and remaining fallbacks', () => {
+  it('covers anthropic assistant messages with text and no tools', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { messages: unknown[] };
+      expect(body.messages).toHaveLength(1);
+      expect(body.messages[0]).toMatchObject({ role: 'assistant' });
+      return emptyStream();
+    });
+    const client = new AnthropicClient(
+      anthropic,
+      { kind: 'api-key', apiKey: 'sk-ant-x-123' },
+      fetchMock,
+    );
+    const chunks = await collect(
+      client,
+      requestWith([{ role: 'assistant', content: 'plain text' }], 'claude-sonnet-4-5'),
+    );
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'stop' });
+  });
+
+  it('normalises empty-string tool arguments for anthropic history', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: Array<{ content: Array<Record<string, unknown>> }>;
+      };
+      const assistant = body.messages.find(
+        (message) => message.content?.[0]?.['type'] === 'tool_use',
+      );
+      expect(assistant).toBeDefined();
+      return emptyStream();
+    });
+    const client = new AnthropicClient(
+      anthropic,
+      { kind: 'api-key', apiKey: 'sk-ant-x-123' },
+      fetchMock,
+    );
+    const chunks = await collect(
+      client,
+      requestWith(
+        [
+          { role: 'assistant', content: '', toolCalls: [{ id: 'c', name: 'bash', arguments: '' }] },
+          { role: 'user', content: 'go' },
+        ],
+        'claude-sonnet-4-5',
+      ),
+    );
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'stop' });
+  });
+
+  it('makes a fresh request for the second Z.AI call', async () => {
+    const fetchImpl = vi.fn(async () => {
+      const encoder = new TextEncoder();
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'),
+            );
+            controller.close();
+          },
+        }),
+      );
+    });
+    const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
+    for (let index = 0; index < 2; index += 1) {
+      await collect(client, requestWith(userOnly, 'glm-4-plus'));
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('surfaces fetch failures for Z.AI', async () => {
+    const fetchImpl = vi.fn(async () => Promise.reject(new Error('sdk hard fail')));
+    const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
+    await expect(collect(client, requestWith(userOnly, 'glm-4-plus'))).rejects.toThrow(
+      /sdk hard fail/,
+    );
+  });
+});
+
+function emptyStream(): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode('data: {"type":"message_stop"}\n\n'));
+      controller.close();
+    },
+  });
+  return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+}

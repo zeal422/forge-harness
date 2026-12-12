@@ -1,0 +1,402 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { HarnessStore, getStore, resetStoreForTests } from '@/lib/db';
+import { startSessionRun, queueSessionMessage } from '@/lib/agent/session-runner';
+import { getRunRegistry } from '@/lib/agent/run-registry';
+import type { AgentEvent, LLMChunk, LLMClient, LLMRequest } from '@/lib/agent/types';
+import type { ProviderToolCall } from '@/lib/agent/types';
+
+const SERVER_SCRIPT = fileURLToPath(new URL('../helpers/mcp-fake-server.mjs', import.meta.url));
+
+interface RoutingResponse {
+  text?: string;
+  calls?: ProviderToolCall[];
+}
+
+/**
+ * LLM that routes by conversation marker: subagent loops get their own
+ * response queue, which keeps the interleaving of nested runs deterministic
+ * no matter which microtask order the event loop picks.
+ */
+class RoutingLLM implements LLMClient {
+  mainIndex = 0;
+  subIndex = 0;
+
+  constructor(
+    private mainResponses: RoutingResponse[],
+    private subResponses: RoutingResponse[],
+    private marker = 'BG ',
+  ) {}
+
+  async *stream(request: LLMRequest): AsyncGenerator<LLMChunk> {
+    const isSub = request.messages.some(
+      (message) => message.role === 'user' && message.content.startsWith(this.marker),
+    );
+    const queue = isSub ? this.subResponses : this.mainResponses;
+    const index = isSub ? this.subIndex++ : this.mainIndex++;
+    const response = queue[index] ?? { text: isSub ? 'sub summary' : 'done' };
+    if (response.text) yield { type: 'text', delta: response.text };
+    for (const call of response.calls ?? []) yield { type: 'tool_call', call };
+    yield {
+      type: 'usage',
+      usage: { promptTokens: 10, completionTokens: 4, totalTokens: 14 },
+    };
+    yield { type: 'finish', reason: 'stop' };
+  }
+}
+
+function call(id: string, name: string, args: Record<string, unknown>): ProviderToolCall {
+  return { id, name, arguments: JSON.stringify(args) };
+}
+
+let workspace: string;
+let store: HarnessStore;
+let sessionId: string;
+let events: AgentEvent[];
+
+beforeEach(() => {
+  workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-runner2-'));
+  store = new HarnessStore(':memory:');
+  sessionId = store.createSession({ model: 'test-model' }).id;
+  events = [];
+});
+
+afterEach(() => {
+  store.close();
+  fs.rmSync(workspace, { recursive: true, force: true });
+  fs.rmSync(path.join(workspace, '..', 'forge-runner2-cfg'), { recursive: true, force: true });
+});
+
+function emit(event: AgentEvent): void {
+  events.push(event);
+}
+
+function writeForgeConfig(content: string): void {
+  fs.writeFileSync(path.join(workspace, 'forge.json'), content, 'utf8');
+}
+
+const runOptions = (overrides: Record<string, unknown> = {}) => ({
+  sessionId,
+  prompt: 'go',
+  emit,
+  store,
+  workspace,
+  dataDir: path.join(workspace, '.data'),
+  ...overrides,
+});
+
+describe('forge.json integration in startSessionRun', () => {
+  it('reports invalid forge.json as a config warning and keeps running', async () => {
+    writeForgeConfig('{"permissions": {"allow": ["not-a-tool-rule"]}, "bogus": 1}');
+    const result = await startSessionRun(
+      runOptions({
+        llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []),
+      }),
+    );
+    expect(result.status).toBe('completed');
+    const warning = events.find((event) => event.type === 'config_warning');
+    expect(warning).toBeDefined();
+    expect((warning as { messages: string[] }).messages.length).toBeGreaterThan(0);
+  });
+
+  it('runs the sandbox setup phase unsandboxed before the loop', async () => {
+    writeForgeConfig(
+      JSON.stringify({
+        sandbox: { mode: 'namespace', network: false, setup: ['printf setup-ran > setup.txt'] },
+      }),
+    );
+    const result = await startSessionRun(
+      runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) }),
+    );
+    expect(result.status).toBe('completed');
+    expect(fs.readFileSync(path.join(workspace, 'setup.txt'), 'utf8')).toBe('setup-ran');
+    const logs = events.filter(
+      (event) => event.type === 'subagent_log' && event.callId === 'setup',
+    );
+    expect(logs.length).toBeGreaterThan(0);
+  });
+
+  it('redacts configured secrets from setup phase output', async () => {
+    // Setup output reaches subagent_log events and the bash log directly,
+    // never through the tool choke point, so it must redact inside runBash.
+    process.env.FORGE_ACCESS_TOKEN = 'setup-secret-value-123456';
+    writeForgeConfig(
+      JSON.stringify({
+        sandbox: {
+          mode: 'namespace',
+          network: false,
+          setup: ['echo "token: setup-secret-value-123456"'],
+        },
+      }),
+    );
+    try {
+      const result = await startSessionRun(
+        runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) }),
+      );
+      expect(result.status).toBe('completed');
+      const logs = events
+        .filter((event) => event.type === 'subagent_log' && event.callId === 'setup')
+        .map((event) => (event as { message: string }).message);
+      expect(logs.length).toBeGreaterThan(0);
+      for (const message of logs) {
+        expect(message).not.toContain('setup-secret-value-123456');
+      }
+    } finally {
+      delete process.env.FORGE_ACCESS_TOKEN;
+    }
+  });
+
+  it('redacts configured secrets from late background subagent results', async () => {
+    // A background result is persisted verbatim as a transcript message, so
+    // it gets the same redaction contract as a tool result before the store.
+    process.env.FORGE_ACCESS_TOKEN = 'bg-secret-value-12345678';
+    const llm = new RoutingLLM(
+      [
+        {
+          calls: [
+            call('s1', 'subagent', {
+              description: 'BG leak check',
+              prompt: 'find it',
+              background: true,
+            }),
+          ],
+        },
+        { text: 'main done' },
+      ],
+      [{ text: 'the answer is bg-secret-value-12345678' }],
+    );
+    try {
+      const result = await startSessionRun(
+        runOptions({ permissionMode: 'auto', llmFactory: async () => llm }),
+      );
+      expect(result.status).toBe('completed');
+      const injected = events.find(
+        (event) =>
+          event.type === 'user_message' &&
+          (event as { content: string }).content.includes('[Background subagent completed]'),
+      ) as { content: string } | undefined;
+      expect(injected).toBeDefined();
+      expect(injected!.content).not.toContain('bg-secret-value-12345678');
+      expect(injected!.content).toContain('[redacted]');
+      const detail = store.getSession(sessionId)!;
+      const persisted = detail.messages.find((message) =>
+        message.content.includes('[Background subagent completed]'),
+      );
+      expect(persisted).toBeDefined();
+      expect(persisted!.content).not.toContain('bg-secret-value-12345678');
+    } finally {
+      delete process.env.FORGE_ACCESS_TOKEN;
+    }
+  });
+
+  it('registers MCP tools from forge.json and the model can call them', async () => {
+    writeForgeConfig(
+      JSON.stringify({
+        mcpServers: { demo: { command: process.execPath, args: [SERVER_SCRIPT] } },
+      }),
+    );
+    const result = await startSessionRun(
+      runOptions({
+        permissionMode: 'auto',
+        llmFactory: async () =>
+          new RoutingLLM(
+            [
+              { calls: [call('m1', 'mcp_demo_echo', { text: 'wired through' })] },
+              { text: 'finished with the mcp tool' },
+            ],
+            [],
+          ),
+      }),
+    );
+    expect(result.status).toBe('completed');
+    expect(result.toolCalls).toBe(1);
+    const toolResult = events.find((event) => event.type === 'tool_result');
+    expect(toolResult).toMatchObject({ status: 'success' });
+    expect((toolResult as { output: string }).output).toContain('echo: wired through');
+  });
+
+  it('starts background subagents via the tool and delivers their results', async () => {
+    const llm = new RoutingLLM(
+      [
+        {
+          calls: [
+            call('s1', 'subagent', {
+              description: 'BG research the flaky test',
+              prompt: 'find the root cause',
+              background: true,
+            }),
+          ],
+        },
+        { text: 'main done' },
+      ],
+      [{ text: 'ROOT CAUSE: off-by-one' }],
+    );
+    const result = await startSessionRun(
+      runOptions({ permissionMode: 'auto', llmFactory: async () => llm }),
+    );
+    expect(result.status).toBe('completed');
+
+    const started = events.find(
+      (event) =>
+        event.type === 'tool_result' &&
+        (event as { output: string }).output.includes('started in the background'),
+    );
+    expect(started).toBeDefined();
+
+    const injected = events.filter(
+      (event) =>
+        event.type === 'user_message' &&
+        (event as { content: string }).content.includes(
+          '[Background subagent completed] BG research',
+        ),
+    );
+    expect(injected).toHaveLength(1);
+    expect((injected[0] as { content: string }).content).toContain('ROOT CAUSE: off-by-one');
+
+    // The result is persisted so the transcript stays complete.
+    const detail = store.getSession(sessionId)!;
+    expect(detail.messages.some((message) => message.content.includes('ROOT CAUSE'))).toBe(true);
+  });
+
+  it('refuses background subagents past the concurrency limit', async () => {
+    const llm = new RoutingLLM(
+      [
+        {
+          calls: [
+            call('s1', 'subagent', { description: 'BG a', prompt: 'x', background: true }),
+            call('s2', 'subagent', { description: 'BG b', prompt: 'x', background: true }),
+            call('s3', 'subagent', { description: 'BG c', prompt: 'x', background: true }),
+            call('s4', 'subagent', { description: 'BG d', prompt: 'x', background: true }),
+          ],
+        },
+        { text: 'main done' },
+      ],
+      [],
+    );
+    const result = await startSessionRun(
+      runOptions({ permissionMode: 'auto', llmFactory: async () => llm }),
+    );
+    expect(result.status).toBe('completed');
+    const results = events.filter(
+      (event) => event.type === 'tool_result' && (event as { tool: string }).tool === 'subagent',
+    );
+    const outputs = results.map((event) => (event as { output: string }).output);
+    expect(outputs.filter((output) => output.includes('started in the background'))).toHaveLength(
+      3,
+    );
+    expect(outputs.some((output) => output.includes('limit reached'))).toBe(true);
+  });
+
+  it('delivers queued steering messages through the registry', async () => {
+    const registry = getRunRegistry();
+    let queued = false;
+    const llm = new RoutingLLM([{ calls: [call('t1', 'list_dir', {})] }, { text: 'steered' }], []);
+    const result = await startSessionRun(
+      runOptions({
+        permissionMode: 'auto',
+        llmFactory: async () => llm,
+        emit: (event: AgentEvent) => {
+          events.push(event);
+          // Queue a steering message while the run is definitely active.
+          if (event.type === 'tool_call' && !queued) {
+            queued = true;
+            expect(queueSessionMessage(sessionId, 'switch to plan mode')).toBe(true);
+          }
+        },
+      }),
+    );
+    expect(result.status).toBe('completed');
+    expect(queued).toBe(true);
+    const injected = events.filter(
+      (event) =>
+        event.type === 'user_message' &&
+        (event as { content: string }).content === 'switch to plan mode',
+    );
+    expect(injected).toHaveLength(1);
+    const detail = store.getSession(sessionId)!;
+    expect(detail.messages.some((message) => message.content === 'switch to plan mode')).toBe(true);
+    expect(registry.get(sessionId)?.queuedMessages ?? []).toHaveLength(0);
+  });
+});
+
+describe('failure paths', () => {
+  it('stringifies non-Error failures from the provider factory', async () => {
+    const result = await startSessionRun(
+      runOptions({
+        llmFactory: async () => {
+          throw 'not even an error';
+        },
+      }),
+    );
+    expect(result.status).toBe('error');
+    const error = events.find((event) => event.type === 'error');
+    expect((error as { message: string }).message).toBe('not even an error');
+    const completed = events.at(-1);
+    expect(completed).toMatchObject({ type: 'run_completed', status: 'error' });
+  });
+
+  it('logs setup commands that fail instead of aborting the run', async () => {
+    writeForgeConfig(
+      JSON.stringify({
+        sandbox: {
+          mode: 'off',
+          network: false,
+          setup: ['printf ok > setup-ok.txt', 'mkfs.ext4 /dev/sda'],
+        },
+      }),
+    );
+    const result = await startSessionRun(
+      runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) }),
+    );
+    expect(result.status).toBe('completed');
+    expect(fs.existsSync(path.join(workspace, 'setup-ok.txt'))).toBe(true);
+    const failure = events.find(
+      (event) =>
+        event.type === 'subagent_log' &&
+        (event as { message: string }).message.includes('Setup command failed'),
+    );
+    expect(failure).toBeDefined();
+    expect((failure as { message: string }).message).toContain('blocked');
+  });
+
+  it('reports a failed run when the session disappears mid-start', async () => {
+    const result = await startSessionRun(
+      runOptions({
+        llmFactory: async () => {
+          store.deleteSession(sessionId);
+          return new RoutingLLM([{ text: 'never' }], []);
+        },
+      }),
+    );
+    expect(result.status).toBe('error');
+    const error = events.find((event) => event.type === 'error');
+    expect(error).toBeDefined();
+    expect((error as { message: string }).message).toContain('Session not found');
+  });
+});
+
+describe('startSessionRun default resolution', () => {
+  it('falls back to the default store and workspace and persists model overrides', async () => {
+    const defaultStore = getStore();
+    const fallbackSession = defaultStore.createSession({ model: 'test-model' });
+    try {
+      const result = await startSessionRun({
+        sessionId: fallbackSession.id,
+        prompt: 'go',
+        emit,
+        model: 'override-model',
+        permissionMode: 'auto',
+        llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []),
+      } as never);
+      expect(result.status).toBe('completed');
+      expect(defaultStore.getSession(fallbackSession.id)!.model).toBe('override-model');
+      expect(defaultStore.getSession(fallbackSession.id)!.permissionMode).toBe('auto');
+    } finally {
+      defaultStore.deleteSession(fallbackSession.id);
+      resetStoreForTests();
+    }
+  });
+});

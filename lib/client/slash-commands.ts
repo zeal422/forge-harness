@@ -1,0 +1,153 @@
+import type { PermissionMode } from '@/lib/types';
+import type { AppConfig as ClientAppConfig } from './types';
+import { INIT_PROMPT, SLASH_HELP_TEXT, type ParsedSlash } from './slash';
+import { formatCompactChars } from './transcript';
+
+export interface CompactResponse {
+  ok: boolean;
+  reason: string;
+  droppedMessages: number;
+  droppedToolCalls: number;
+  charsBefore: number;
+  charsAfter: number;
+  summary: string | null;
+}
+
+export interface SlashCommandContext {
+  sessionId: string | null;
+  running: boolean;
+  model: string;
+  providers: ClientAppConfig['providers'];
+  sendMessage: (content: string) => Promise<void>;
+  stop: () => Promise<void>;
+  setMode: (mode: PermissionMode) => void;
+  setModel: (model: string) => void;
+  setProvider: (providerId: string, model: string) => void;
+  resync: () => Promise<void>;
+  refreshWorkspace: () => void;
+  showToast: (message: string) => void;
+  compactSession: (sessionId: string) => Promise<CompactResponse>;
+}
+
+/**
+ * Runs one parsed slash command. Pure UI actions stay here; /compact and
+ * /init delegate back to the shell through the context callbacks.
+ */
+export async function executeSlashCommand(
+  parsed: ParsedSlash,
+  ctx: SlashCommandContext,
+): Promise<void> {
+  if (parsed.kind === 'unknown') {
+    ctx.showToast(`Unknown command /${parsed.name}. Type /help for the list.`);
+    return;
+  }
+  const { command, args } = parsed;
+  switch (command.name) {
+    case 'help':
+      ctx.showToast(SLASH_HELP_TEXT);
+      break;
+    case 'abort':
+      if (ctx.running) await ctx.stop();
+      else ctx.showToast('No run is active.');
+      break;
+    case 'export': {
+      if (!ctx.sessionId) {
+        ctx.showToast('Create a session before exporting.');
+        break;
+      }
+      const anchor = document.createElement('a');
+      anchor.href = `/api/sessions/${ctx.sessionId}/export`;
+      anchor.download = '';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      break;
+    }
+    case 'mode': {
+      const next = args.trim().toLowerCase();
+      if (next !== 'auto' && next !== 'default' && next !== 'plan') {
+        ctx.showToast('Usage: /mode auto | default | plan');
+        break;
+      }
+      if (ctx.running) {
+        ctx.showToast('Stop the running agent before switching modes.');
+        break;
+      }
+      ctx.setMode(next);
+      ctx.showToast(`Permission mode: ${next}`);
+      break;
+    }
+    case 'model': {
+      const next = args.trim();
+      if (!next) {
+        ctx.showToast(`Usage: /model <model-id> (current: ${ctx.model})`);
+        break;
+      }
+      if (ctx.running) {
+        ctx.showToast('Stop the running agent before switching models.');
+        break;
+      }
+      ctx.setModel(next);
+      ctx.showToast(`Model: ${next}`);
+      break;
+    }
+    case 'provider': {
+      const provider = ctx.providers.find((item) => item.id === args.trim());
+      if (!provider) {
+        const known = ctx.providers.map((item) => item.id).join(', ');
+        ctx.showToast(`Usage: /provider <provider-id> (known: ${known || 'none'})`);
+        break;
+      }
+      if (ctx.running) {
+        ctx.showToast('Stop the running agent before switching providers.');
+        break;
+      }
+      ctx.setProvider(provider.id, provider.defaultModel);
+      ctx.showToast(`Provider: ${provider.label}`);
+      break;
+    }
+    case 'compact': {
+      if (!ctx.sessionId) {
+        ctx.showToast('Create a session before compacting.');
+        break;
+      }
+      if (ctx.running) {
+        ctx.showToast('Stop the running agent before compacting.');
+        break;
+      }
+      try {
+        const result = await ctx.compactSession(ctx.sessionId);
+        if (!result.ok) {
+          ctx.showToast(
+            result.reason === 'nothing-to-drop'
+              ? 'History is short; nothing to compact yet.'
+              : 'Nothing to compact.',
+          );
+          break;
+        }
+        ctx.showToast(
+          `Compacted: dropped ${result.droppedMessages} messages and ${result.droppedToolCalls} tool results, ${formatCompactChars(result.charsBefore - result.charsAfter)} of context freed.`,
+        );
+        await ctx.resync();
+        ctx.refreshWorkspace();
+      } catch (error) {
+        ctx.showToast(error instanceof Error ? error.message : 'Compaction failed.');
+      }
+      break;
+    }
+    case 'init': {
+      if (!ctx.sessionId) {
+        ctx.showToast('Create a session first; /init writes into its workspace.');
+        break;
+      }
+      if (ctx.running) {
+        ctx.showToast('Stop the running agent first.');
+        break;
+      }
+      await ctx.sendMessage(INIT_PROMPT);
+      break;
+    }
+    default:
+      ctx.showToast('This command is not implemented.');
+  }
+}

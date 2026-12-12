@@ -1,0 +1,108 @@
+'use client';
+
+import { Activity, FolderTree, ListChecks, X } from 'lucide-react';
+import type { AppConfig } from '@/lib/client/types';
+import type { SessionDetail, TodoItem } from '@/lib/types';
+import { cx } from '@/lib/utils';
+import { RunPanel } from '../run-panel';
+import { TodoPanel } from '../todo-panel';
+import { Button, EmptyState } from '../ui';
+import { WorkspacePanel } from '../workspace-panel';
+
+export const RIGHT_TABS = [
+  { id: 'files', label: 'Files', icon: FolderTree },
+  { id: 'todos', label: 'Todos', icon: ListChecks },
+  { id: 'run', label: 'Run', icon: Activity },
+] as const;
+
+export type RightTab = (typeof RIGHT_TABS)[number]['id'];
+
+export function RightPanel({
+  rightTab,
+  onTabChange,
+  sessionId,
+  session,
+  config,
+  todos,
+  workspaceVersion,
+  onSessionChanged,
+  onDelete,
+  onCloseMobile,
+}: {
+  rightTab: RightTab;
+  onTabChange: (tab: RightTab) => void;
+  sessionId: string | null;
+  session: SessionDetail | null;
+  config: AppConfig;
+  todos: TodoItem[];
+  workspaceVersion: number;
+  onSessionChanged: () => Promise<void>;
+  onDelete: (id: string) => void;
+  onCloseMobile: () => void;
+}) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="border-line flex h-10 shrink-0 items-center gap-1 border-b px-2">
+        {RIGHT_TABS.map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onTabChange(tab.id)}
+              className={cx(
+                'flex h-7 items-center gap-1.5 rounded-md px-2.5 font-mono text-[10px] tracking-wide uppercase transition-colors',
+                rightTab === tab.id
+                  ? 'bg-surface-3 text-lime'
+                  : 'text-muted-2 hover:bg-surface-2 hover:text-[#cfdae4]',
+              )}
+            >
+              <Icon className="h-3 w-3" /> {tab.label}
+            </button>
+          );
+        })}
+        <Button
+          size="icon"
+          variant="ghost"
+          className="ml-auto h-7 w-7 xl:hidden"
+          onClick={onCloseMobile}
+        >
+          <X className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1">
+        {rightTab === 'files' ? (
+          <WorkspacePanel
+            key={sessionId ?? 'none'}
+            sessionId={sessionId}
+            version={workspaceVersion}
+          />
+        ) : rightTab === 'todos' ? (
+          sessionId ? (
+            <TodoPanel todos={todos} />
+          ) : (
+            <EmptyState
+              icon={<ListChecks className="h-4 w-4" />}
+              title="No session"
+              description="Select a session to see its task list."
+            />
+          )
+        ) : sessionId && session ? (
+          <RunPanel
+            key={session.id}
+            session={session}
+            config={config}
+            onChanged={onSessionChanged}
+            onDelete={onDelete}
+          />
+        ) : (
+          <EmptyState
+            icon={<Activity className="h-4 w-4" />}
+            title="No session"
+            description="Create a session to inspect run settings and stats."
+          />
+        )}
+      </div>
+    </div>
+  );
+}

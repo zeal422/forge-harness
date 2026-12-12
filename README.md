@@ -1,0 +1,271 @@
+# Forge
+
+Forge is a full-stack LLM harness for coding tasks. The model does the coding; Forge is everything around it: a tool registry, a permission system, a persistent event history, a streaming agent loop and a workspace-aware UI.
+
+The agent can read and edit files, run shell commands, search a codebase, browse the web, keep a task list, ask the user questions, delegate isolated work to subagents, and verify its own changes with tests and linters. Every mutating action shows up in the transcript and goes through the permission system.
+
+## Features
+
+- **Streaming agent loop**: SSE events for text deltas, tool calls, approvals, questions, token usage, cost, steering messages and run completion.
+- **12 tools plus MCP**: bash, read/write/edit files, list directories, glob, grep, web search, URL fetch, todo list, ask-user and subagent, plus MCP servers from `forge.json` that join the registry per run with a conservative write risk (never shared across concurrent runs).
+- **Custom Markdown agents**: define specialized subagents in `.forge/agents/<name>.md` (description, tool restriction, model override, turn budget) and delegate to them by name through the `subagent` tool.
+- **Image attachments**: paste, drop or attach screenshots (up to 4 per message) and they ride to the model as vision input through every provider adapter.
+- **Permission system**: `auto`, `default` (approval before writes and shell) and `plan` (read-only). Approvals support "allow once", "always allow" and an optional comment that is fed back to the model. "Always allow" remembers a scoped rule such as a command prefix, a directory or a domain, never the bare tool.
+- **Mid-run steering**: messages sent while a run is active are queued and delivered at the next turn boundary; subagents can run in the background (max 3) with results injected into the conversation.
+- **Snapshots & rewind**: the workspace state is captured around mutating tool calls; every user message offers rewind of code, conversation, or both.
+- **HTTP hooks**: `preToolUse` (can block a call), `postToolUse` and `runEnd` hooks configured in `forge.json`.
+- **Sandboxed workspace**: each session gets its own directory, every path is resolved inside it, and symlink escapes are rejected. Optional bubblewrap namespace isolation with the network off and an unsandboxed setup phase for dependency installs.
+- **Multi-provider with BYOK & OAuth**: 20+ providers: OpenAI, Anthropic, Gemini, xAI, Mistral, DeepSeek, Qwen, Zhipu, Moonshot, OpenRouter, ZenMux, Groq, Cerebras, Together, Fireworks, DeepInfra, SiliconFlow, Novita, Nebius, local Ollama and custom OpenAI-compatible endpoints, plus the built-in Z.AI provider. API keys are encrypted with AES-256-GCM before storage; Anthropic OAuth uses PKCE with a popup flow.
+- **Cost tracking**: published per-model pricing converted to an estimated USD cost alongside token stats; `forge.smallModel` routes compaction to a cheaper model.
+- **Headless mode**: `bun run exec "prompt"` drives a run from scripts and CI over the same API.
+- **Slash commands**: `/help`, `/compact` (persisted history compaction), `/export`, `/mode`, `/model`, `/provider`, `/abort` and `/init` (generate an AGENTS.md for the workspace) in the composer.
+- **Persistent history**: SQLite stores sessions, messages, tool calls, diffs, token usage, todos, permission rules and snapshots. Reload the page and the run is still there.
+- **Context compaction**: long histories are summarized instead of silently truncated, keeping recent tool pairs intact.
+- **Live UI**: chat timeline, collapsible tool cards with args, output and diffs, inline approvals, question cards, file tree with code preview, todo tracker and run statistics.
+- **Quality gates**: TypeScript strict mode, ESLint 9, Prettier, Husky + lint-staged, Vitest (621 tests) with an enforced 94% coverage floor, Playwright e2e and GitHub Actions CI.
+
+## Quick start
+
+```bash
+bun install
+bun run dev
+```
+
+Open the preview. The server listens on `127.0.0.1:3000`, loopback only, so a plain start is unreachable from other machines. To serve your network, run `bun run start:network` (or `dev:network`) with `FORGE_ACCESS_TOKEN` set — the network command refuses to start without a token, and the token then gates every page and API request.
+
+Z.AI is an ordinary BYOK provider here: add a key for it in the Providers panel or set `ZAI_API_KEY`. The UI shows a model-health indicator and a red badge if credentials are missing.
+
+## Documentation
+
+Full reference documentation lives in [`docs/`](./docs/README.md):
+
+- [Architecture](./docs/architecture.md): system diagram, agent loop, SSE event protocol, persistence
+- [Tools](./docs/tools.md): the 12 tools with arguments, risks and limits
+- [Permissions & security](./docs/permissions.md): modes, approval flow, sandboxing, threat model
+- [Providers, BYOK & OAuth](./docs/providers.md): provider catalog, encrypted keys, OAuth setup
+- [Development](./docs/development.md): testing, coverage policy, e2e, CI, configuration
+
+## Architecture
+
+```
+Browser (Next.js App Router)
+  ├── chat timeline + composer + tool cards + approvals
+  ├── file tree / code preview / todos / run stats
+  └── fetch SSE  ──────────────┐
+                               ▼
+Next.js API routes (port 3000)
+  ├── /api/sessions            CRUD + export + rewind
+  ├── /api/sessions/:id/messages   POST → SSE stream (queues while a run is active)
+  ├── /api/approvals           allow / deny / always allow / comment
+  ├── /api/questions           answer an ask_user prompt
+  ├── /api/permissions         saved rules (GET / POST / DELETE)
+  ├── /api/workspace           file tree + file content
+  ├── /api/providers           catalog, BYOK credentials, OAuth, connection tests
+  └── /api/config, /api/health
+                               │
+                               ▼
+lib/agent                        lib/providers
+  ├── loop.ts          turn loop      ├── registry.ts       provider presets
+  ├── tool-execution.ts one call      ├── credentials.ts    stored → env → none
+  ├── history.ts       transcript     ├── oauth.ts          PKCE flow + refresh
+  ├── permissions.ts   decisions      ├── crypto.ts         AES-256-GCM at rest
+  ├── compaction.ts    summarization  └── llm-factory.ts    adapter wiring
+  ├── prompts.ts       system prompt
+  ├── run-registry.ts  runs/waiters
+  ├── session-runner.ts provider glue
+  └── llm/             shared / openai-compatible / anthropic / zai adapters
+                               │
+                               ▼
+lib/tools (12 tools)  ──▶  lib/workspace (path safety)  ──▶  lib/db/ (SQLite repositories)
+```
+
+### Agent loop
+
+1. The user message is persisted and added to the in-memory history.
+2. The system prompt is rebuilt with the workspace path, git status, current todos, permission mode and the tool index.
+3. If the history exceeds the character budget, older messages are summarized by the model and replaced with a context note.
+4. The model streams text and tool calls. Text is forwarded to the browser immediately.
+5. Each tool call is checked against the permission policy. `ask` decisions block on a pending approval in the run registry until the user responds.
+6. Tool output is truncated for the model, stored in SQLite (with a full bash log on disk), and fed back as a tool message.
+7. The loop repeats until the model stops calling tools, the turn limit is reached, or the run is aborted.
+
+### Tools
+
+| Tool         | Risk        | Purpose                                                                                                                                     |
+| ------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bash`       | execute     | Run commands with timeouts, output truncation, process-group kill and a full log file. Dangerous commands and credential files are blocked. |
+| `read_file`  | read        | Line-numbered text reads with offset/limit and binary detection.                                                                            |
+| `write_file` | write       | Create or overwrite files, returning a unified diff.                                                                                        |
+| `edit_file`  | write       | Exact string replacement with uniqueness checks and a diff.                                                                                 |
+| `list_dir`   | read        | Directory listing that hides `node_modules`, `.git` and `.next`.                                                                            |
+| `glob`       | read        | Fast-glob file discovery.                                                                                                                   |
+| `grep`       | read        | Regex search with file/line results, glob filters and binary skipping.                                                                      |
+| `web_search` | network     | Search the web through the Z.AI search API with your provider key.                                                                          |
+| `fetch_url`  | network     | Read a public page as text; private and local addresses are blocked.                                                                        |
+| `todo_write` | interactive | Replace the session checklist, shown live in the UI.                                                                                        |
+| `ask_user`   | interactive | Pause the run until the user answers a question or picks an option.                                                                         |
+| `subagent`   | execute     | Run a nested agent with its own context for an isolated subtask; `background: true` runs it detached and delivers the result as a message.  |
+
+### Permission modes
+
+| Mode      | Reads | Writes / shell    | Network | Ask user |
+| --------- | ----- | ----------------- | ------- | -------- |
+| `auto`    | allow | allow             | allow   | allow    |
+| `default` | allow | approval required | allow   | allow    |
+| `plan`    | allow | denied            | allow   | allow    |
+
+"Always allow and remember" saves a permission rule (command prefix for bash, parent directory for writes, host for fetch_url) to the database so it applies to future runs too. Rules can also come from a `forge.json` in the workspace root; see [permissions](./docs/permissions.md). Approval cards accept an optional comment: a denial comment becomes the reason the model reads, an approval comment is attached to the conversation as a note.
+
+### forge.json
+
+A `forge.json` at the workspace root configures a session's project:
+
+```json
+{
+  "permissions": {
+    "allow": ["bash(git *)"],
+    "deny": ["bash(bun publish*)"]
+  },
+  "smallModel": "glm-4-flash",
+  "hooks": {
+    "preToolUse": ["http://localhost:9000/hooks/guard"],
+    "postToolUse": [],
+    "runEnd": []
+  },
+  "mcpServers": {
+    "docs": { "command": "node", "args": ["mcp-docs-server.mjs"] }
+  },
+  "sandbox": {
+    "mode": "namespace",
+    "network": false,
+    "setup": ["bun install"]
+  }
+}
+```
+
+- **permissions**: allow/deny rules evaluated before the mode logic; deny always wins.
+- **smallModel**: cheaper model for compaction summaries on the same provider.
+- **hooks**: HTTP hooks fired around tool calls and runs (5s timeout). A `preToolUse` hook blocks the call when it answers non-2xx or `{"decision":"deny","reason":"..."}`.
+- **mcpServers**: stdio MCP servers whose tools join the registry as `mcp_<server>_<tool>` with a conservative write risk.
+- **sandbox**: `namespace` mode runs bash under bubblewrap (filesystem read-only except the workspace, network off unless `network: true`); `setup` commands run unsandboxed with network before the loop, the Codex-style install-then-lock-down pattern. When bubblewrap is unavailable the command runs with the software sandbox and the output says so.
+
+Invalid `forge.json` files never break a run: schema problems surface as a config warning toast and the run continues with defaults.
+
+### Custom agents
+
+Drop agent definitions next to `forge.json`:
+
+```
+workspaces/<session>/.forge/agents/reviewer.md
+```
+
+```markdown
+---
+description: Reviews diffs for correctness and style
+tools: read_file, grep, bash
+maxTurns: 6
+model: glm-4-flash
+---
+
+Review changed files for edge cases and error handling.
+```
+
+The system prompt lists every valid agent; the model delegates with `subagent({ "agent": "reviewer", ... })`. Invalid files surface as a config warning and are skipped. See [tools](./docs/tools.md#custom-agents).
+
+### Rewind and steering
+
+Every user message has a hover **rewind** menu: restore workspace files only, drop the conversation after that point, or both. Snapshots capture the workspace state before each mutating tool call and keep the newest 100 per session.
+
+While a run is active the composer stays available. Press **Steer** (or Enter) to queue a message; the agent receives it at the next turn boundary. `subagent` calls with `"background": true` return immediately (up to 3 concurrent) and deliver their results as messages.
+
+## API
+
+| Method   | Route                                  | Description                                                                              |
+| -------- | -------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GET`    | `/api/sessions`                        | List sessions with stats.                                                                |
+| `POST`   | `/api/sessions`                        | Create a session.                                                                        |
+| `GET`    | `/api/sessions/:id`                    | Session detail, messages and tool calls.                                                 |
+| `PATCH`  | `/api/sessions/:id`                    | Rename, change model, mode or system prompt.                                             |
+| `DELETE` | `/api/sessions/:id`                    | Delete the session and its workspace.                                                    |
+| `POST`   | `/api/sessions/:id/messages`           | Start a run; returns an SSE stream. Queues while a run is active (steering).             |
+| `POST`   | `/api/sessions/:id/abort`              | Abort the active run.                                                                    |
+| `POST`   | `/api/sessions/:id/rewind`             | `{ messageId, mode: code                                                                 | conversation | both }` |
+| `POST`   | `/api/sessions/:id/compact`            | Summarize and drop older messages now; the summary persists in the store                 |
+| `GET`    | `/api/sessions/:id/export`             | Download the transcript as Markdown, or `?format=json` for a re-importable payload.      |
+| `POST`   | `/api/sessions/import`                 | Restore a session from the JSON export; validates every field and regenerates ids.       |
+| `POST`   | `/api/approvals`                       | `{ callId, decision, always?, comment? }`; `always` saves a rule                         |
+| `POST`   | `/api/questions`                       | `{ callId, answer }`                                                                     |
+| `GET`    | `/api/permissions?sessionId=`          | Saved permission rules.                                                                  |
+| `POST`   | `/api/permissions`                     | `{ tool, pattern?, effect, scope? }`                                                     |
+| `DELETE` | `/api/permissions?id=`                 | Remove a saved rule.                                                                     |
+| `GET`    | `/api/workspace?sessionId=`            | Workspace file tree.                                                                     |
+| `GET`    | `/api/workspace/file?sessionId=&path=` | File content for preview.                                                                |
+| `GET`    | `/api/config`                          | Models, modes and model health.                                                          |
+| `GET`    | `/api/health`                          | Self-hosting probe: database, LLM config, gate/secret booleans, schema version, sweeper. |
+
+## Development
+
+```bash
+bun run dev          # Next.js dev server on 127.0.0.1:3000 (loopback only)
+bun run dev:network  # All interfaces; requires FORGE_ACCESS_TOKEN
+bun run build        # Production build
+bun run start        # Production server on 127.0.0.1:3000
+bun run start:network # All interfaces; requires FORGE_ACCESS_TOKEN
+bun run doctor       # Environment checkup: toolchain, deps, browsers, config, gate, database
+bun run credentials:rotate # Re-seal credentials under a new FORGE_SECRET_KEY
+bun run typecheck    # tsc --noEmit (strict)
+bun run lint         # ESLint 9 flat config
+bun run format       # Prettier
+bun run format:check # Prettier in CI mode
+bun run test         # Vitest unit + integration tests
+bun run test:coverage
+bun run e2e          # Playwright (uses a running server or starts one)
+bun run exec         # Headless run: bun run exec -- "prompt" [--session ID] [--mode auto]
+bun run verify       # typecheck + lint + format + tests
+```
+
+`bun run test` runs Vitest with coverage and enforces the thresholds from `vitest.config.mts` (94% statements / branches / functions / lines on `lib/`), so coverage can never silently drop. The suite covers file tools (including symlink escapes and binary files), bash (timeouts, aborts, truncation, blocked commands, sandbox wrapping), glob/grep, permission matrices, history compaction, the full agent loop (tools, approvals with comments, questions, todos, subagents, background tasks, steering, snapshots, cost, hooks, turn limits), the MCP stdio client against a real child-process server, the LLM adapters (SSE parsing, retries, aborts), the provider credential chain and OAuth, the SQLite store (including snapshot and rewind queries), and the web tools with a mocked fetch.
+
+Playwright expects Chromium. If the bundled browser revision is unavailable, point `PLAYWRIGHT_EXECUTABLE_PATH` at an existing Chromium binary.
+
+## Configuration
+
+| Variable                                                                         | Default              | Description                                                                                             |
+| -------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------- |
+| `HARNESS_DATA`                                                                   | `./data`             | SQLite database and full bash logs.                                                                     |
+| `HARNESS_DB`                                                                     | `./data/harness.db`  | SQLite path.                                                                                            |
+| `HARNESS_WORKSPACES`                                                             | `./workspaces`       | One subdirectory per session.                                                                           |
+| `HARNESS_MODELS`                                                                 | `glm-4-plus`         | Comma-separated model choices in the UI.                                                                |
+| `HARNESS_MODEL`                                                                  | first model          | Default model for new sessions.                                                                         |
+| `HARNESS_THINKING`                                                               | `disabled`           | Set to `enabled` to request model thinking.                                                             |
+| `FORGE_SECRET_KEY`                                                               | generated            | Master secret for credential encryption.                                                                |
+| `FORGE_OLLAMA_BASE_URL`                                                          | `127.0.0.1:11434/v1` | Ollama endpoint.                                                                                        |
+| `FORGE_CUSTOM_BASE_URL`                                                          | `127.0.0.1:8000/v1`  | Custom OpenAI-compatible endpoint.                                                                      |
+| `FORGE_CUSTOM_MODELS`                                                            | `gpt-4o-mini`        | Comma-separated models for the custom endpoint.                                                         |
+| `FORGE_<ID>_BASE_URL`                                                            | -                    | Regional endpoint or proxy for any provider.                                                            |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, ... | -                    | Per-provider environment fallbacks; one key per provider, see [docs/providers.md](./docs/providers.md). |
+
+## Security notes
+
+- File tools resolve every path inside the session workspace and reject `..` and symlink escapes.
+- Bash runs with a minimal environment (no inherited API keys), a process group, a timeout and output caps. Commands that read harness credentials, format filesystems, write to block devices or launch fork bombs are blocked. With `forge.json` `sandbox.mode: "namespace"` bash also runs under bubblewrap with the network off; on hosts without user namespaces the run continues with the software sandbox and an explicit warning.
+- Web fetch rejects localhost, private ranges and link-local metadata addresses.
+- Approval prompts are per-call and visible in the transcript. The harness never auto-approves writes or shell commands in `default` mode.
+- Sessions are isolated by workspace. This is still a local development tool, so do not expose it to untrusted users without authentication and stronger sandboxing, for example a container per session. The default `dev`/`start` commands bind loopback only; `start:network`/`dev:network` are the explicit all-interfaces modes and refuse to start without `FORGE_ACCESS_TOKEN`, which enables the built-in sign-in gate (middleware plus `/login`).
+
+## Project layout
+
+```
+app/                 Next.js routes, API handlers and global styles
+proxy.ts             Optional FORGE_ACCESS_TOKEN gate for pages and API requests
+components/          Chat UI, tool cards, approvals, providers modal, workspace panel
+lib/agent/           Agent loop, tool execution, permissions, compaction, LLM adapters
+lib/providers/       Provider registry, BYOK credentials, OAuth, encryption
+lib/tools/           Tool definitions and implementations
+lib/client/          Browser API and SSE helpers
+lib/db/              SQLite store: schema, mappers, repositories, facade
+lib/workspace.ts     Workspace creation, path safety and file tree
+docs/                Reference documentation (see Documentation above)
+tests/               Vitest unit and integration tests
+e2e/                 Playwright end-to-end tests
+```

@@ -1,0 +1,261 @@
+import type { ApprovalRequest, QuestionRequest } from '../types';
+import type { PermissionRule } from './permissions';
+
+/** The outcome of an approval prompt: the decision plus an optional comment. */
+export interface ApprovalResponse {
+  decision: 'allow' | 'deny';
+  /** Free-text note the user attached to the decision (max 2000 chars). */
+  comment?: string;
+}
+
+interface PendingApproval extends ApprovalRequest {
+  sessionId: string;
+  resolve: (response: ApprovalResponse) => void;
+}
+
+interface PendingQuestion extends QuestionRequest {
+  sessionId: string;
+  resolve: (answer: string) => void;
+}
+
+export interface ActiveRun {
+  sessionId: string;
+  runId: string;
+  controller: AbortController;
+  startedAt: number;
+  status: 'running' | 'completed' | 'error' | 'aborted';
+  approvals: Map<string, PendingApproval>;
+  questions: Map<string, PendingQuestion>;
+  allowedTools: Set<string>;
+  /** Scoped rules remembered by "always allow" during this run. */
+  scopedRules: PermissionRule[];
+  /** Messages submitted while a run was active; flushed between turns. */
+  queuedMessages: string[];
+}
+
+const APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
+const QUESTION_TIMEOUT_MS = 15 * 60 * 1000;
+
+export class RunRegistry {
+  private runs = new Map<string, ActiveRun>();
+  private approvalTimeoutMs: number;
+  private questionTimeoutMs: number;
+
+  constructor(options: { approvalTimeoutMs?: number; questionTimeoutMs?: number } = {}) {
+    this.approvalTimeoutMs = options.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS;
+    this.questionTimeoutMs = options.questionTimeoutMs ?? QUESTION_TIMEOUT_MS;
+  }
+
+  start(sessionId: string, runId: string): ActiveRun {
+    const existing = this.runs.get(sessionId);
+    if (existing && existing.status === 'running') {
+      throw new Error('A run is already active for this session.');
+    }
+    const run: ActiveRun = {
+      sessionId,
+      runId,
+      controller: new AbortController(),
+      startedAt: Date.now(),
+      status: 'running',
+      approvals: new Map(),
+      questions: new Map(),
+      allowedTools: new Set(),
+      scopedRules: [],
+      queuedMessages: [],
+    };
+    this.runs.set(sessionId, run);
+    return run;
+  }
+
+  get(sessionId: string): ActiveRun | undefined {
+    return this.runs.get(sessionId);
+  }
+
+  isRunning(sessionId: string): boolean {
+    const run = this.runs.get(sessionId);
+    return !!run && run.status === 'running';
+  }
+
+  /**
+   * Queues a user message for delivery between turns of the active run.
+   * Returns false when no run is active for the session.
+   */
+  queueUserMessage(sessionId: string, content: string): boolean {
+    const run = this.runs.get(sessionId);
+    if (!run || run.status !== 'running') return false;
+    run.queuedMessages.push(content);
+    return true;
+  }
+
+  /** Removes and returns the messages queued since the last turn boundary. */
+  drainQueuedMessages(sessionId: string): string[] {
+    const run = this.runs.get(sessionId);
+    if (!run) return [];
+    const drained = run.queuedMessages;
+    run.queuedMessages = [];
+    return drained;
+  }
+
+  abort(sessionId: string): boolean {
+    const run = this.runs.get(sessionId);
+    if (!run || run.status !== 'running' || run.controller.signal.aborted) return false;
+    run.controller.abort();
+    return true;
+  }
+
+  finish(sessionId: string, status: 'completed' | 'error' | 'aborted'): void {
+    const run = this.runs.get(sessionId);
+    if (!run) return;
+    run.status = status;
+    for (const approval of run.approvals.values()) {
+      approval.resolve({ decision: 'deny' });
+    }
+    for (const question of run.questions.values()) {
+      question.resolve('');
+    }
+    run.approvals.clear();
+    run.questions.clear();
+    // Drop the entry: finished runs are never restarted and keeping them
+    // would grow the registry (and the scan surface) without bound.
+    this.runs.delete(sessionId);
+  }
+
+  requestApproval(
+    sessionId: string,
+    request: ApprovalRequest,
+    signal: AbortSignal,
+  ): Promise<ApprovalResponse> {
+    const run = this.runs.get(sessionId);
+    if (!run || run.status !== 'running') return Promise.resolve({ decision: 'deny' });
+    if (signal.aborted) return Promise.resolve({ decision: 'deny' });
+
+    return new Promise<ApprovalResponse>((resolve) => {
+      const timerRef: { current?: NodeJS.Timeout } = {};
+      const finish = (response: ApprovalResponse) => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        signal.removeEventListener('abort', onAbort);
+        run.approvals.delete(request.callId);
+        resolve(response);
+      };
+      const onAbort = () => finish({ decision: 'deny' });
+      const pending: PendingApproval = {
+        ...request,
+        sessionId,
+        resolve: finish,
+      };
+      run.approvals.set(request.callId, pending);
+      signal.addEventListener('abort', onAbort, { once: true });
+      timerRef.current = setTimeout(() => finish({ decision: 'deny' }), this.approvalTimeoutMs);
+    });
+  }
+
+  resolveApproval(
+    callId: string,
+    decision: 'allow' | 'deny',
+    always = false,
+    comment?: string,
+    proposedRule?: PermissionRule | null,
+  ): boolean {
+    for (const run of this.runs.values()) {
+      const pending = run.approvals.get(callId);
+      if (pending) {
+        if (always && decision === 'allow') {
+          // Remember the scoped rule (command prefix / directory / domain)
+          // for the rest of the run, not the bare tool: an "always allow"
+          // on `bash(git status*)` must never also cover `curl evil.sh`.
+          if (proposedRule) run.scopedRules.push(proposedRule);
+          else run.allowedTools.add(pending.tool);
+        }
+        pending.resolve({ decision, ...(comment ? { comment } : {}) });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Rules remembered by "always allow" decisions during this run. */
+  getScopedRules(sessionId: string): ReadonlyArray<PermissionRule> {
+    return this.runs.get(sessionId)?.scopedRules ?? [];
+  }
+
+  /** Looks up a still-pending approval without resolving it. */
+  getPendingApproval(callId: string): (ApprovalRequest & { sessionId: string }) | null {
+    for (const run of this.runs.values()) {
+      const pending = run.approvals.get(callId);
+      if (pending) {
+        return {
+          callId: pending.callId,
+          tool: pending.tool,
+          args: pending.args,
+          reason: pending.reason,
+          createdAt: pending.createdAt,
+          sessionId: pending.sessionId,
+        };
+      }
+    }
+    return null;
+  }
+
+  requestQuestion(
+    sessionId: string,
+    request: QuestionRequest,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const run = this.runs.get(sessionId);
+    if (!run || run.status !== 'running') return Promise.resolve('');
+    if (signal.aborted) return Promise.resolve('');
+
+    return new Promise<string>((resolve) => {
+      const timerRef: { current?: NodeJS.Timeout } = {};
+      const finish = (answer: string) => {
+        if (timerRef.current) clearTimeout(timerRef.current);
+        signal.removeEventListener('abort', onAbort);
+        run.questions.delete(request.callId);
+        resolve(answer);
+      };
+      const onAbort = () => finish('');
+      const pending: PendingQuestion = {
+        ...request,
+        sessionId,
+        resolve: finish,
+      };
+      run.questions.set(request.callId, pending);
+      signal.addEventListener('abort', onAbort, { once: true });
+      timerRef.current = setTimeout(() => finish(''), this.questionTimeoutMs);
+    });
+  }
+
+  answerQuestion(callId: string, answer: string): boolean {
+    for (const run of this.runs.values()) {
+      const pending = run.questions.get(callId);
+      if (pending) {
+        pending.resolve(answer);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  listPending(sessionId: string): { approvals: ApprovalRequest[]; questions: QuestionRequest[] } {
+    const run = this.runs.get(sessionId);
+    return {
+      approvals: run
+        ? [...run.approvals.values()].map(({ resolve: _resolve, ...rest }) => rest)
+        : [],
+      questions: run
+        ? [...run.questions.values()].map(({ resolve: _resolve, ...rest }) => rest)
+        : [],
+    };
+  }
+}
+
+declare global {
+  var __harnessRunRegistry: RunRegistry | undefined;
+}
+
+export function getRunRegistry(): RunRegistry {
+  if (!globalThis.__harnessRunRegistry) {
+    globalThis.__harnessRunRegistry = new RunRegistry();
+  }
+  return globalThis.__harnessRunRegistry;
+}

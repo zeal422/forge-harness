@@ -1,0 +1,84 @@
+import { z } from 'zod';
+import { apiError, assertSameOrigin, json, parseJsonBody, validate } from '@/lib/api';
+import { isSessionRunning } from '@/lib/agent/session-runner';
+import { restoreSnapshotFiles } from '@/lib/agent/snapshots';
+import { getStore } from '@/lib/db';
+import { getWorkspacePath } from '@/lib/workspace';
+
+type RouteContext = { params: Promise<{ id: string }> };
+
+export const dynamic = 'force-dynamic';
+
+const schema = z.object({
+  messageId: z.string().min(1).max(200),
+  /** code: restore files only; conversation: drop later messages; both. */
+  mode: z.enum(['code', 'conversation', 'both']),
+});
+
+/**
+ * Rewind: restore workspace files and/or the conversation to a
+ * message boundary. File restore replays every snapshot recorded after the
+ * anchor message in reverse order, so the workspace lands exactly in its
+ * pre-anchor state (capped files are reported as skipped, never guessed).
+ */
+export async function POST(req: Request, context: RouteContext) {
+  const guard = assertSameOrigin(req);
+  if (guard) return guard;
+  const { id } = await context.params;
+  const body = await parseJsonBody(req);
+  const parsed = validate(schema, body);
+  if (!parsed.success) return apiError(parsed.error);
+
+  const store = getStore();
+  const session = store.getSession(id);
+  if (!session) return apiError('Session not found.', 404);
+  if (isSessionRunning(id)) {
+    return apiError('Stop the running agent before rewinding.', 409);
+  }
+
+  const anchor = session.messages.find((message) => message.id === parsed.data.messageId);
+  if (!anchor) return apiError('Message not found in this session.', 404);
+
+  const wantsCode = parsed.data.mode === 'code' || parsed.data.mode === 'both';
+  const wantsConversation = parsed.data.mode === 'conversation' || parsed.data.mode === 'both';
+
+  let restored = 0;
+  let removed = 0;
+  let removedFiles = 0;
+  const skipped: string[] = [];
+
+  if (wantsCode) {
+    const snapshots = store.listSnapshotsAfter(id, parsed.data.messageId);
+    // Replay in reverse so the oldest before-state wins.
+    for (const snapshot of snapshots.reverse()) {
+      const report = restoreSnapshotFiles(getWorkspacePath(id), snapshot.files);
+      restored += report.restored;
+      removedFiles += report.removed;
+      skipped.push(...report.skipped);
+    }
+  }
+
+  let removedMessages = 0;
+  if (wantsConversation) {
+    // A run may have started while files were being restored; refuse to cut
+    // the transcript underneath it.
+    if (isSessionRunning(id)) {
+      return apiError('A run started during the rewind; nothing was changed.', 409);
+    }
+    const truncated = store.truncateMessagesFrom(id, parsed.data.messageId);
+    removedMessages = truncated.messages;
+    removed = truncated.toolCalls;
+  }
+
+  const detail = store.getSession(id);
+  return json({
+    ok: true,
+    mode: parsed.data.mode,
+    restoredFiles: restored,
+    removedFiles,
+    removedMessages,
+    removedToolCalls: removed,
+    skippedPaths: [...new Set(skipped)].slice(0, 50),
+    session: detail,
+  });
+}

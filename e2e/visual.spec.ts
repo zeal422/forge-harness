@@ -1,0 +1,84 @@
+import { test, expect } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+/**
+ * Visual and accessibility baselines. The behavioral suite covers what the UI
+ * does; these tests pin how it looks at desktop and narrow widths and keep the
+ * markup accessible, catching the class of regressions that color assertions
+ * were previously covering by hand.
+ */
+
+const VIEWPORTS = [
+  { name: 'desktop', width: 1440, height: 900 },
+  { name: 'narrow', width: 390, height: 844 },
+];
+
+test.describe('visual and accessibility coverage', () => {
+  for (const viewport of VIEWPORTS) {
+    test(`home layout matches the baseline (${viewport.name})`, async ({ page }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/');
+      // Wait out the boot screen first: interacting before the shell renders
+      // would click into the void (the sidebar and the mobile-drawer trigger
+      // do not exist yet).
+      await page.getByPlaceholder('Describe a coding task').waitFor();
+      // Deterministic empty state: other workers leave sessions in the shared
+      // database and the shell auto-selects the newest one, so start a fresh
+      // session instead of screenshotting whatever transcript happens to be
+      // on screen.
+      const newSession = page.getByRole('button', { name: 'New session', exact: true });
+      if (await newSession.isVisible()) {
+        await newSession.click();
+      } else {
+        // Narrow layout: the create button lives in the sessions drawer.
+        await page.locator('button[title="Sessions"]').click();
+        await newSession.click();
+        const closeDrawer = page.locator('button[aria-label="Close sessions"]');
+        if (await closeDrawer.isVisible().catch(() => false)) {
+          await closeDrawer.click();
+        }
+      }
+      await page.getByPlaceholder('Describe a coding task').waitFor();
+      // The Sessions sidebar must render real content: a blank or solid-fill
+      // aside (the "pink bar" incident — a Playwright mask leaking into an
+      // evidence screenshot looked exactly like broken app chrome) has to
+      // fail here, not in front of a user.
+      await expect(page.locator('aside[aria-label="Sessions"]')).toContainText('New session');
+      // Under parallel load the screenshot can catch the entrance animation
+      // mid-flight (text offset a few pixels from its rest position), so
+      // freeze motion in-page and wait for the settled context meter before
+      // capturing. The screenshot option alone raced the first paint.
+      await page.addStyleTag({
+        content: '* { animation: none !important; transition: none !important; }',
+      });
+      await expect(page.locator('main')).toContainText('ctx ~0');
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      // Screenshot the main chat region, not the whole page: the sidebar's
+      // session list and the right-hand workspace panel reflect whatever the
+      // shared e2e database happens to contain, while the chat column with
+      // its composer and context meter is deterministic per fresh session.
+      // Region screenshots also mean no element masks are ever needed — a
+      // default Playwright mask paints solid magenta, which reads as a broken
+      // UI when the shot is shared as evidence.
+      await expect(page.locator('main')).toHaveScreenshot(`home-${viewport.name}.png`, {
+        animations: 'disabled',
+        caret: 'hide',
+        timeout: 8_000,
+      });
+    });
+
+    test(`home has no accessibility violations (${viewport.name})`, async ({ page }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/');
+      await page.getByPlaceholder('Describe a coding task').waitFor();
+      const results = await new AxeBuilder({ page }).analyze();
+      const summary = results.violations
+        .map((violation) => `${violation.id}: ${violation.nodes.length} node(s)`)
+        .join(', ');
+      expect(results.violations, `axe violations: ${summary}`).toEqual([]);
+    });
+  }
+});

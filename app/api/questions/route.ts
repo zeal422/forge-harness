@@ -1,0 +1,19 @@
+import { z } from 'zod';
+import { apiError, assertSameOrigin, json, parseJsonBody, validate } from '@/lib/api';
+import { getRunRegistry } from '@/lib/agent/run-registry';
+
+const schema = z.object({
+  callId: z.string().min(1),
+  answer: z.string().max(8_000),
+});
+
+export async function POST(req: Request) {
+  const guard = assertSameOrigin(req);
+  if (guard) return guard;
+  const body = await parseJsonBody(req);
+  const parsed = validate(schema, body);
+  if (!parsed.success) return apiError(parsed.error);
+  const ok = getRunRegistry().answerQuestion(parsed.data.callId, parsed.data.answer);
+  if (!ok) return apiError('No pending question matches this call.', 404);
+  return json({ ok: true });
+}

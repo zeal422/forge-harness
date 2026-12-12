@@ -1,0 +1,77 @@
+import type { HarnessStore } from '../db';
+import type { ApprovalRequest, PermissionMode, TokenUsage } from '../types';
+import type { AgentEvent, AgentImage, LLMClient } from './types';
+import type { Summarizer } from './compaction';
+import type { PermissionRule } from './permissions';
+import type { AgentConfig } from './agents';
+import type { ToolContext, ToolDefinition } from '../tools/types';
+import type { BackgroundTaskQueue } from './background';
+import type { HookConfig } from './hooks';
+import type { ApprovalResponse } from './run-registry';
+
+export interface RunResult {
+  runId: string;
+  status: 'completed' | 'aborted' | 'error' | 'max_turns';
+  finalText: string;
+  usage: TokenUsage;
+  toolCalls: number;
+  turns: number;
+  durationMs: number;
+  costUsd: number;
+}
+
+export interface RunDeps {
+  sessionId: string;
+  prompt: string;
+  llm: LLMClient;
+  store?: HarnessStore;
+  model: string;
+  permissionMode: PermissionMode;
+  workspace: string;
+  dataDir: string;
+  signal: AbortSignal;
+  emit: (event: AgentEvent) => void;
+  requestApproval: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>;
+  askUser: (question: string, options?: string[], callId?: string) => Promise<string>;
+  maxTurns?: number;
+  toolTimeoutMs?: number;
+  runId?: string;
+  summarizer?: Summarizer;
+  maxHistoryChars?: number;
+  allowedTools?: Set<string>;
+  /** forge.json + persisted permission rules, evaluated before mode logic. */
+  permissionRules?: ReadonlyArray<PermissionRule>;
+  /** Rules remembered by "always allow" decisions during this run. */
+  runScopedRules?: () => ReadonlyArray<PermissionRule>;
+  /** Images attached to this run's opening prompt (vision input). */
+  promptImages?: AgentImage[];
+  /** Custom agents from .forge/agents: listed in the prompt, callable by name. */
+  agents?: readonly AgentConfig[];
+  /** Configured secrets for redaction: a snapshot, or a getter refreshed per tool call. */
+  secrets?: ReadonlyArray<string> | (() => ReadonlyArray<string>);
+  /** When set (custom agent), the run only sees these tools by name. */
+  toolFilter?: ReadonlySet<string>;
+  /** Extra system instructions for a custom agent run. */
+  agentInstructions?: string;
+  isSubagent?: boolean;
+  runSubagent?: ToolContext['runSubagent'];
+  persist?: boolean;
+  /** Provider id, used for cost estimates; absent means no pricing. */
+  providerId?: string;
+  /** Cheaper model for compaction summaries (forge.json smallModel). */
+  smallModel?: string;
+  /** MCP tools registered for this run. */
+  dynamicTools?: ToolDefinition[];
+  /** HTTP hooks from forge.json. */
+  hooks?: HookConfig;
+  /** Test seam: fetch implementation for hook requests. */
+  hookFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** Namespace sandbox policy for bash; network off unless enabled. */
+  sandbox?: { network: boolean };
+  /** Mid-run steering: queued user messages flushed at turn boundaries. */
+  drainQueuedMessages?: () => string[];
+  /** Finished background subagent results injected at turn boundaries. */
+  backgroundSubagents?: BackgroundTaskQueue;
+}
+
+export const DEFAULT_TOOL_TIMEOUT_MS = 20 * 60 * 1000;

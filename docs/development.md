@@ -1,0 +1,133 @@
+# Development
+
+## Commands
+
+```bash
+bun run dev          # Next.js dev server on 127.0.0.1:3000 (loopback only)
+bun run dev:network  # All interfaces; requires FORGE_ACCESS_TOKEN
+bun run build        # Production build
+bun run start        # Production server on 127.0.0.1:3000
+bun run typecheck    # tsc --noEmit (strict, noUncheckedIndexedAccess)
+bun run lint         # ESLint 9 flat config
+bun run format       # Prettier (tailwind plugin sorts classes)
+bun run format:check # Prettier in CI mode
+bun run doctor       # Environment checkup: toolchain vs pin, deps, browsers, config, gate, database
+bun run credentials:rotate # Re-seal v2 credentials from FORGE_PREVIOUS_SECRET_KEY to FORGE_SECRET_KEY
+bun run demo:seed    # Seed a finished demo agent session into the local database
+bun run demo:screenshot # Screenshot the running UI (FORGE_BASE_URL, FORGE_SHOT_DIR)
+bun run test         # Vitest run WITH coverage and enforced thresholds
+bun run test:watch   # Vitest in watch mode
+bun run e2e          # Playwright suite (starts a dev server if needed)
+bun run verify       # typecheck + lint + format + tests  ← run before every commit
+```
+
+Husky + lint-staged run `eslint --fix` and `prettier --write` on staged files at commit time.
+
+## Secret redaction
+
+Tool output is redacted before it is stored, displayed or sent to the model (`lib/security/redact.ts`). The redactor masks credential-shaped values — provider key prefixes (`sk-…`, `gsk_…`, `AIza…`, `ghp_…`, `xox…-`, AWS `AKIA…`, JWTs), bearer/basic credentials, and assignments to secret-named keys (`OPENAI_API_KEY=…`, `"apiKey": "…"`, `DB_PASSWORD=…`) — plus every configured secret value exactly: provider env keys (read dynamically from the preset catalog), `FORGE_ACCESS_TOKEN`, `FORGE_SECRET_KEY` and stored provider credentials, refreshed during the run on a short TTL. The one exemption is `read_file`, and even that is lost for credential-shaped files such as `.env` or key files: their output is redacted like everything else.
+
+Scope details that keep the guarantee airtight:
+
+- Shape redaction inside `runBash` is unconditional — stdout, stderr and the persisted log file are masked even when no secrets are configured, because the log file is never re-processed downstream.
+- The forge.json setup phase, subagent loops and late background subagent results never pass the tool choke point either, so they redact with the same helper and the same refreshed secret set (display forms only; raw commands still execute).
+- Digit-only assignment values under token-shaped keys pass through: `access_token_expires_at: 1734023456` or `max_tokens: 12800000` are timestamps and counters, not credentials. Keys that name real secrets (`password`, `secret`, `api_key`) stay masked even when the value is digits only.
+- Fake-secret tests live in `tests/security-redact.test.ts`; the runner-level paths are covered in `tests/agent/session-runner-features.test.ts`.
+
+## Coverage policy: 96% and it stays there
+
+`vitest.config.mts` sets global thresholds on all four metrics:
+
+```mts
+coverage: {
+  provider: 'v8',
+  include: ['lib/**/*.ts'],
+  thresholds: { lines: 96, functions: 96, branches: 96, statements: 96 },
+}
+```
+
+- `bun run test` runs with `--coverage`, so every verify fails below 96%. Merging code that lowers coverage means touching the config deliberately.
+- Type-only modules (`types.ts`) and declarations are excluded from the measurement.
+- Current baseline: ~98.3% statements / ~96.7% branches / ~97.6% functions / ~99% lines across `lib/`. Branches sit ~16 branches above the floor, far outside the one-branch run-to-run jitter of the v8 provider.
+- When adding a feature, add tests for it in the same change; if a new branch is genuinely unreachable, prefer refactoring over weakening the threshold.
+- `tests/setup.ts` points `HARNESS_DATA` at a throwaway per-worker directory, so a stray `getStore()` default never opens the real on-disk database under `data/` and parallel workers cannot fight each other for one file. Tests that need a specific location set `HARNESS_DATA` (or `HARNESS_DB`) themselves; `resetStoreForTests()` closes the store it drops, so leaked connections and their OAuth sweepers do not pile up inside a worker.
+
+## Architecture guard
+
+`bun run check:architecture` runs as part of `verify` and fails the build when a file outgrows its budget or a boundary is crossed:
+
+- `lib/**` and `components/**` are capped at 450 lines; `app/**` routes at 300. When a file hits the cap, split it by responsibility (see `lib/db/`, `lib/agent/llm/` and `components/app-shell/` for the pattern) instead of raising the budget.
+- Code under `lib/` may not import from `components/`: server modules stay render-free and client-safe modules stay explicit.
+- CJK characters are rejected in `lib/`, `components/`, `app/`, `tests/` and `docs/`; the repository is English-only.
+
+Provider breadth has its own contract: `tests/providers/registry-contract.test.ts` calls `validateProviderPresets()` and fails on duplicate ids or env keys, a `defaultModel` missing from `models`, OAuth advertised without a flow, malformed endpoints, or auth requirements with no credential source. Adding a provider means adding data; the contract catches copy/paste rot before it ships.
+
+## Build tracing
+
+`bun run build` is clean: it emits no warnings. The per-session workspace scanner (`lib/workspace.ts`) and the prompt-file loader (`lib/agent/prompts.ts`) read runtime-resolved paths — per-session directories and project instruction files — which must never be bundled into a standalone deploy's trace, so those call sites carry `/*turbopackIgnore: true*/` markers. The markers are deliberate: they exclude runtime data areas from the output, not code. If a tracing warning reappears, treat it as a real finding — either a new runtime-data access that needs the same marker, or a genuinely static path that Turbopack failed to scope.
+
+## Test layout
+
+| Location                    | Covers                                                                                                                                                                                             |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tests/tools/*.test.ts`     | fs tools (incl. symlink escapes, binaries), bash (timeouts, blocklist), search, web (private-URL refusal), interactive                                                                             |
+| `tests/agent/*.test.ts`     | permission matrix, compaction, the full loop (approvals, questions, todos, subagents, turn limits, abort), LLM adapters (SSE parsing, retries, aborts, error bodies), run registry, session runner |
+| `tests/providers/*.test.ts` | registry presets + catalog contract, credential resolution, OAuth flow (PKCE, exchange, refresh), crypto round-trip, LLM factory wiring                                                            |
+| `tests/db*.test.ts`         | SQLite store: sessions, messages, tool calls, todos, stats, stale-run cleanup, provider credentials                                                                                                |
+| `tests/client/*.test.ts`    | SSE helpers, transcript patching, run-event reducer, slash-command execution                                                                                                                       |
+
+LLM behaviour is tested with scripted `LLMClient` fakes (`ScriptedLLM`, `SlowLLM`) and mocked `fetch` responses. Unit tests touch no network.
+
+## Playwright e2e
+
+`e2e/app.spec.ts` runs against the real Next.js server (started automatically by `playwright.config.ts` with isolated `HARNESS_DATA`/`HARNESS_WORKSPACES` under `.tmp-e2e-*`, so e2e never touches real data) while backend streams are mocked with `page.route`:
+
+1. Streams a mocked agent run and asserts the timeline renders.
+2. Tool card flows (bash output, diffs).
+3. Approval flow (allow once / always) and question flow.
+4. Subagent logs.
+5. Todo panel from `todo_update` events.
+6. Abort from the composer.
+7. Session switching, deletion, transcript export.
+8. Providers modal with the preset catalog.
+9. Accent-colour assertion for dropdown selections (lime `rgb(198, 242, 78)`).
+10. Visual baselines and accessibility (`e2e/visual.spec.ts`): screenshot comparisons of the main chat region at desktop and narrow widths plus an axe scan asserting zero violations on both. The screenshots are region shots on purpose — a full-page element mask would paint the masked area solid magenta (Playwright's default), and one such shot shared as evidence read like a broken pink sidebar. The spec also asserts the Sessions sidebar renders real content, so a blank or solid-fill aside fails e2e instead of a user.
+11. Run transparency (`e2e/transparency.spec.ts`): context meter, per-tool timing rollups, cost honesty (no invented `$0.00` when usage was never reported) and the compacted-context card, re-read from the store after a reload.
+
+Because the mocked SSE body EOFs immediately, the shell re-syncs from `GET /api/sessions/:id`. The mocks must model the server's final state in the detail route (status, messages and todos).
+
+Playwright expects Chromium. If the bundled revision is unavailable, point `PLAYWRIGHT_EXECUTABLE_PATH` at an existing Chromium binary.
+
+When a screenshot looks broken in a way the code cannot explain, separate the app from the evidence pipeline before changing anything: `node scripts/diagnostics/sidebar-truth.mjs` boots the real server against a fresh data directory and saves an unmasked full-UI shot to `artifacts/`. The same rule protects verify itself: vitest caches transforms, and a stale cache once made impossible assertions pass. If a verify result contradicts the code you are looking at, `rm -rf node_modules/.vite` and re-run before drawing conclusions.
+
+## CI
+
+`.github/workflows/ci.yml` runs two jobs on push/PR:
+
+- **quality**: `bun install --frozen-lockfile`, typecheck, lint, format check, `bun run test` (with coverage thresholds), `bun run build`.
+- **e2e**: `bun install --frozen-lockfile`, Playwright with Chromium (via `bunx`), uploads `playwright-report` on failure.
+
+## Configuration
+
+| Variable                                                                                            | Default              | Description                                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HARNESS_DATA`                                                                                      | `./data`             | SQLite database, bash logs and the generated `.secret` key file.                                                                                                                |
+| `HARNESS_DB`                                                                                        | `./data/harness.db`  | SQLite path.                                                                                                                                                                    |
+| `HARNESS_WORKSPACES`                                                                                | `./workspaces`       | One subdirectory per session.                                                                                                                                                   |
+| `HARNESS_MODELS`                                                                                    | `glm-4-plus`         | Comma-separated model choices for the built-in provider.                                                                                                                        |
+| `HARNESS_MODEL`                                                                                     | first model          | Default model for new sessions.                                                                                                                                                 |
+| `HARNESS_THINKING`                                                                                  | `disabled`           | `enabled` requests model thinking on the built-in provider.                                                                                                                     |
+| `FORGE_SECRET_KEY`                                                                                  | generated file       | Master secret for credential encryption (see providers docs).                                                                                                                   |
+| `FORGE_ACCESS_TOKEN`                                                                                | -                    | Enables the sign-in gate for pages and API requests.                                                                                                                            |
+| `FORGE_TRUST_PROXY`                                                                                 | off                  | When `1`/`true`, trusts `X-Forwarded-For` to segment login failure budgets per client. Keep off unless a reverse proxy overwrites the header; on a direct bind it is spoofable. |
+| `FORGE_OLLAMA_BASE_URL`                                                                             | `127.0.0.1:11434/v1` | Ollama endpoint.                                                                                                                                                                |
+| `FORGE_ANTHROPIC_OAUTH_CLIENT_ID`                                                                   | -                    | Enables the Anthropic OAuth button when set.                                                                                                                                    |
+| `FORGE_ANTHROPIC_OAUTH_CLIENT_SECRET`                                                               | -                    | Optional confidential client secret.                                                                                                                                            |
+| `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `OPENROUTER_API_KEY` / `GROQ_API_KEY` | -                    | Per-provider environment fallbacks.                                                                                                                                             |
+
+## Conventions
+
+- TypeScript strict mode everywhere (`noUncheckedIndexedAccess`); no non-null assertions except after explicit checks.
+- Server code never imports browser code; all `fetch`-from-the-browser goes through `lib/client`.
+- UI text and code comments in English; the accent palette lives in `app/globals.css` (`--color-lime: #c6f24e`).
+- Every new API route validates input with zod and returns `{ error }` with a proper status code.

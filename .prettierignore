@@ -1,0 +1,17 @@
+node_modules
+.next
+out
+coverage
+playwright-report
+test-results
+data
+workspaces
+.env.local
+.env*.local
+*.log
+.DS_Store
+skills
+download
+upload
+
+package-lock.json

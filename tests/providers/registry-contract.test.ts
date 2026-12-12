@@ -1,0 +1,130 @@
+import { describe, expect, it } from 'vitest';
+import {
+  PROVIDER_PRESETS,
+  listProviderPresets,
+  providerKind,
+  requireProviderPreset,
+} from '@/lib/providers/registry';
+import { assertProviderPresets, validateProviderPresets } from '@/lib/providers/validate';
+import type { ProviderPreset } from '@/lib/providers/types';
+
+function preset(overrides: Partial<ProviderPreset> = {}): ProviderPreset {
+  return {
+    ...PROVIDER_PRESETS[0]!,
+    models: [{ id: 'model-a', label: 'Model A' }],
+    defaultModel: 'model-a',
+    envKeys: ['TEST_PROVIDER_KEY'],
+    authMethods: ['api-key'],
+    oauth: undefined,
+    ...overrides,
+  };
+}
+
+describe('provider catalog contract', () => {
+  it('ships a valid catalog', () => {
+    expect(validateProviderPresets()).toEqual([]);
+    expect(() => assertProviderPresets()).not.toThrow();
+  });
+
+  it('exposes every preset through the lookup helpers', () => {
+    for (const entry of listProviderPresets()) {
+      expect(requireProviderPreset(entry.id)).toBe(entry);
+      expect(providerKind(entry.id)).toBe(entry.kind);
+    }
+    expect(listProviderPresets()).toHaveLength(PROVIDER_PRESETS.length);
+  });
+
+  it('supports every advertised wire protocol', () => {
+    const kinds = new Set(PROVIDER_PRESETS.map((entry) => entry.kind));
+    expect([...kinds].sort()).toEqual(['anthropic', 'openai-compatible']);
+  });
+
+  it('catches duplicate ids', () => {
+    const issues = validateProviderPresets([preset(), preset()]);
+    expect(issues.map((issue) => issue.message)).toContain('duplicate provider id');
+  });
+
+  it('catches defaults that are not in the model list', () => {
+    const issues = validateProviderPresets([preset({ defaultModel: 'missing' })]);
+    expect(issues.map((issue) => issue.message)).toContain('defaultModel missing is not in models');
+  });
+
+  it('catches empty models and duplicate model ids', () => {
+    expect(validateProviderPresets([preset({ models: [] })]).map((i) => i.message)).toContain(
+      'has no models',
+    );
+    const duplicateModels = validateProviderPresets([
+      preset({
+        models: [
+          { id: 'model-a', label: 'A' },
+          { id: 'model-a', label: 'A again' },
+        ],
+      }),
+    ]);
+    expect(duplicateModels.map((i) => i.message)).toContain('duplicate model id model-a');
+  });
+
+  it('catches env keys shared by two providers', () => {
+    const issues = validateProviderPresets([preset({ id: 'one' }), preset({ id: 'two' })]);
+    expect(issues.map((issue) => issue.message)).toContain(
+      'env key TEST_PROVIDER_KEY is already used by one',
+    );
+  });
+
+  it('catches OAuth advertised without a flow', () => {
+    const issues = validateProviderPresets([preset({ authMethods: ['oauth'] })]);
+    expect(issues.map((issue) => issue.message)).toContain(
+      'advertises OAuth without an OAuth preset',
+    );
+  });
+
+  it('catches malformed endpoints', () => {
+    const issues = validateProviderPresets([
+      preset({ baseUrl: 'https://api.example.com/v1/', docsUrl: 'http://example.com' }),
+    ]);
+    expect(issues.map((issue) => issue.message)).toContain('baseUrl must not end with a slash');
+    expect(issues.map((issue) => issue.message)).toContain('docsUrl must use https');
+  });
+
+  it('catches malformed ids, labels, models and OAuth metadata', () => {
+    const issues = validateProviderPresets([
+      preset({
+        id: 'Bad_ID',
+        kind: 'openai-compatible',
+        label: ' ',
+        baseUrl: '',
+        docsUrl: 'https://example.com',
+        models: [{ id: '', label: 'empty' }],
+        defaultModel: 'nope',
+        oauth: {
+          authorizeUrl: 'http://example.com/authorize',
+          tokenUrl: 'http://example.com/token',
+          scope: 'read',
+          clientIdEnv: '',
+          notes: '',
+        },
+      }),
+    ]);
+    const messages = issues.map((issue) => issue.message);
+    expect(messages).toContain('id must be lowercase kebab-case');
+    expect(messages).toContain('label is empty');
+    expect(messages).toContain('baseUrl is empty');
+    expect(messages).toContain('has an empty model id');
+    expect(messages).toContain('defaultModel nope is not in models');
+    expect(messages).toContain('OAuth authorizeUrl must use https');
+    expect(messages).toContain('OAuth tokenUrl must use https');
+    expect(messages).toContain('OAuth clientIdEnv is empty');
+  });
+
+  it('catches empty environment keys', () => {
+    const issues = validateProviderPresets([preset({ envKeys: [''] })]);
+    expect(issues.map((issue) => issue.message)).toContain('has an empty env key');
+  });
+
+  it('catches auth requirements with no credential source', () => {
+    const issues = validateProviderPresets([preset({ envKeys: [], requiresAuth: true })]);
+    expect(issues.map((issue) => issue.message)).toContain(
+      'requires auth but has no env key or OAuth flow',
+    );
+  });
+});

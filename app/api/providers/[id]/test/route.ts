@@ -1,0 +1,13 @@
+import { apiError, json } from '@/lib/api';
+import { getStore } from '@/lib/db';
+import { testProviderConnection } from '@/lib/providers/credentials';
+import { getProviderPreset } from '@/lib/providers/registry';
+
+type RouteContext = { params: Promise<{ id: string }> };
+
+export async function POST(_req: Request, context: RouteContext) {
+  const { id } = await context.params;
+  if (!getProviderPreset(id)) return apiError('Unknown provider.', 404);
+  const result = await testProviderConnection(getStore(), id);
+  return json(result, { status: result.ok ? 200 : 502 });
+}

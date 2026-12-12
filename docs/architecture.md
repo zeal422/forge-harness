@@ -1,0 +1,147 @@
+# Architecture
+
+## System overview
+
+```
+Browser (Next.js App Router, React 19)
+  ├── chat timeline + composer + tool cards + approvals + questions
+  ├── workspace file tree / code preview / todo tracker / run stats
+  ├── providers modal (BYOK keys, OAuth, connection tests)
+  └── fetch SSE ───────────────┐
+                               ▼
+Next.js proxy (optional FORGE_ACCESS_TOKEN gate)
+                               │
+                               ▼
+Next.js API routes (port 3000)
+  ├── /api/sessions                  CRUD + export
+  ├── /api/sessions/:id/messages     POST → SSE stream (one run)
+  ├── /api/sessions/:id/abort        abort the active run
+  ├── /api/sessions/:id/compact      summarize and drop older messages now
+  ├── /api/approvals                 allow / deny / always allow (saves a rule)
+  ├── /api/questions                 answer an ask_user prompt
+  ├── /api/permissions               saved permission rules (GET/POST/DELETE)
+  ├── /api/workspace                 file tree + file content
+  ├── /api/providers                 provider catalog + credential summaries
+  ├── /api/providers/:id/credentials store / delete a BYOK key
+  ├── /api/providers/:id/test        live connection test
+  ├── /api/providers/:id/oauth/*     OAuth start + callback (PKCE)
+  └── /api/config, /api/health
+                               │
+                               ▼
+lib/agent
+  ├── loop.ts           turn loop, persistence, abort, steering drains,
+  │                     snapshot capture, hooks, cost
+  ├── tool-execution.ts one tool call: lookup, permission gate, approval,
+  │                     hooks, timeout, persistence and result emission
+  ├── history.ts        stored messages → provider history, safe event emit
+  ├── run-types.ts      RunDeps / RunResult shared by loop and tool execution
+  ├── subagent.ts       runSubagent factory (isolated, non-persisted loop)
+  ├── permissions.ts    deny/allow rules + risk-based decisions per mode
+  ├── compaction.ts     summarization when history exceeds the budget
+  ├── prompts.ts        system prompt with workspace, git, todo and project
+  │                     instruction context (AGENTS.md/CLAUDE.md/GEMINI.md)
+  ├── run-registry.ts   active runs, pending approvals/questions, message queue
+  ├── session-runner.ts wires a session id to a provider LLM client, loads
+  │                     forge.json (MCP, hooks, sandbox, smallModel), runs the
+  │                     setup phase, flushes late background results
+  ├── hooks.ts          HTTP hooks (preToolUse / postToolUse / runEnd)
+  ├── snapshots.ts      workspace capture/diff/restore for rewind
+  ├── background.ts     background subagent queue (max 3)
+  └── llm/              protocol adapters: shared SSE/tool-call plumbing,
+                        openai-compatible.ts, anthropic.ts, zai.ts
+                               │
+                               ▼
+lib/providers
+  ├── registry.ts       provider presets (Z.AI, first-party clouds,
+  │                     regional providers, aggregators, local/custom endpoints)
+  ├── credentials.ts    credential resolution: stored → environment → none
+  ├── oauth.ts          PKCE authorization-code flow + token refresh
+  ├── crypto.ts         AES-256-GCM encryption for stored secrets
+  └── llm-factory.ts    picks the adapter for a provider id
+                               │
+                               ▼
+lib/config             forge.json loader (strict zod schema: permissions,
+                       smallModel, hooks, mcpServers, sandbox)
+lib/tools              12 built-in tools + mcp.ts (stdio MCP client) +
+                       sandbox.ts (bubblewrap wrapper) ──▶
+lib/workspace (path safety) ──▶ lib/db (node:sqlite, incl. the
+                       permission_rules, snapshots and oauth_pending tables)
+```
+
+## The agent loop
+
+`runAgentLoop` in `lib/agent/loop.ts` drives one run:
+
+1. Persist the user message and add it to the in-memory history.
+2. Rebuild the system prompt (`lib/agent/prompts.ts`) with the workspace path, git status, current todos, permission mode, the tool index and the project instruction file (AGENTS.md, CLAUDE.md or GEMINI.md, first match, 8KB cap).
+3. Compact if needed (`lib/agent/compaction.ts`): when the serialized history exceeds the character budget, older messages are summarized by the model and replaced with a context note. Recent tool call/result pairs are kept paired.
+4. Stream the model response through the provider adapter (`LLMClient.stream`). Text deltas are forwarded to the browser immediately as SSE events.
+5. Execute tool calls one at a time. Each call is evaluated against the permission policy (`lib/agent/permissions.ts`): deny rules from `forge.json` and the `permission_rules` table first, then risk defaults and the plan gate, then allow rules. An `ask` decision parks the run in the run registry until the user posts an approval decision; "always allow" persists the proposed rule for future runs.
+6. Feed results back as tool messages, truncated for the model, stored in SQLite (full bash output also goes to a log file on disk). Before any of that happens, every tool result passes the secret redactor (`lib/security/redact.ts`): credential-shaped values (provider key prefixes, bearer/basic credentials, `key=value` assignments to secret-named keys) and the operator's configured secret values are replaced with `[redacted]` in the output text, the structured data blob and the bash log file. `read_file` results are exempt — that output is the user explicitly reading a file. Paths that bypass this choke point redact with the same helper instead: bash capture and its log file inside `runBash` (unconditionally, even with no configured secrets), the forge.json setup phase echoes, subagent loops (secrets forwarded through the subagent runner) and late background subagent results before they are persisted as transcript messages. Digit-only assignment values under token-shaped keys (`access_token_expires_at`, `max_tokens`) pass through unmasked — they are timestamps and counters — while secret-named keys keep masking digit values.
+7. Repeat until the model stops calling tools (`completed`), the turn limit is hit (`max_turns`), the run is aborted (`aborted`), or an error bubbles (`error`).
+
+Subagents reuse the same loop with an isolated context and a restricted tool set (no nested `subagent`, no `ask_user`); they receive the run's configured secret set so their tool output redacts identically. With `background: true` they run detached and their results are redacted and injected at the next turn boundary as transcript messages. Messages posted while a run is active are queued in the run registry and flushed the same way (mid-run steering).
+
+## SSE event protocol
+
+`POST /api/sessions/:id/messages` returns `text/event-stream`. Every line is `data: <json>` and the payload is one of the `AgentEvent` variants defined in `lib/agent/types.ts`:
+
+| Event               | Payload                                           | Meaning                                   |
+| ------------------- | ------------------------------------------------- | ----------------------------------------- |
+| `run_started`       | `runId, sessionId, model, permissionMode`         | The run is live                           |
+| `turn_started`      | `turn, maxTurns`                                  | A new turn began                          |
+| `assistant_start`   | `messageId, turn`                                 | A new assistant message begins            |
+| `text_delta`        | `messageId, delta`                                | Incremental assistant text                |
+| `assistant_end`     | `messageId, content, toolCalls, usage?`           | Assistant message finalized               |
+| `tool_call`         | `callId, messageId, tool, args, risk`             | The agent invoked a tool                  |
+| `tool_result`       | `callId, tool, status, output, data?, durationMs` | Tool finished (success / error / denied)  |
+| `approval_required` | `callId, tool, args, reason`                      | User decision needed before the tool runs |
+| `approval_resolved` | `callId, decision`                                | The user allowed or denied                |
+| `user_message`      | `messageId?, content, synthetic?`                 | Steering or background-subagent message   |
+| `config_warning`    | `messages[]`                                      | forge.json problems (run continues)       |
+| `question`          | `callId, question, options?`                      | `ask_user` is waiting for an answer       |
+| `question_answered` | `callId, answer`                                  | The user answered                         |
+| `todo_update`       | `todos`                                           | The todo list was replaced                |
+| `compaction`        | `droppedMessages, summary`                        | History was summarized                    |
+| `usage`             | `usage, cumulative`                               | Token usage update                        |
+| `run_completed`     | `status, error?, stats`                           | Terminal state + totals                   |
+| `error`             | `message, fatal?`                                 | Non-fatal or fatal error                  |
+| `subagent_log`      | `callId, message`                                 | Progress line from a subagent             |
+
+The shell re-syncs from `GET /api/sessions/:id` after the stream ends (normal completion, abort or disconnect), so a dropped connection can never leave the UI in a stale running state.
+
+## Persistence
+
+`lib/db/` (SQLite via `node:sqlite`, one file at `HARNESS_DB`). `store.ts` is a thin facade; each table family owns its SQL in `repositories/`:
+
+| Table                  | Contents                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------- |
+| `sessions`             | title, status, model, provider id, permission mode, system prompt, todos, stats |
+| `messages`             | role, content, meta (usage, model), linked tool calls                           |
+| `tool_calls`           | tool name, args, status, result, diff data, duration, message linkage           |
+| `provider_credentials` | provider credentials, encrypted (AES-256-GCM), one row per provider             |
+| `permission_rules`     | allow/deny rules with session or project scope                                  |
+| `snapshots`            | before-state of files changed while producing a message                         |
+| `oauth_pending`        | in-flight PKCE flows, so a restart does not strand a login                      |
+
+Sessions get an `updated_at` bump on every write; the sidebar sorts on it. On boot, `cleanupStale()` marks runs and tool calls that were left `running` by a previous process as `interrupted`, so a crash never leaves phantom active runs.
+
+The schema lives in `schema.ts`, row mapping in `mappers.ts`, and cross-table transactions in `repositories/compaction.ts` and `repositories/rewind.ts`.
+
+Workspaces live under `HARNESS_WORKSPACES/<sessionId>/`. Every file tool resolves paths inside the session workspace and rejects `..` and symlink escapes (see [permissions](./permissions.md)).
+
+## Run transparency
+
+Run statistics live in `sessions.stats_json` (`RunStats`, `lib/types.ts`): token counters, tool-call count, turns, total runtime and accumulated cost accumulate across runs; `providerId` and `model` describe the most recent run and are replaced on each new run. The loop only merges usage the provider actually reported — a provider without usage reporting leaves the counters at zero, and the run panel shows "not reported" instead of inventing a number. Per-tool timing comes from the `tool_calls` rows (`duration_ms`, `status`); the run panel rolls them up per tool name and the transcript shows the same duration and status on each tool card. All of it is read from the store on render, so a page reload shows the same numbers.
+
+The composer shows a context meter: a rough estimate of the next run's context (persisted transcript + system prompt, ~4 characters per token via `estimateCharsToTokens`) against the model's documented window (`contextWindow` in the provider presets; absent for models without a published limit, and the meter then says "limit unknown"). When compaction has run, its persisted summary message renders as an expandable "Compacted context" card in the transcript.
+
+## Provider adapters
+
+`LLMClient` is a single interface: `stream(request): AsyncGenerator<LLMChunk>` where a chunk is `text`, `tool_call`, `usage` or `finish`. Three adapters implement it:
+
+- `ZaiLLMClient`: Z.AI on the OpenAI-compatible protocol with the user's own key (GLM models); remaps image attachments to a text note and sends the endpoint's `thinking` toggle over plain HTTP SSE.
+- `OpenAICompatibleClient`: Chat Completions wire format; used for DeepSeek, OpenAI, OpenRouter, Groq and Ollama. Retries on 429/5xx, parses tool-call index deltas, tolerates missing fields.
+- `AnthropicClient`: Anthropic Messages format with `x-api-key` / `anthropic-version` headers, `content_block_*` deltas and tool_use blocks.
+
+`createLLMClientFor(store, providerId)` resolves the credential first (stored key → environment variable → credential-less local runtime) and then picks the adapter. See [providers](./providers.md) for the credential chain.

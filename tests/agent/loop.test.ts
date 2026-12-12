@@ -1,0 +1,426 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { HarnessStore } from '@/lib/db';
+import { runAgentLoop, type RunDeps } from '@/lib/agent/loop';
+import { createSubagentRunner } from '@/lib/agent/subagent';
+import type {
+  AgentEvent,
+  LLMChunk,
+  LLMClient,
+  LLMRequest,
+  ProviderToolCall,
+} from '@/lib/agent/types';
+import type { TokenUsage, ToolName } from '@/lib/types';
+
+interface ScriptedResponse {
+  text?: string;
+  calls?: ProviderToolCall[];
+  usage?: TokenUsage;
+}
+
+class ScriptedLLM implements LLMClient {
+  private index = 0;
+  readonly requests: LLMRequest[] = [];
+
+  constructor(private responses: ScriptedResponse[]) {}
+
+  get callsMade(): number {
+    return this.index;
+  }
+
+  async *stream(request: LLMRequest): AsyncGenerator<LLMChunk> {
+    // Snapshot the messages: the loop keeps mutating its history array.
+    this.requests.push({ ...request, messages: [...request.messages] });
+    const response = this.responses[this.index] ?? { text: 'done' };
+    this.index += 1;
+    if (response.text) yield { type: 'text', delta: response.text };
+    for (const call of response.calls ?? []) yield { type: 'tool_call', call };
+    yield {
+      type: 'usage',
+      usage: response.usage ?? { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+    };
+    yield { type: 'finish', reason: response.calls?.length ? 'tool_calls' : 'stop' };
+  }
+}
+
+function call(id: string, name: ToolName, args: Record<string, unknown>): ProviderToolCall {
+  return { id, name, arguments: JSON.stringify(args) };
+}
+
+let workspace: string;
+let store: HarnessStore;
+let sessionId: string;
+let events: AgentEvent[];
+let llm: ScriptedLLM;
+
+beforeEach(() => {
+  workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-loop-'));
+  store = new HarnessStore(':memory:');
+  sessionId = store.createSession({ model: 'test-model' }).id;
+  events = [];
+  llm = new ScriptedLLM([]);
+});
+
+afterEach(() => {
+  store.close();
+  fs.rmSync(workspace, { recursive: true, force: true });
+});
+
+function deps(overrides: Partial<RunDeps> = {}): RunDeps {
+  return {
+    sessionId,
+    prompt: 'do the thing',
+    llm,
+    store,
+    model: 'test-model',
+    permissionMode: 'auto',
+    workspace,
+    dataDir: path.join(workspace, '.data'),
+    signal: new AbortController().signal,
+    emit: (event) => events.push(event),
+    requestApproval: async () => ({ decision: 'allow' }) as const,
+    askUser: async () => 'an answer',
+    summarizer: async () => 'summary',
+    maxHistoryChars: 10_000_000,
+    ...overrides,
+  };
+}
+
+describe('runAgentLoop', () => {
+  it('completes a text-only turn and persists both messages', async () => {
+    llm = new ScriptedLLM([{ text: 'Hello from the model' }]);
+    const result = await runAgentLoop(deps());
+    expect(result.status).toBe('completed');
+    expect(result.finalText).toBe('Hello from the model');
+    expect(result.turns).toBe(1);
+    expect(result.usage.totalTokens).toBe(15);
+
+    const session = store.getSession(sessionId)!;
+    expect(session.messages).toHaveLength(2);
+    expect(session.messages[0]).toMatchObject({ role: 'user', content: 'do the thing' });
+    expect(session.messages[1]).toMatchObject({
+      role: 'assistant',
+      content: 'Hello from the model',
+    });
+    expect(session.stats.totalTokens).toBe(15);
+    expect(events.map((event) => event.type)).toEqual(
+      expect.arrayContaining([
+        'run_started',
+        'assistant_start',
+        'text_delta',
+        'assistant_end',
+        'run_completed',
+      ]),
+    );
+  });
+
+  it('executes tools and feeds results back to the model', async () => {
+    llm = new ScriptedLLM([
+      {
+        text: 'Writing now',
+        calls: [call('c1', 'write_file', { path: 'out.txt', content: 'hello' })],
+      },
+      { text: 'Finished' },
+    ]);
+    const result = await runAgentLoop(deps());
+    expect(result.status).toBe('completed');
+    expect(result.toolCalls).toBe(1);
+    expect(fs.readFileSync(path.join(workspace, 'out.txt'), 'utf8')).toBe('hello');
+
+    const session = store.getSession(sessionId)!;
+    const assistant = session.messages.find((message) => message.role === 'assistant')!;
+    expect(assistant.toolCalls).toHaveLength(1);
+    expect(assistant.toolCalls[0]).toMatchObject({ tool: 'write_file', status: 'success' });
+    expect(assistant.toolCalls[0]!.result).toContain('Created out.txt');
+    expect(events.map((event) => event.type)).toEqual(
+      expect.arrayContaining(['tool_call', 'tool_result']),
+    );
+  });
+
+  it('denies tools when approval is rejected', async () => {
+    llm = new ScriptedLLM([
+      { calls: [call('c1', 'write_file', { path: 'denied.txt', content: 'nope' })] },
+      { text: 'Understood, I will not write.' },
+    ]);
+    const result = await runAgentLoop(
+      deps({
+        permissionMode: 'default',
+        requestApproval: async () => ({ decision: 'deny' }) as const,
+      }),
+    );
+    expect(result.status).toBe('completed');
+    expect(fs.existsSync(path.join(workspace, 'denied.txt'))).toBe(false);
+    const session = store.getSession(sessionId)!;
+    const tool = session.messages.flatMap((message) => message.toolCalls)[0]!;
+    expect(tool.status).toBe('denied');
+    expect(tool.result).toMatch(/Permission denied/);
+    expect(events.some((event) => event.type === 'approval_required')).toBe(true);
+  });
+
+  it('runs approved tools in default mode', async () => {
+    llm = new ScriptedLLM([
+      { calls: [call('c1', 'write_file', { path: 'approved.txt', content: 'yes' })] },
+      { text: 'Done' },
+    ]);
+    await runAgentLoop(
+      deps({
+        permissionMode: 'default',
+        requestApproval: async () => ({ decision: 'allow' }) as const,
+      }),
+    );
+    expect(fs.existsSync(path.join(workspace, 'approved.txt'))).toBe(true);
+  });
+
+  it('stops at the turn limit', async () => {
+    llm = new ScriptedLLM([
+      { calls: [call('c1', 'list_dir', {})] },
+      { calls: [call('c2', 'list_dir', {})] },
+      { calls: [call('c3', 'list_dir', {})] },
+    ]);
+    const result = await runAgentLoop(deps({ maxTurns: 2 }));
+    expect(result.status).toBe('max_turns');
+    expect(result.turns).toBe(2);
+    expect(result.toolCalls).toBe(2);
+    expect(llm.callsMade).toBe(2);
+  });
+
+  it('does not call the model when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    llm = new ScriptedLLM([{ text: 'never' }]);
+    const result = await runAgentLoop(deps({ signal: controller.signal }));
+    expect(result.status).toBe('aborted');
+    expect(llm.callsMade).toBe(0);
+  });
+
+  it('surfaces unknown tool names as tool errors', async () => {
+    llm = new ScriptedLLM([
+      { calls: [call('c1', 'does_not_exist' as ToolName, {})] },
+      { text: 'Recovered' },
+    ]);
+    const result = await runAgentLoop(deps());
+    expect(result.status).toBe('completed');
+    const tool = store.getSession(sessionId)!.messages.flatMap((message) => message.toolCalls)[0]!;
+    expect(tool.status).toBe('error');
+    expect(tool.result).toMatch(/unknown tool/);
+  });
+
+  it('handles ask_user questions end to end', async () => {
+    llm = new ScriptedLLM([
+      {
+        calls: [call('q1', 'ask_user', { question: 'Which colour?', options: ['red', 'blue'] })],
+      },
+      { text: 'Using red.' },
+    ]);
+    const result = await runAgentLoop(deps({ askUser: async () => 'red' }));
+    expect(result.status).toBe('completed');
+    const tool = store.getSession(sessionId)!.messages.flatMap((message) => message.toolCalls)[0]!;
+    expect(tool.status).toBe('success');
+    expect(tool.result).toContain('User answered: red');
+    const question = events.find((event) => event.type === 'question');
+    expect(question).toMatchObject({ question: 'Which colour?' });
+    expect(events.some((event) => event.type === 'question_answered')).toBe(true);
+  });
+
+  it('updates the session todo list through todo_write', async () => {
+    llm = new ScriptedLLM([
+      {
+        calls: [
+          call('t1', 'todo_write', {
+            todos: [
+              { content: 'first', status: 'in_progress' },
+              { content: 'second', status: 'pending' },
+            ],
+          }),
+        ],
+      },
+      { text: 'Planned.' },
+    ]);
+    await runAgentLoop(deps());
+    const session = store.getSession(sessionId)!;
+    expect(session.todos).toHaveLength(2);
+    expect(session.todos[0]).toMatchObject({ content: 'first', status: 'in_progress' });
+    expect(events.some((event) => event.type === 'todo_update')).toBe(true);
+  });
+
+  it('runs subagents and returns their summary to the parent', async () => {
+    llm = new ScriptedLLM([
+      {
+        calls: [
+          call('s1', 'subagent', {
+            description: 'research',
+            prompt: 'inspect the workspace and report',
+          }),
+        ],
+      },
+      { text: 'nested answer' },
+      { text: 'parent final' },
+    ]);
+    const runner = createSubagentRunner({
+      sessionId,
+      llm,
+      model: 'test-model',
+      permissionMode: 'auto',
+      workspace,
+      dataDir: path.join(workspace, '.data'),
+      signal: new AbortController().signal,
+      emit: (event) => events.push(event),
+      requestApproval: async () => ({ decision: 'allow' }) as const,
+      summarizer: async () => 'summary',
+      maxHistoryChars: 10_000_000,
+    });
+    const result = await runAgentLoop(deps({ runSubagent: runner }));
+    expect(result.status).toBe('completed');
+    expect(result.finalText).toBe('parent final');
+    const tool = store
+      .getSession(sessionId)!
+      .messages.flatMap((message) => message.toolCalls)
+      .find((item) => item.tool === 'subagent')!;
+    expect(tool.status).toBe('success');
+    expect(tool.result).toContain('nested answer');
+  });
+});
+
+describe('runAgentLoop extras', () => {
+  it('times out a tool via toolTimeoutMs and feeds the error back', async () => {
+    llm = new ScriptedLLM([
+      { calls: [call('c1', 'bash', { command: 'sleep 5' })] },
+      { text: 'handled' },
+    ]);
+    const result = await runAgentLoop(deps({ toolTimeoutMs: 60 }));
+    expect(result.status).toBe('completed');
+    const tool = store.getSession(sessionId)!.messages.flatMap((message) => message.toolCalls)[0]!;
+    expect(tool.status).toBe('error');
+    expect(tool.result).toContain('Tool timed out.');
+  }, 15_000);
+
+  it('emits a compaction event when history exceeds the budget', async () => {
+    for (let index = 0; index < 14; index += 1) {
+      store.appendMessage(sessionId, 'user', `older message ${index} ${'y'.repeat(400)}`);
+      store.appendMessage(sessionId, 'assistant', 'ack');
+    }
+    llm = new ScriptedLLM([{ text: 'compact done' }]);
+    const result = await runAgentLoop(deps({ prompt: 'newest'.repeat(100), maxHistoryChars: 400 }));
+    expect(result.status).toBe('completed');
+    const compaction = events.find((event) => event.type === 'compaction') as {
+      droppedMessages: number;
+      summary: string;
+    };
+    expect(compaction.droppedMessages).toBeGreaterThan(0);
+    expect(compaction.summary).toBe('summary');
+    const session = store.getSession(sessionId)!;
+    expect(session.messages.at(-1)!.content).toBe('compact done');
+  });
+
+  it('supports store-less ephemeral runs', async () => {
+    llm = new ScriptedLLM([{ text: 'ephemeral answer' }]);
+    const result = await runAgentLoop({
+      ...deps(),
+      store: undefined,
+      persist: false,
+    });
+    expect(result.status).toBe('completed');
+    expect(result.finalText).toBe('ephemeral answer');
+  });
+
+  it('marks aborted runs when the model stream aborts mid-turn', async () => {
+    class AbortingLLM implements LLMClient {
+      async *stream(request: LLMRequest): AsyncGenerator<LLMChunk> {
+        await new Promise<string>((resolve, reject) => {
+          const timer = setTimeout(() => resolve('late'), 5000);
+          request.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new Error('Aborted'));
+            },
+            { once: true },
+          );
+        });
+        yield { type: 'text', delta: 'never' };
+      }
+    }
+    const controller = new AbortController();
+    const runPromise = runAgentLoop(deps({ signal: controller.signal, llm: new AbortingLLM() }));
+    setTimeout(() => controller.abort(), 100);
+    const result = await runPromise;
+    expect(result.status).toBe('aborted');
+  }, 10_000);
+});
+
+describe('runAgentLoop failure paths', () => {
+  it('reports model stream failures and stores the error on the message', async () => {
+    class ExplodingLLM implements LLMClient {
+      async *stream(): AsyncGenerator<LLMChunk> {
+        yield { type: 'text', delta: 'par' };
+        throw new Error('provider socket reset');
+      }
+    }
+    const result = await runAgentLoop(deps({ llm: new ExplodingLLM() }));
+    expect(result.status).toBe('error');
+    const errorEvent = events.find((event) => event.type === 'error');
+    expect(errorEvent).toMatchObject({ message: 'provider socket reset', fatal: true });
+    const session = store.getSession(sessionId)!;
+    expect(session.status).toBe('error');
+    expect(session.messages.at(-1)!.meta.error).toContain('provider socket reset');
+    const completed = events.at(-1)!;
+    expect(completed).toMatchObject({ type: 'run_completed', status: 'error' });
+  });
+
+  it('keeps emitting run_completed when persistence fails in the finally block', async () => {
+    llm = new ScriptedLLM([{ text: 'saved?' }]);
+    const throwing = new HarnessStore(':memory:');
+    const throwaway = throwing.createSession({ title: 'throwaway' }).id;
+    throwing.mergeStats = () => {
+      throw new Error('database is closed');
+    };
+    throwing.updateSession = () => {
+      throw new Error('database is closed');
+    };
+    const result = await runAgentLoop(deps({ store: throwing, sessionId: throwaway }));
+    expect(result.status).toBe('error');
+    expect(events.at(-1)).toMatchObject({ type: 'run_completed', status: 'error' });
+    const errorEvent = events.find((event) => event.type === 'error');
+    expect(errorEvent).toMatchObject({ message: 'database is closed' });
+    throwing.close();
+  });
+
+  it('routes throw-before-loop failures through the run wrapper shape', async () => {
+    const throwing = new HarnessStore(':memory:');
+    const throwaway = throwing.createSession({ title: 'throwaway' }).id;
+    throwing.appendMessage = () => {
+      throw new Error('append failed');
+    };
+    const result = await runAgentLoop(deps({ store: throwing, sessionId: throwaway }));
+    expect(result.status).toBe('error');
+    expect(events.some((event) => event.type === 'error')).toBe(true);
+  });
+});
+
+describe('runAgentLoop history assembly', () => {
+  it('sends the current prompt and system message to the LLM on a persisted first run', async () => {
+    llm = new ScriptedLLM([{ text: '42' }]);
+    const result = await runAgentLoop(deps());
+    expect(result.status).toBe('completed');
+    expect(llm.requests).toHaveLength(1);
+    const roles = llm.requests[0]!.messages.map((message) => message.role);
+    expect(roles[0]).toBe('system');
+    expect(roles).toContain('user');
+    const user = llm.requests[0]!.messages.find((message) => message.role === 'user');
+    expect(user?.content).toBe('do the thing');
+    expect(llm.requests[0]!.messages[0]!.content).toContain('You are Forge');
+  });
+
+  it('keeps prior persisted messages and appends the new prompt for follow-up runs', async () => {
+    store.appendMessage(sessionId, 'user', 'first question');
+    store.appendMessage(sessionId, 'assistant', 'first answer');
+    llm = new ScriptedLLM([{ text: 'second answer' }]);
+    await runAgentLoop(deps({ prompt: 'second question' }));
+    const roles = llm.requests[0]!.messages.map((message) => message.role);
+    expect(roles).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(llm.requests[0]!.messages.at(-1)!.content).toBe('second question');
+    expect(llm.requests[0]!.messages[1]!.content).toBe('first question');
+  });
+});

@@ -1,0 +1,143 @@
+export type PermissionMode = 'auto' | 'default' | 'plan';
+
+export type SessionStatus = 'idle' | 'running' | 'error';
+
+/**
+ * The twelve built-in tools plus dynamically registered ones. MCP tools enter
+ * the registry as `mcp_<server>_<tool>` at run start, so the name space is
+ * open; `(string & {})` keeps autocomplete for the static names while letting
+ * dynamic tools type-check.
+ */
+export type ToolName =
+  | 'bash'
+  | 'read_file'
+  | 'write_file'
+  | 'edit_file'
+  | 'list_dir'
+  | 'glob'
+  | 'grep'
+  | 'web_search'
+  | 'fetch_url'
+  | 'todo_write'
+  | 'ask_user'
+  | 'subagent'
+  | (string & {});
+
+export type ToolRisk = 'read' | 'write' | 'execute' | 'network' | 'interactive';
+
+export type ToolStatus =
+  'running' | 'awaiting_approval' | 'waiting' | 'success' | 'error' | 'denied' | 'interrupted';
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+export type TodoPriority = 'high' | 'medium' | 'low';
+
+export interface TodoItem {
+  id: string;
+  content: string;
+  status: TodoStatus;
+  priority?: TodoPriority;
+}
+
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface RunStats {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  toolCalls: number;
+  turns: number;
+  durationMs: number;
+  /** Accumulated USD cost from published model pricing; 0 when unknown. */
+  costUsd: number;
+  /** Provider of the most recent run; absent when no run has finished yet. */
+  providerId?: string;
+  /** Model of the most recent run; absent when no run has finished yet. */
+  model?: string;
+}
+
+export const EMPTY_STATS: RunStats = {
+  promptTokens: 0,
+  completionTokens: 0,
+  totalTokens: 0,
+  toolCalls: 0,
+  turns: 0,
+  durationMs: 0,
+  costUsd: 0,
+};
+
+export interface ToolCallRecord {
+  id: string;
+  messageId: string | null;
+  tool: ToolName;
+  args: Record<string, unknown>;
+  status: ToolStatus;
+  result: string | null;
+  data: unknown | null;
+  durationMs: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MessageImage {
+  /** Allowlisted media type: image/png, image/jpeg, image/webp, image/gif. */
+  mediaType: string;
+  /** Base64 image bytes (no data: prefix). */
+  data: string;
+}
+
+export interface MessageMeta {
+  usage?: TokenUsage;
+  durationMs?: number;
+  error?: string;
+  model?: string;
+  /** Images attached to a user message (vision input). */
+  images?: MessageImage[];
+}
+
+export interface ChatMessage {
+  id: string;
+  sessionId: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  meta: MessageMeta;
+  createdAt: string;
+  toolCalls: ToolCallRecord[];
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  status: SessionStatus;
+  model: string;
+  providerId: string;
+  permissionMode: PermissionMode;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+  stats: RunStats;
+}
+
+export interface SessionDetail extends SessionSummary {
+  systemPrompt: string | null;
+  todos: TodoItem[];
+  messages: ChatMessage[];
+}
+
+export interface ApprovalRequest {
+  callId: string;
+  tool: ToolName;
+  args: Record<string, unknown>;
+  reason: string;
+  createdAt: string;
+}
+
+export interface QuestionRequest {
+  callId: string;
+  question: string;
+  options?: string[];
+  createdAt: string;
+}

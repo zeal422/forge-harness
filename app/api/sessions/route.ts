@@ -1,0 +1,31 @@
+import { z } from 'zod';
+import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
+import { getStore } from '@/lib/db';
+import { getProviderPreset } from '@/lib/providers/registry';
+
+const createSchema = z.object({
+  title: z.string().max(120).optional(),
+  model: z.string().min(1).max(120).optional(),
+  providerId: z.string().min(1).max(60).optional(),
+  permissionMode: z.enum(['auto', 'default', 'plan']).optional(),
+  systemPrompt: z.string().max(20_000).nullable().optional(),
+});
+
+export async function GET() {
+  const sessions = getStore().listSessions();
+  return json({ sessions });
+}
+
+export async function POST(req: Request) {
+  const guard = assertSameOrigin(req);
+  if (guard) return guard;
+  const body = await safeJsonBody(req);
+  if (body === null) return apiError('Request body exceeds the 1 MB limit.', 413);
+  const parsed = validate(createSchema, body);
+  if (!parsed.success) return apiError(parsed.error);
+  if (parsed.data.providerId && !getProviderPreset(parsed.data.providerId)) {
+    return apiError('Unknown providerId.', 400);
+  }
+  const session = getStore().createSession(parsed.data);
+  return json({ session }, { status: 201 });
+}

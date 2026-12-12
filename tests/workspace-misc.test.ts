@@ -1,0 +1,247 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  buildWorkspaceTree,
+  ensureWorkspace,
+  getWorkspacePath,
+  isBinaryFile,
+  listWorkspaceEntries,
+  relativeToWorkspace,
+  resolveInsideWorkspace,
+  WorkspaceError,
+} from '@/lib/workspace';
+import { EMPTY_STATS } from '@/lib/types';
+import { ProviderError } from '@/lib/providers/types';
+import { cx } from '@/lib/utils';
+
+let root: string;
+let workspace: string;
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-ws-'));
+  process.env.HARNESS_WORKSPACES = root;
+  workspace = ensureWorkspace(path.join(root, 'session-a'));
+});
+
+afterEach(() => {
+  delete process.env.HARNESS_WORKSPACES;
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('workspace paths', () => {
+  it('creates workspaces under the configured root', () => {
+    const created = getWorkspacePath('session-b');
+    expect(created).toBe(path.join(root, 'session-b'));
+    expect(fs.existsSync(created)).toBe(true);
+    expect(ensureWorkspace(created)).toBe(created);
+  });
+
+  it('falls back to cwd/workspaces when the env var is unset', () => {
+    delete process.env.HARNESS_WORKSPACES;
+    const created = getWorkspacePath('session-c');
+    expect(created).toBe(path.join(process.cwd(), 'workspaces', 'session-c'));
+    expect(fs.existsSync(created)).toBe(true);
+    fs.rmSync(path.join(process.cwd(), 'workspaces'), { recursive: true, force: true });
+    process.env.HARNESS_WORKSPACES = root;
+  });
+
+  it('resolves relative paths inside the workspace', () => {
+    expect(resolveInsideWorkspace(workspace, 'src/app.ts')).toBe(
+      path.join(workspace, 'src/app.ts'),
+    );
+    expect(resolveInsideWorkspace(workspace)).toBe(workspace);
+    expect(() => resolveInsideWorkspace(workspace, '../outside')).toThrow(WorkspaceError);
+    expect(() => resolveInsideWorkspace(workspace, '/etc/passwd')).toThrow(WorkspaceError);
+  });
+
+  it('allows dot-prefixed names that never leave the workspace', () => {
+    expect(resolveInsideWorkspace(workspace, '..config')).toBe(path.join(workspace, '..config'));
+    expect(resolveInsideWorkspace(workspace, '...data')).toBe(path.join(workspace, '...data'));
+    expect(resolveInsideWorkspace(workspace, 'nested/..cache')).toBe(
+      path.join(workspace, 'nested', '..cache'),
+    );
+    expect(() => resolveInsideWorkspace(workspace, '..')).toThrow(WorkspaceError);
+    expect(() => resolveInsideWorkspace(workspace, '../outside')).toThrow(WorkspaceError);
+  });
+
+  it('rejects symlink escapes but allows internal symlinks', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-out-'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'nope');
+    fs.symlinkSync(outside, path.join(workspace, 'escape'));
+    expect(() => resolveInsideWorkspace(workspace, 'escape/secret.txt')).toThrow(
+      /resolves outside/,
+    );
+
+    fs.mkdirSync(path.join(workspace, 'inner'));
+    fs.writeFileSync(path.join(workspace, 'inner', 'ok.txt'), 'yes');
+    fs.symlinkSync(path.join(workspace, 'inner', 'ok.txt'), path.join(workspace, 'link-ok'));
+    expect(resolveInsideWorkspace(workspace, 'link-ok')).toBe(path.join(workspace, 'link-ok'));
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('computes relative display paths', () => {
+    expect(relativeToWorkspace(workspace, path.join(workspace, 'a/b.txt'))).toBe(
+      path.join('a', 'b.txt'),
+    );
+    expect(relativeToWorkspace(workspace, workspace)).toBe('.');
+  });
+});
+
+describe('listWorkspaceEntries', () => {
+  it('sorts directories first, hides noise, reports sizes', () => {
+    fs.mkdirSync(path.join(workspace, 'src'));
+    fs.writeFileSync(path.join(workspace, 'src/app.ts'), 'export {}');
+    fs.writeFileSync(path.join(workspace, 'z.md'), '# hi');
+    fs.mkdirSync(path.join(workspace, 'node_modules/pkg'), { recursive: true });
+    const entries = listWorkspaceEntries(workspace);
+    expect(entries.map((entry) => entry.name)).toEqual(['src', 'z.md']);
+    expect(entries[0]).toMatchObject({ type: 'directory' });
+    expect(typeof entries[0]!.size).toBe('number');
+    expect(entries[1]!.size).toBe(4);
+    const noisy = listWorkspaceEntries(workspace, '.', { skipNoise: false });
+    expect(noisy.map((entry) => entry.name)).toContain('node_modules');
+  });
+
+  it('rejects files and propagates missing directories', () => {
+    fs.writeFileSync(path.join(workspace, 'file.txt'), 'x');
+    expect(() => listWorkspaceEntries(workspace, 'file.txt')).toThrow(WorkspaceError);
+    expect(() => listWorkspaceEntries(workspace, 'missing-dir')).toThrow();
+  });
+});
+
+describe('buildWorkspaceTree', () => {
+  it('builds a nested tree with depth and entry limits', () => {
+    fs.mkdirSync(path.join(workspace, 'a/b/c'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'a/b/c/deep.txt'), 'd');
+    fs.writeFileSync(path.join(workspace, 'a/leaf.txt'), 'l');
+    fs.writeFileSync(path.join(workspace, 'top.txt'), 't');
+
+    const tree = buildWorkspaceTree(workspace, { maxDepth: 2, maxEntries: 20 });
+    expect(tree.name).toBe('workspace');
+    expect(tree.path).toBe('.');
+    const a = tree.children?.find((child) => child.name === 'a');
+    expect(a?.type).toBe('directory');
+    expect(a?.children?.map((child) => child.name)).toContain('leaf.txt');
+    expect(a?.children?.some((child) => child.name === 'b' && child.children === undefined)).toBe(
+      true,
+    );
+
+    const deepTree = buildWorkspaceTree(workspace, { maxDepth: 5, maxEntries: 20 });
+    const b = deepTree.children
+      ?.find((child) => child.name === 'a')
+      ?.children?.find((child) => child.name === 'b');
+    expect(b?.children?.map((child) => child.name)).toEqual(['c']);
+  });
+
+  it('respects the maxEntries budget', () => {
+    fs.writeFileSync(path.join(workspace, 'one.txt'), '1');
+    fs.writeFileSync(path.join(workspace, 'two.txt'), '2');
+    fs.writeFileSync(path.join(workspace, 'three.txt'), '3');
+    const tree = buildWorkspaceTree(workspace, { maxEntries: 1, maxDepth: 1 });
+    expect(tree.children).toHaveLength(1);
+  });
+
+  it('produces an empty tree for empty workspaces', () => {
+    const tree = buildWorkspaceTree(workspace);
+    expect(tree.children).toEqual([]);
+  });
+
+  it('produces an empty tree when the workspace is missing entirely', () => {
+    const tree = buildWorkspaceTree(path.join(root, 'does-not-exist'));
+    expect(tree.children).toEqual([]);
+  });
+});
+
+describe('isBinaryFile', () => {
+  it('detects binaries by extension, NUL bytes and treats text as text', () => {
+    fs.writeFileSync(path.join(workspace, 'logo.png'), Buffer.from([0x89, 0x50]));
+    fs.writeFileSync(path.join(workspace, 'weird.txt'), Buffer.from([0x41, 0x00, 0x42]));
+    fs.writeFileSync(path.join(workspace, 'ok.txt'), 'plain text');
+    expect(isBinaryFile(path.join(workspace, 'logo.png'))).toBe(true);
+    expect(isBinaryFile(path.join(workspace, 'weird.txt'))).toBe(true);
+    expect(isBinaryFile(path.join(workspace, 'ok.txt'))).toBe(false);
+    expect(isBinaryFile(path.join(workspace, 'missing.bin'))).toBe(true);
+  });
+});
+
+describe('shared constants and helpers', () => {
+  it('keeps EMPTY_STATS stable', () => {
+    expect(EMPTY_STATS).toEqual({
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      toolCalls: 0,
+      turns: 0,
+      durationMs: 0,
+      costUsd: 0,
+    });
+  });
+
+  it('constructs provider errors with codes', () => {
+    const error = new ProviderError('boom', 'deepseek', 'PROVIDER_NOT_AUTHENTICATED');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.providerId).toBe('deepseek');
+    expect(error.code).toBe('PROVIDER_NOT_AUTHENTICATED');
+    expect(error.name).toBe('ProviderError');
+    expect(new WorkspaceError('bad').code).toBe('WORKSPACE_ERROR');
+  });
+
+  it('merges class names with tailwind-merge', () => {
+    expect(cx('px-2', 'px-4')).toBe('px-4');
+    expect(cx('text-red-500', false && 'hidden', 'font-mono')).toBe('text-red-500 font-mono');
+    expect(cx()).toBe('');
+  });
+});
+
+describe('workspace resilience', () => {
+  // Each case installs fs spies; restoring keeps the next case's "original"
+  // reference from accidentally binding a previous test's mock.
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('falls back to path.resolve when realpath is unavailable', () => {
+    fs.writeFileSync(path.join(workspace, 'plain.txt'), 'x');
+    vi.spyOn(fs, 'realpathSync').mockImplementation(() => {
+      throw new Error('realpath unavailable');
+    });
+    expect(resolveInsideWorkspace(workspace, 'plain.txt')).toBe(
+      path.resolve(workspace, 'plain.txt'),
+    );
+  });
+
+  it('reports a null size when stat fails while listing entries', () => {
+    fs.writeFileSync(path.join(workspace, 'ghost.txt'), 'x');
+    const realStat = fs.statSync.bind(fs);
+    vi.spyOn(fs, 'statSync').mockImplementation(((filePath: Parameters<typeof realStat>[0]) => {
+      if (String(filePath).endsWith('ghost.txt')) throw new Error('vanished');
+      return realStat(filePath);
+    }) as typeof fs.statSync);
+    const entries = listWorkspaceEntries(workspace);
+    const ghost = entries.find((entry) => entry.name === 'ghost.txt');
+    expect(ghost?.size).toBeNull();
+  });
+
+  it('reports a null size for entries whose stat fails inside the tree walk', () => {
+    fs.writeFileSync(path.join(workspace, 'ghost2.txt'), 'x');
+    const realStat = fs.statSync.bind(fs);
+    vi.spyOn(fs, 'statSync').mockImplementation(((filePath: Parameters<typeof realStat>[0]) => {
+      if (String(filePath).endsWith('ghost2.txt')) throw new Error('vanished');
+      return realStat(filePath);
+    }) as typeof fs.statSync);
+    const tree = buildWorkspaceTree(workspace, { maxDepth: 1 });
+    const ghost = tree.children?.find((child) => child.name === 'ghost2.txt');
+    expect(ghost?.size).toBeNull();
+  });
+});
+
+describe('buildWorkspaceTree depth zero', () => {
+  it('returns a bare root when the depth budget is exhausted immediately', () => {
+    fs.writeFileSync(path.join(workspace, 'top.txt'), 't');
+    const tree = buildWorkspaceTree(workspace, { maxDepth: 0 });
+    expect(tree.name).toBe('workspace');
+    expect(tree.children ?? []).toEqual([]);
+  });
+});

@@ -1,0 +1,91 @@
+# Providers, BYOK & OAuth
+
+Forge ships presets for 22 model providers with BYOK (bring your own key) and an OAuth flow for providers that allow it. The provider selection and the model dropdown live in the composer; credentials are managed in the **Providers** modal.
+
+## Supported providers
+
+| Provider                 | Adapter kind        | Base URL                                                     | Environment key                   | OAuth      |
+| ------------------------ | ------------------- | ------------------------------------------------------------ | --------------------------------- | ---------- |
+| Z.AI                     | `openai-compatible` | `https://api.z.ai/api/paas/v4`                               | `ZAI_API_KEY`                     | -          |
+| OpenAI                   | `openai-compatible` | `https://api.openai.com/v1`                                  | `OPENAI_API_KEY`                  | -          |
+| Anthropic                | `anthropic`         | `https://api.anthropic.com`                                  | `ANTHROPIC_API_KEY`               | available* |
+| Google Gemini            | `openai-compatible` | `https://generativelanguage.googleapis.com/v1beta/openai`    | `GEMINI_API_KEY`                  | -          |
+| xAI (Grok)               | `openai-compatible` | `https://api.x.ai/v1`                                        | `XAI_API_KEY`                     | -          |
+| Mistral AI               | `openai-compatible` | `https://api.mistral.ai/v1`                                  | `MISTRAL_API_KEY`                 | -          |
+| DeepSeek                 | `openai-compatible` | `https://api.deepseek.com/v1`                                | `DEEPSEEK_API_KEY`                | -          |
+| Alibaba Qwen (DashScope) | `openai-compatible` | `https://dashscope.aliyuncs.com/compatible-mode/v1`          | `DASHSCOPE_API_KEY`               | -          |
+| Zhipu AI (BigModel)      | `openai-compatible` | `https://open.bigmodel.cn/api/paas/v4`                       | `ZHIPUAI_API_KEY`                 | -          |
+| Moonshot AI (Kimi)       | `openai-compatible` | `https://api.moonshot.ai/v1`                                 | `MOONSHOT_API_KEY`                | -          |
+| Groq                     | `openai-compatible` | `https://api.groq.com/openai/v1`                             | `GROQ_API_KEY`                    | -          |
+| Cerebras                 | `openai-compatible` | `https://api.cerebras.ai/v1`                                 | `CEREBRAS_API_KEY`                | -          |
+| Together AI              | `openai-compatible` | `https://api.together.ai/v1`                                 | `TOGETHER_API_KEY`                | -          |
+| Fireworks AI             | `openai-compatible` | `https://api.fireworks.ai/inference/v1`                      | `FIREWORKS_API_KEY`               | -          |
+| DeepInfra                | `openai-compatible` | `https://api.deepinfra.com/v1/openai`                        | `DEEPINFRA_API_KEY`               | -          |
+| SiliconFlow              | `openai-compatible` | `https://api.siliconflow.cn/v1`                              | `SILICONFLOW_API_KEY`             | -          |
+| Novita AI                | `openai-compatible` | `https://api.novita.ai/v3/openai`                            | `NOVITA_API_KEY`                  | -          |
+| Nebius AI Studio         | `openai-compatible` | `https://api.studio.nebius.com/v1`                           | `NEBIUS_API_KEY`                  | -          |
+| OpenRouter               | `openai-compatible` | `https://openrouter.ai/api/v1`                               | `OPENROUTER_API_KEY`              | -          |
+| ZenMux                   | `openai-compatible` | `https://zenmux.ai/api/v1`                                   | `ZENMUX_API_KEY`                  | -          |
+| Ollama (local)           | `openai-compatible` | `http://127.0.0.1:11434/v1`                                  | none required                     | -          |
+| Custom / self-hosted     | `openai-compatible` | `FORGE_CUSTOM_BASE_URL` (default `http://127.0.0.1:8000/v1`) | `FORGE_CUSTOM_API_KEY` (optional) | -          |
+
+\* OAuth requires the operator to register an OAuth client with the provider first (see below); today that is Anthropic. Ollama's base URL can be moved with `FORGE_OLLAMA_BASE_URL`.
+
+Every preset can also be pointed at a regional endpoint or an internal proxy with `FORGE_<ID>_BASE_URL`, where `<ID>` is the uppercase provider id. For example, Qwen's Singapore endpoint is `FORGE_QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. The override is read when the server starts.
+
+The **Custom / self-hosted** preset covers any OpenAI-compatible endpoint that is not listed above: vLLM, LM Studio, llama.cpp, LocalAI, LiteLLM, an internal gateway, and so on. Set `FORGE_CUSTOM_BASE_URL` to the endpoint (it should end in `/v1`), `FORGE_CUSTOM_API_KEY` when the endpoint requires a bearer token, and `FORGE_CUSTOM_MODELS` to a comma-separated list of the model ids the server has loaded. Without `FORGE_CUSTOM_MODELS` the model dropdown offers `gpt-4o-mini`; replace it with the ids your server actually serves.
+
+Z.AI is a regular BYOK preset like the others: paste a key into its Providers card or set `ZAI_API_KEY`. Its endpoint is text-only, so image attachments are sent as an explicit note instead of failing the run.
+
+## Credential resolution order
+
+For every run, `resolveProviderAuth` picks the first available credential:
+
+1. **Stored credential**: an encrypted row in SQLite, saved through the Providers modal (BYOK) or an OAuth login.
+2. **Environment variable**: the provider's key env var, read at run time, never persisted.
+3. **Nothing**: for providers that require auth the run fails fast with a message telling you exactly which env var or UI action unblocks it. Credential-less providers (Ollama) run directly.
+
+If a stored OAuth token is expired and a refresh token exists, it is refreshed transparently before the run and the new token is persisted.
+
+## BYOK: storing a key in the UI
+
+1. Open the **Providers** modal (sidebar button).
+2. Find the provider card, paste the API key into the input, press **Save**.
+3. The card flips to a masked preview (`gsk_…cdef`), the badge shows **stored**, and **Test** performs a live `GET /models` against the provider with your key.
+
+Storage details:
+
+- Keys are encrypted with AES-256-GCM (`lib/providers/crypto.ts`) before they touch the database. Each row stores version, IV, auth tag and ciphertext.
+- The encryption key comes from `FORGE_SECRET_KEY` or, absent that, an auto-generated key file at `HARNESS_DATA/.secret` with mode 0600. Env-derived keys use scrypt with a random 16-byte salt per credential (`v2` payloads). Without `FORGE_SECRET_KEY` the key file is a random 256-bit value, so the `v1` format it uses needs no key stretching; older `v1` rows written with the legacy SHA-256 derivation stay readable so existing credentials survive the upgrade; a row is only re-sealed into `v2` when the credential is saved again after `FORGE_SECRET_KEY` is set.
+- That upgrade path is one-way in practice: `v2` rows decrypt only under the `FORGE_SECRET_KEY` that sealed them. Removing or rotating the secret without notice strands those rows, so the server probes for this at boot (`instrumentation.ts`): when `v2` rows exist and the secret is unset, startup prints a warning instead of waiting for a run to fail. To rotate the secret, re-seal the rows: `FORGE_PREVIOUS_SECRET_KEY=<old> FORGE_SECRET_KEY=<new> bun run credentials:rotate` decrypts every `v2` row with the old secret and re-seals it under the new one (`v1` rows use the file key and are skipped). After a successful rotation the old secret no longer opens anything.
+- The browser never sees secrets; it gets masked previews and connection-test results.
+- **Delete** removes the row; the next run falls back to the environment variable.
+
+## OAuth login
+
+The OAuth machinery (PKCE + state, `lib/providers/oauth.ts`) implements the standard authorization-code flow and is enabled per provider once you register a client:
+
+1. Set the client id (and optional secret) environment variable. For Anthropic: `FORGE_ANTHROPIC_OAUTH_CLIENT_ID` and `FORGE_ANTHROPIC_OAUTH_CLIENT_SECRET`. The Providers card then shows an OAuth button.
+2. Press **Connect** in the modal. Forge opens a popup to the provider's authorize URL with `response_type=code`, `state`, `code_challenge` (S256) and the redirect URI `/api/providers/:id/oauth/callback`.
+3. After you approve, the provider redirects to the callback route, which exchanges the code for tokens and stores them encrypted (`accountLabel: "OAuth account"`). The callback page `postMessage`s the result to the opener so the modal updates live.
+4. Use **Disconnect** to remove the stored token.
+
+Pending flows carry a random `state` + PKCE verifier, expire after 10 minutes, and live in the `oauth_pending` table so a server restart does not strand a login. Expired rows are pruned on boot, whenever a new flow starts or an exchange runs, and by a periodic sweep every 5 minutes, so a long-lived process never accumulates them.
+
+> Anthropic's terms restrict OAuth tokens to first-party clients; Forge ships the flow mechanics and only enables them when you supply your own registered client id. The same pattern applies to any future provider: add an `oauth` preset in `lib/providers/registry.ts` (authorize URL, token URL, scope, client-id env var) and the UI picks it up automatically.
+
+## Connection tests and health
+
+- `POST /api/providers/:id/test` performs a real request against the provider (`GET /v1/models` for OpenAI-compatible providers, the Anthropic equivalent with `x-api-key` / `anthropic-version` headers) and reports HTTP status, a snippet of the error body or the model count.
+- `GET /api/health` reports whether the built-in model backend is configured.
+- The sidebar shows a model-health badge when credentials are missing.
+
+## Switching providers per session
+
+The composer has two dropdowns: **Provider** and **Model**. Changing either applies to the next run of the current session; the session row remembers `providerId` and `model`, so resuming it keeps the provider context. Presets in `lib/providers/registry.ts` also define the model suggestions per provider, so the model list works without `HARNESS_MODELS`.
+
+## Adding a provider
+
+Every provider that speaks the OpenAI Chat Completions API is a data-only change: add one object to `PROVIDER_PRESETS` in `lib/providers/registry.ts` with a unique `id`, `label`, `baseUrl`, `docsUrl`, `envKeys`, `models`, `defaultModel`, `authMethods` and `requiresAuth`. The adapter, the Providers modal, the connection test and the credential chain pick it up automatically. Add the matching row to the table above and the environment variable to `.env.example`.
+
+Only two cases need code: a provider with a non-OpenAI wire protocol (add a `ProviderKind` and an `LLMClient` implementation under `lib/agent/llm/`, re-exported from `@/lib/agent/llm`), or an OAuth flow (add an `oauth` preset; the existing PKCE machinery handles the rest).

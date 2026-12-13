@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - Default dev and start serving binds to loopback only. Network serving uses the explicit network commands and refuses to start without `FORGE_ACCESS_TOKEN`.
-- Z.AI is now an ordinary BYOK provider preset. Users supply its key in the Providers panel or set `ZAI_API_KEY`; web search uses that configured key.
+- Provider keys are supplied in the Providers panel or through documented environment variables, and web search uses the configured key.
 - Visual baselines are maintained on this development machine and the visual test waits for fonts, settled context state, and a still frame before capture.
 - Committing guidance in `AGENTS.md` and the docs now names `bun run check` as the golden gate and the before-commit command.
 
@@ -40,7 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed
 
-- Removed the third-party platform SDK and implicit platform config integration. The Z.AI provider remains available as a user-configured preset.
+- Removed the old platform SDK and implicit platform config integration. Provider keys come only from the store or documented environment variables.
 - Removed builder-era folders and one-off scripts that were not part of the harness runtime, tests, or documented operations.
 - Disabled generated Next.js agent blocks in favor of the human-maintained `AGENTS.md`.
 - Removed the inert Husky and lint-staged setup (dependencies, prepare script, config, and generated hook folder). No hooks were ever wired; lint and format checks run whole-repo inside `bun run check`.

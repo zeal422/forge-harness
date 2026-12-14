@@ -46,6 +46,7 @@ export function AppShell() {
 
   const runStreamController = useRef<AbortController | null>(null);
   const activeSessionRef = useRef<string | null>(null);
+  const allowedModesRef = useRef<PermissionMode[] | null>(null);
 
   const { startRunPolling, clearRunPolling } = useRunPolling({
     activeSessionRef,
@@ -78,6 +79,7 @@ export function AppShell() {
     setModel,
     setMode,
     activeSessionRef,
+    allowedModesRef,
     showToast: setToast,
     startRunPolling,
     clearRunPolling,
@@ -89,6 +91,7 @@ export function AppShell() {
     model,
     providerId,
     mode,
+    setMode,
     setSessionId,
     setSession,
     setSessions,
@@ -108,11 +111,19 @@ export function AppShell() {
 
   const showToast = useCallback((message: string) => setToast(message), []);
 
+  // Server config may narrow offered modes (Vercel auto-only); never leave
+  // local state pointing at a mode the server will refuse.
+  const syncModeToConfig = useCallback((modes: PermissionMode[]) => {
+    allowedModesRef.current = modes;
+    setMode((previous) => (modes.includes(previous) ? previous : (modes[0] ?? previous)));
+  }, []);
+
   const refreshConfig = useCallback(async () => {
     const appConfig = await apiFetch<AppConfig>('/api/config');
     setConfig(appConfig);
+    syncModeToConfig(appConfig.permissionModes);
     return appConfig;
-  }, []);
+  }, [syncModeToConfig]);
 
   useEffect(() => {
     let cancelled = false;
@@ -124,6 +135,7 @@ export function AppShell() {
         ]);
         if (cancelled) return;
         setConfig(appConfig);
+        syncModeToConfig(appConfig.permissionModes);
         setProviderId(appConfig.defaultProvider);
         setModel(appConfig.defaultModel);
         setSessions(sessionList.sessions);
@@ -142,7 +154,7 @@ export function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, [bootAttempt, loadSession]);
+  }, [bootAttempt, loadSession, syncModeToConfig]);
 
   // Kill the stream and the polling timer when the shell unmounts.
   useEffect(() => {
@@ -360,6 +372,8 @@ export function AppShell() {
           mode={mode}
           onModeChange={setMode}
           contextInfo={contextInfo}
+          permissionModes={config.permissionModes}
+          messageBodyLimitBytes={config.messageBodyLimitBytes}
           onSend={(content, images) => void handleComposerSubmit(content, images)}
           onStop={() => void stop()}
         />

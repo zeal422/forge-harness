@@ -8,6 +8,24 @@ export const MAX_IMAGE_BASE64_BYTES = 3_500_000;
 export const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 /**
+ * Headroom for message text and the JSON envelope around image payloads.
+ * Content caps at 100,000 UTF-16 code units; JSON escaping costs at most
+ * 6 bytes per unit (control chars and lone surrogates serialize as
+ * \uXXXX), so text alone can serialize to 600,000 bytes. The remaining
+ * 40,000 covers envelope fields and per-image scaffolding with wide margin.
+ */
+export const IMAGE_BODY_OVERHEAD_RESERVE = 640_000;
+
+/**
+ * Whether the given base64 image payloads fit a request-body limit once the
+ * envelope reserve is counted. Pure math shared by the composer budget.
+ */
+export function fitsImageBudget(images: readonly MessageImage[], limitBytes: number): boolean {
+  const total = images.reduce((sum, image) => sum + image.data.length, 0);
+  return total + IMAGE_BODY_OVERHEAD_RESERVE <= limitBytes;
+}
+
+/**
  * Validates client-supplied image attachments: allowlisted media types only,
  * base64 payloads only, per-image and per-message caps. Returns the cleaned
  * list or an error string. Images never reach a tool or the shell; they go

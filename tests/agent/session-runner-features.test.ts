@@ -119,6 +119,42 @@ describe('forge.json integration in startSessionRun', () => {
     expect(logs.length).toBeGreaterThan(0);
   });
 
+  it('writes setup logs under the run dataDir under the deployment predicate', async () => {
+    writeForgeConfig(
+      JSON.stringify({
+        sandbox: { mode: 'namespace', network: false, setup: ['echo setup-log-marker'] },
+      }),
+    );
+    const sentinel = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-env-'));
+    const saved = {
+      VERCEL: process.env.VERCEL,
+      VERCEL_ENV: process.env.VERCEL_ENV,
+      HARNESS_DATA: process.env.HARNESS_DATA,
+    };
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    process.env.HARNESS_DATA = sentinel;
+    try {
+      const result = await startSessionRun(
+        runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) }),
+      );
+      expect(result.status).toBe('completed');
+      const logsDir = path.join(workspace, '.data', 'outputs');
+      expect(fs.existsSync(logsDir)).toBe(true);
+      const contents = fs
+        .readdirSync(logsDir)
+        .map((name) => fs.readFileSync(path.join(logsDir, name), 'utf8'))
+        .join('\n');
+      expect(contents).toContain('setup-log-marker');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      fs.rmSync(sentinel, { recursive: true, force: true });
+    }
+  });
+
   it('redacts configured secrets from setup phase output', async () => {
     // Setup output reaches subagent_log events and the bash log directly,
     // never through the tool choke point, so it must redact inside runBash.

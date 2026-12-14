@@ -12,6 +12,11 @@ import { ArrowUp, CornerDownRight, ImagePlus, Square, X } from 'lucide-react';
 import type { PermissionMode } from '@/lib/types';
 import type { ConfigProviderSummary } from '@/lib/client/types';
 import { cx, formatTokens } from '@/lib/utils';
+import {
+  fitsImageBudget,
+  IMAGE_BODY_OVERHEAD_RESERVE,
+  MAX_MESSAGE_BODY_BYTES,
+} from '@/lib/agent/images';
 import { Select } from './ui/select';
 import { Kbd } from './ui';
 
@@ -47,8 +52,15 @@ export interface ComposerProps {
   onModelChange: (model: string) => void;
   mode: PermissionMode;
   onModeChange: (mode: PermissionMode) => void;
+  /** Modes offered by the server config; absent means all three locally. */
+  permissionModes?: PermissionMode[];
   /** Estimated next-run context size and the model's documented window. */
   contextInfo?: { estimatedTokens: number; limitTokens: number | null } | null;
+  /**
+   * Effective server message-body limit. Cumulative image-budget enforcement
+   * applies only below the local default; absent means local behavior.
+   */
+  messageBodyLimitBytes?: number;
   onSend: (content: string, images: ComposerImage[]) => void;
   onStop: () => void;
 }
@@ -117,7 +129,9 @@ export function Composer({
   onModelChange,
   mode,
   onModeChange,
+  permissionModes,
   contextInfo,
+  messageBodyLimitBytes,
   onSend,
   onStop,
 }: ComposerProps) {
@@ -148,10 +162,28 @@ export function Composer({
         setImageError(`At most ${MAX_IMAGES} images per message.`);
         return previous;
       }
-      if (accepted.length > room) {
+      let pool = accepted;
+      if (messageBodyLimitBytes !== undefined && messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES) {
+        const kept: ComposerImage[] = [];
+        for (const image of accepted) {
+          if (fitsImageBudget([...previous, ...kept, image], messageBodyLimitBytes)) {
+            kept.push(image);
+            continue;
+          }
+          const used = [...previous, ...kept].reduce((sum, item) => sum + item.data.length, 0);
+          const remaining = Math.max(0, messageBodyLimitBytes - IMAGE_BODY_OVERHEAD_RESERVE - used);
+          setImageError(
+            `This image would exceed the message size limit. About ${(remaining / 1_000_000).toFixed(1)} MB remains.`,
+          );
+          break;
+        }
+        pool = kept;
+        if (pool.length === 0) return previous;
+      }
+      if (pool.length > room) {
         setImageError(`Only ${room} more image${room === 1 ? '' : 's'} allowed per message.`);
       }
-      return [...previous, ...accepted.slice(0, room)];
+      return [...previous, ...pool.slice(0, room)];
     });
   };
 
@@ -181,10 +213,13 @@ export function Composer({
     value: modelOption.id,
     label: modelOption.label,
   }));
-  const modeOptions = (['auto', 'default', 'plan'] as const).map((option) => ({
+  const modeOptions = (permissionModes ?? ['auto', 'default', 'plan']).map((option) => ({
     value: option,
     label: option.charAt(0).toUpperCase() + option.slice(1),
   }));
+  const displayMode = modeOptions.some((option) => option.value === mode)
+    ? mode
+    : (modeOptions[0]?.value ?? mode);
 
   return (
     <div className="border-line bg-surface/80 border-t px-3 pt-2 pb-3 backdrop-blur">
@@ -280,7 +315,7 @@ export function Composer({
               <span className="hidden sm:inline">Attach</span>
             </button>
             <Select
-              value={mode}
+              value={displayMode}
               onChange={(next) => onModeChange(next as PermissionMode)}
               options={modeOptions}
               disabled={running}

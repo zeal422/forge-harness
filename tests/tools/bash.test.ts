@@ -307,3 +307,90 @@ describe('unknown command handling', () => {
     expect(result.stderr).toContain('not found');
   });
 });
+
+describe('bash log placement under deployment defaults', () => {
+  const KEYS = ['VERCEL', 'VERCEL_ENV', 'HARNESS_DATA', 'TMPDIR'] as const;
+
+  async function withEnv<T>(
+    overrides: Partial<Record<(typeof KEYS)[number], string | undefined>>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const saved = KEYS.map((key) => ({
+      key,
+      value: process.env[key],
+      present: key in process.env,
+    }));
+    try {
+      for (const key of KEYS) {
+        const next = overrides[key];
+        if (next === undefined) delete process.env[key];
+        else process.env[key] = next;
+      }
+      return await fn();
+    } finally {
+      for (const { key, value, present } of saved) {
+        if (present) process.env[key] = value;
+        else delete process.env[key];
+      }
+    }
+  }
+
+  it('honors ctx.dataDir from the bash tool under the predicate', async () => {
+    const custom = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bashlog-'));
+    try {
+      const customCtx = { ...makeContext(), dataDir: custom };
+      await withEnv(
+        { VERCEL: '1', VERCEL_ENV: 'production', HARNESS_DATA: undefined, TMPDIR: undefined },
+        async () => {
+          const result = await bashTool.execute({ command: 'echo seam-tool' }, customCtx);
+          const data = result.data as { outputPath: string };
+          expect(data.outputPath.startsWith(path.join(custom, 'outputs'))).toBe(true);
+        },
+      );
+    } finally {
+      fs.rmSync(custom, { recursive: true, force: true });
+    }
+  });
+
+  it('honors the direct dataDir option under the predicate', async () => {
+    const custom = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bashlog-'));
+    try {
+      await withEnv(
+        { VERCEL: '1', VERCEL_ENV: 'production', HARNESS_DATA: undefined, TMPDIR: undefined },
+        async () => {
+          const result = await runBash({
+            command: 'echo seam-direct',
+            workspace,
+            signal: new AbortController().signal,
+            dataDir: custom,
+          });
+          expect((result.outputPath ?? '').startsWith(path.join(custom, 'outputs'))).toBe(true);
+        },
+      );
+    } finally {
+      fs.rmSync(custom, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to the tmpdir data root under the predicate', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-bashroot-'));
+    let written: string | undefined;
+    try {
+      await withEnv(
+        { VERCEL: '1', VERCEL_ENV: 'production', HARNESS_DATA: undefined, TMPDIR: tmpRoot },
+        async () => {
+          const result = await runBash({
+            command: 'echo seam-fallback',
+            workspace,
+            signal: new AbortController().signal,
+          });
+          written = result.outputPath ?? undefined;
+          expect(written?.startsWith(path.join(tmpRoot, 'forge-data', 'outputs'))).toBe(true);
+        },
+      );
+    } finally {
+      if (written) fs.rmSync(written, { force: true });
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

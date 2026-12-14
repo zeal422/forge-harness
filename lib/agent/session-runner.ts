@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { loadForgeConfig } from '../config';
 import { getStore, resolveDataDir, type HarnessStore } from '../db';
-import type { PermissionMode } from '../types';
+import { isVercelDeployment } from '../deploy-target';
+import type { PermissionMode, SessionDetail } from '../types';
 import { getWorkspacePath } from '../workspace';
 import { collectPermissionRules } from './permissions';
 import type { LLMClient } from './types';
@@ -51,6 +52,7 @@ function failedRun(runId: string): RunResult {
 async function runSetupPhase(
   commands: readonly string[],
   workspace: string,
+  dataDir: string,
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
   secrets: ReadonlyArray<string>,
@@ -65,7 +67,14 @@ async function runSetupPhase(
       // Setup output reaches subagent_log events and the persisted bash log
       // without passing the tool choke point, so it redacts here like every
       // other runBash call.
-      const result = await runBash({ command, workspace, signal, timeoutMs: 300_000, secrets });
+      const result = await runBash({
+        command,
+        workspace,
+        dataDir,
+        signal,
+        timeoutMs: 300_000,
+        secrets,
+      });
       const summary = [
         `$ ${safeCommand}`,
         result.stdout,
@@ -95,14 +104,38 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
   const model = options.model ?? session.model;
   const providerId = options.providerId ?? session.providerId;
   const permissionMode = options.permissionMode ?? session.permissionMode;
-  if (options.model || options.providerId || options.permissionMode) {
-    store.updateSession(options.sessionId, { model, providerId, permissionMode });
-  }
 
-  const registry = getRunRegistry();
-  const run = registry.start(options.sessionId, randomUUID());
+  // Resolve workspace and data directories before taking any reservation
+  // or claim, so a failure here leaves nothing to release.
   const workspace = options.workspace ?? getWorkspacePath(options.sessionId);
   const dataDir = options.dataDir ?? resolveDataDir();
+
+  const registry = getRunRegistry();
+  const runId = randomUUID();
+  const run = registry.start(options.sessionId, runId);
+  // Atomic persisted claim before any run effect beyond the local registry
+  // reservation: a competing process sharing this database loses here even
+  // when its own registry is empty. The local reservation is released again
+  // when the claim loses or throws.
+  let claimed: boolean;
+  try {
+    claimed = store.claimSessionRun(
+      options.sessionId,
+      {
+        model: options.model,
+        providerId: options.providerId,
+        permissionMode: options.permissionMode,
+      },
+      runId,
+    );
+  } catch (error) {
+    registry.finish(options.sessionId, 'error');
+    throw error;
+  }
+  if (!claimed) {
+    registry.finish(options.sessionId, 'error');
+    throw new Error('A run is already active for this session.');
+  }
   const signal = run.controller.signal;
   const emit = options.emit;
 
@@ -115,6 +148,14 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     if (finished) return;
     finished = true;
     registry.finish(options.sessionId, status);
+    try {
+      // Conditional on claim ownership: the loop already persisted the
+      // final status on its normal path; this covers exits before the loop
+      // ran and can never overwrite a newer run's claim.
+      store.releaseSessionRun(options.sessionId, runId, status === 'error' ? 'error' : 'idle');
+    } catch {
+      // Reporting the outcome matters more than persisting it here.
+    }
     mcp?.dispose();
   };
 
@@ -189,7 +230,14 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     // Codex-style setup phase: dependency installs run with the network on and
     // no namespace, then the agent loop starts under the sandbox policy.
     if (loaded.config.sandbox.setup.length > 0) {
-      await runSetupPhase(loaded.config.sandbox.setup, workspace, signal, emit, configuredSecrets);
+      await runSetupPhase(
+        loaded.config.sandbox.setup,
+        workspace,
+        dataDir,
+        signal,
+        emit,
+        configuredSecrets,
+      );
     }
 
     const backgroundTasks = new BackgroundTaskQueue();
@@ -315,6 +363,31 @@ export function abortSessionRun(sessionId: string): boolean {
 
 export function isSessionRunning(sessionId: string): boolean {
   return getRunRegistry().isRunning(sessionId);
+}
+
+// Matches the pinned 300s route maxDuration: no hosted run can outlive it,
+// so persisted `running` untouched for longer is provably a killed run.
+const STALE_RUN_MS = 300_000;
+
+/**
+ * Decides whether a persisted `running` status with no local run still
+ * blocks a new run, reconciling provably stale records to `error` first.
+ * Returns true only when a run is credibly still active. The transition
+ * is conditional on the observed record, so reconciliation can never
+ * overwrite a newer claim or intervening write. Locally, persisted
+ * `running` without a local run is stale by definition in the supported
+ * single-process topology (an active local run takes the queue path
+ * before this check); on Vercel only age past maxDuration proves it.
+ */
+export function reconcileStaleSessionRun(session: SessionDetail): boolean {
+  if (session.status !== 'running') return false;
+  if (isVercelDeployment() && Date.now() - Date.parse(session.updatedAt) <= STALE_RUN_MS) {
+    return true;
+  }
+  const store = getStore();
+  if (store.markSessionErrorIfUnchanged(session.id, session.updatedAt)) return false;
+  const current = store.getSession(session.id);
+  return current !== null && current.status === 'running';
 }
 
 export function queueSessionMessage(sessionId: string, content: string): boolean {

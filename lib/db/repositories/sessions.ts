@@ -88,7 +88,7 @@ export function updateSession(
   db: DatabaseSync,
   id: string,
   input: UpdateSessionInput,
-): SessionSummary | null {
+): SessionDetail | null {
   const current = db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as unknown as
     SessionRow | undefined;
   if (!current) return null;
@@ -106,6 +106,76 @@ export function updateSession(
     id,
   );
   return getSession(db, id);
+}
+
+/**
+ * Atomically claims a session for a new run: the conditional update only
+ * lands when no run is already persisted, so two processes sharing one
+ * database file cannot both proceed. Returns false when already claimed
+ * or the session is gone.
+ */
+export function claimSessionRun(
+  db: DatabaseSync,
+  id: string,
+  input: UpdateSessionInput,
+  owner: string,
+): boolean {
+  const current = db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as unknown as
+    SessionRow | undefined;
+  if (!current) return false;
+  const result = db
+    .prepare(
+      `UPDATE sessions SET model = ?, provider_id = ?, permission_mode = ?, system_prompt = ?, status = 'running', run_owner = ?, updated_at = ?
+       WHERE id = ? AND status <> 'running'`,
+    )
+    .run(
+      input.model ?? current.model,
+      input.providerId ?? current.provider_id,
+      input.permissionMode ?? current.permission_mode,
+      input.systemPrompt === undefined ? current.system_prompt : input.systemPrompt,
+      owner,
+      now(),
+      id,
+    );
+  return Number(result.changes) > 0;
+}
+
+/**
+ * Releases a run claim only while the caller still owns it: a newer claim
+ * that superseded this run keeps its status and owner untouched.
+ */
+export function releaseSessionRun(
+  db: DatabaseSync,
+  id: string,
+  owner: string,
+  status: 'idle' | 'error',
+): boolean {
+  const result = db
+    .prepare(
+      `UPDATE sessions SET status = ?, run_owner = NULL, updated_at = ?
+       WHERE id = ? AND run_owner = ?`,
+    )
+    .run(status, now(), id, owner);
+  return Number(result.changes) > 0;
+}
+
+/**
+ * Marks a session error only when the row still matches the record the
+ * caller observed, so reconciliation cannot overwrite a newer claim or
+ * any intervening write.
+ */
+export function markSessionErrorIfUnchanged(
+  db: DatabaseSync,
+  id: string,
+  observedUpdatedAt: string,
+): boolean {
+  const result = db
+    .prepare(
+      `UPDATE sessions SET status = 'error', run_owner = NULL, updated_at = ?
+       WHERE id = ? AND status = 'running' AND updated_at = ?`,
+    )
+    .run(now(), id, observedUpdatedAt);
+  return Number(result.changes) > 0;
 }
 
 export function deleteSession(db: DatabaseSync, id: string): boolean {
@@ -159,9 +229,21 @@ export function mergeStats(db: DatabaseSync, sessionId: string, stats: Partial<R
   }
 }
 
-/** Marks anything left mid-flight by a process restart as interrupted. */
+/**
+ * Marks anything left mid-flight by a process restart as interrupted.
+ * Unowned `running` rows predate claim ownership and always clear. Owned
+ * rows may belong to a live peer process sharing this database, so they
+ * clear only once untouched past the 300s stale window the route
+ * reconciliation uses, never merely because this process opened the file.
+ */
 export function cleanupStale(db: DatabaseSync): void {
-  db.prepare("UPDATE sessions SET status = 'error' WHERE status = 'running'").run();
+  db.prepare(
+    "UPDATE sessions SET status = 'error', run_owner = NULL WHERE status = 'running' AND run_owner IS NULL",
+  ).run();
+  const staleBefore = new Date(Date.now() - 300_000).toISOString();
+  db.prepare(
+    "UPDATE sessions SET status = 'error', run_owner = NULL WHERE status = 'running' AND updated_at < ?",
+  ).run(staleBefore);
   db.prepare(
     `UPDATE tool_calls SET status = 'interrupted',
       result_json = COALESCE(result_json, 'Interrupted: the server restarted while this tool was running.'),

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { HarnessStore, getStore, resetStoreForTests } from '@/lib/db';
+import { HarnessStore, getStore, resetStoreForTests, resolveDataDir } from '@/lib/db';
 
 let store: HarnessStore;
 let dbPath: string;
@@ -137,6 +137,40 @@ describe('HarnessStore', () => {
     expect(detail.status).toBe('error');
     expect(detail.messages[0]!.toolCalls[0]!.status).toBe('interrupted');
     reopened.close();
+  });
+
+  it('claims a session for one run only until released', () => {
+    const session = store.createSession();
+    expect(
+      store.claimSessionRun(
+        session.id,
+        { model: 'claimed-model', systemPrompt: 'prompt' },
+        'run-1',
+      ),
+    ).toBe(true);
+    const claimed = store.getSession(session.id)!;
+    expect(claimed.status).toBe('running');
+    expect(claimed.model).toBe('claimed-model');
+    expect(claimed.systemPrompt).toBe('prompt');
+    expect(store.claimSessionRun(session.id, {}, 'run-2')).toBe(false);
+    store.updateSession(session.id, { status: 'idle' });
+    expect(store.claimSessionRun(session.id, {}, 'run-2')).toBe(true);
+    expect(store.claimSessionRun('missing-session', {}, 'run-3')).toBe(false);
+  });
+
+  it('cleanupStale preserves fresh owned claims and clears expired ones', () => {
+    const session = store.createSession();
+    expect(store.claimSessionRun(session.id, {}, 'run-1')).toBe(true);
+    store.cleanupStale();
+    expect(store.getSession(session.id)!.status).toBe('running');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 301_000);
+      store.cleanupStale();
+      expect(store.getSession(session.id)!.status).toBe('error');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('prunes expired oauth flows during stale cleanup', () => {
@@ -407,5 +441,121 @@ describe('store singleton reset', () => {
   it('tolerates closing the same store twice', () => {
     store.close();
     expect(() => store.close()).not.toThrow();
+  });
+});
+
+describe('resolveDataDir deployment defaults', () => {
+  const KEYS = ['VERCEL', 'VERCEL_ENV', 'HARNESS_DATA', 'HARNESS_DB', 'TMPDIR'] as const;
+
+  function withEnv(
+    overrides: Partial<Record<(typeof KEYS)[number], string | undefined>>,
+    fn: () => void,
+  ): void {
+    const saved = KEYS.map((key) => ({
+      key,
+      value: process.env[key],
+      present: key in process.env,
+    }));
+    try {
+      for (const key of KEYS) {
+        const next = overrides[key];
+        if (next === undefined) delete process.env[key];
+        else process.env[key] = next;
+      }
+      fn();
+    } finally {
+      for (const { key, value, present } of saved) {
+        if (present) process.env[key] = value;
+        else delete process.env[key];
+      }
+    }
+  }
+
+  it('uses the tmpdir root under the Vercel predicate', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-resolve-'));
+    try {
+      withEnv(
+        {
+          VERCEL: '1',
+          VERCEL_ENV: 'production',
+          HARNESS_DATA: undefined,
+          HARNESS_DB: undefined,
+          TMPDIR: tmpRoot,
+        },
+        () => {
+          expect(resolveDataDir()).toBe(path.join(tmpRoot, 'forge-data'));
+        },
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers an explicit HARNESS_DATA over the Vercel default', () => {
+    withEnv(
+      {
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        HARNESS_DATA: '/explicit/data',
+        HARNESS_DB: undefined,
+        TMPDIR: undefined,
+      },
+      () => {
+        expect(resolveDataDir()).toBe('/explicit/data');
+      },
+    );
+  });
+
+  it('keeps the cwd default locally and under vercel dev', () => {
+    withEnv(
+      {
+        VERCEL: undefined,
+        VERCEL_ENV: undefined,
+        HARNESS_DATA: undefined,
+        HARNESS_DB: undefined,
+        TMPDIR: undefined,
+      },
+      () => {
+        expect(resolveDataDir()).toBe(path.join(process.cwd(), 'data'));
+      },
+    );
+    withEnv(
+      {
+        VERCEL: '1',
+        VERCEL_ENV: 'development',
+        HARNESS_DATA: undefined,
+        HARNESS_DB: undefined,
+        TMPDIR: undefined,
+      },
+      () => {
+        expect(resolveDataDir()).toBe(path.join(process.cwd(), 'data'));
+      },
+    );
+  });
+
+  it('boots a fresh store under the tmpdir root in Vercel mode', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-boot-'));
+    try {
+      withEnv(
+        {
+          VERCEL: '1',
+          VERCEL_ENV: 'production',
+          HARNESS_DATA: undefined,
+          HARNESS_DB: undefined,
+          TMPDIR: tmpRoot,
+        },
+        () => {
+          resetStoreForTests();
+          try {
+            getStore();
+            expect(fs.existsSync(path.join(tmpRoot, 'forge-data', 'harness.db'))).toBe(true);
+          } finally {
+            resetStoreForTests();
+          }
+        },
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

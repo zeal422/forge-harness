@@ -28,6 +28,7 @@ export interface SessionActionDeps {
   setModel: Dispatch<SetStateAction<string>>;
   setMode: Dispatch<SetStateAction<PermissionMode>>;
   activeSessionRef: MutableRefObject<string | null>;
+  allowedModesRef: MutableRefObject<PermissionMode[] | null>;
   showToast: (message: string) => void;
   startRunPolling: (id: string) => void;
   clearRunPolling: () => void;
@@ -49,6 +50,7 @@ export function useSessionActions({
   setModel,
   setMode,
   activeSessionRef,
+  allowedModesRef,
   showToast,
   startRunPolling,
   clearRunPolling,
@@ -58,6 +60,16 @@ export function useSessionActions({
   // Without this, "New session" clicked while an earlier load is in flight
   // gets overwritten the moment that load lands (seen live in e2e).
   const loadGeneration = useRef(0);
+
+  // A stored mode the current config no longer offers (Vercel auto-only)
+  // must not override the config sync that ran before this load.
+  const restoreMode = useCallback(
+    (stored: PermissionMode): PermissionMode => {
+      const allowed = allowedModesRef.current;
+      return allowed && !allowed.includes(stored) ? (allowed[0] ?? stored) : stored;
+    },
+    [allowedModesRef],
+  );
 
   const loadSession = useCallback(
     async (id: string) => {
@@ -69,7 +81,7 @@ export function useSessionActions({
       setSession(detail);
       setProviderId(detail.providerId);
       setModel(detail.model);
-      setMode(detail.permissionMode);
+      setMode(restoreMode(detail.permissionMode));
       const hydrated = hydratePending(payload.pending);
       setUi((previous) => ({
         ...previous,
@@ -88,6 +100,7 @@ export function useSessionActions({
       activeSessionRef,
       clearRunPolling,
       loadGeneration,
+      restoreMode,
       setMode,
       setModel,
       setProviderId,
@@ -133,6 +146,7 @@ export function useSessionActions({
       setSessionId(created.id);
       activeSessionRef.current = created.id;
       setSession(created);
+      setMode(created.permissionMode);
       setUi((previous) => ({
         ...INITIAL_RUN_UI,
         workspaceVersion: previous.workspaceVersion + 1,
@@ -147,6 +161,7 @@ export function useSessionActions({
     model,
     providerId,
     running,
+    setMode,
     setSession,
     setSessionId,
     setSessions,
@@ -290,7 +305,7 @@ export function useSessionActions({
       setSessions(list.sessions);
       setProviderId(detail.session.providerId);
       setModel(detail.session.model);
-      setMode(detail.session.permissionMode);
+      setMode(restoreMode(detail.session.permissionMode));
       setUi((previous) => ({
         ...previous,
         messages: detail.session.messages,
@@ -300,6 +315,7 @@ export function useSessionActions({
       showToast(error instanceof Error ? error.message : 'Failed to reload the session.');
     }
   }, [
+    restoreMode,
     running,
     sessionId,
     setMode,

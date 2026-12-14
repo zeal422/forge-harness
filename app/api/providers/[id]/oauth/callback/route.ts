@@ -4,6 +4,8 @@ import { exchangeOAuthCode } from '@/lib/providers/oauth';
 import { getProviderPreset } from '@/lib/providers/registry';
 import { ProviderError, type ProviderCredentialSummary } from '@/lib/providers/types';
 import { summarizeCredentials } from '@/lib/providers/credentials';
+import { getBootId, isVercelDeployment } from '@/lib/deploy-target';
+export const maxDuration = 300;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -63,6 +65,7 @@ export function renderCallback(providerId: string, ok: boolean, message: string)
       'Cache-Control': 'no-store',
       'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'`,
       'Referrer-Policy': 'no-referrer',
+      ...(isVercelDeployment() ? { 'x-forge-boot-id': getBootId() } : {}),
     },
   });
 }

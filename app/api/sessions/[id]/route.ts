@@ -9,6 +9,9 @@ import {
 } from '@/lib/agent/session-runner';
 import { getProviderPreset } from '@/lib/providers/registry';
 import { resolveWorkspacesRoot } from '@/lib/workspace';
+import { fitSessionResponse } from '@/lib/session-response';
+import { isVercelDeployment } from '@/lib/deploy-target';
+export const maxDuration = 300;
 
 const updateSchema = z.object({
   title: z.string().min(1).max(120).optional(),
@@ -27,7 +30,7 @@ export async function GET(req: Request, context: RouteContext) {
   // Pending approvals/questions survive page reloads in the registry; expose
   // them here so a client that re-opens a running session can still act.
   const pending = getPendingInteractions(id);
-  return json({ session, pending });
+  return json(fitSessionResponse(session, pending));
 }
 
 export async function PATCH(req: Request, context: RouteContext) {
@@ -41,9 +44,12 @@ export async function PATCH(req: Request, context: RouteContext) {
   if (parsed.data.providerId && !getProviderPreset(parsed.data.providerId)) {
     return apiError('Unknown providerId.', 400);
   }
+  // Vercel mode is auto-only: a PATCH must not persist a mode the run-start
+  // gate will then refuse on the next send.
+  if (isVercelDeployment()) parsed.data.permissionMode = 'auto';
   const session = getStore().updateSession(id, parsed.data);
   if (!session) return apiError('Session not found', 404);
-  return json({ session });
+  return json(fitSessionResponse(session));
 }
 
 export async function DELETE(req: Request, context: RouteContext) {

@@ -4,6 +4,12 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== 'nodejs') return;
+  const { getBootId, isVercelDeployment } = await import('./lib/deploy-target');
+  if (isVercelDeployment()) {
+    // Boot diagnostic must reach function logs even when the store probe below fails.
+    // eslint-disable-next-line no-console
+    console.info(`[forge] boot instance ${getBootId()}`);
+  }
   try {
     const { getStore } = await import('./lib/db/store');
     const stranded = getStore().countStrandedV2Credentials();

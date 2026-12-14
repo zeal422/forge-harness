@@ -10,6 +10,7 @@ import {
   listWorkspaceEntries,
   relativeToWorkspace,
   resolveInsideWorkspace,
+  resolveWorkspacesRoot,
   WorkspaceError,
 } from '@/lib/workspace';
 import { EMPTY_STATS } from '@/lib/types';
@@ -234,6 +235,82 @@ describe('workspace resilience', () => {
     const tree = buildWorkspaceTree(workspace, { maxDepth: 1 });
     const ghost = tree.children?.find((child) => child.name === 'ghost2.txt');
     expect(ghost?.size).toBeNull();
+  });
+});
+
+describe('resolveWorkspacesRoot deployment defaults', () => {
+  const KEYS = ['VERCEL', 'VERCEL_ENV', 'HARNESS_WORKSPACES', 'TMPDIR'] as const;
+
+  function withEnv(
+    overrides: Partial<Record<(typeof KEYS)[number], string | undefined>>,
+    fn: () => void,
+  ): void {
+    const saved = KEYS.map((key) => ({
+      key,
+      value: process.env[key],
+      present: key in process.env,
+    }));
+    try {
+      for (const key of KEYS) {
+        const next = overrides[key];
+        if (next === undefined) delete process.env[key];
+        else process.env[key] = next;
+      }
+      fn();
+    } finally {
+      for (const { key, value, present } of saved) {
+        if (present) process.env[key] = value;
+        else delete process.env[key];
+      }
+    }
+  }
+
+  it('uses the tmpdir root under the Vercel predicate', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-wsroot-'));
+    try {
+      withEnv(
+        { VERCEL: '1', VERCEL_ENV: 'production', HARNESS_WORKSPACES: undefined, TMPDIR: tmpRoot },
+        () => {
+          expect(resolveWorkspacesRoot()).toBe(path.join(tmpRoot, 'forge-workspaces'));
+        },
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers an explicit HARNESS_WORKSPACES over the Vercel default', () => {
+    withEnv(
+      {
+        VERCEL: '1',
+        VERCEL_ENV: 'preview',
+        HARNESS_WORKSPACES: '/explicit/workspaces',
+        TMPDIR: undefined,
+      },
+      () => {
+        expect(resolveWorkspacesRoot()).toBe('/explicit/workspaces');
+      },
+    );
+  });
+
+  it('keeps the cwd default locally and under vercel dev', () => {
+    withEnv(
+      {
+        VERCEL: undefined,
+        VERCEL_ENV: undefined,
+        HARNESS_WORKSPACES: undefined,
+        TMPDIR: undefined,
+      },
+      () => {
+        expect(resolveWorkspacesRoot()).toBe(path.join(process.cwd(), 'workspaces'));
+      },
+    );
+    withEnv(
+      { VERCEL: '1', VERCEL_ENV: 'development', HARNESS_WORKSPACES: undefined, TMPDIR: undefined },
+      () => {
+        expect(resolveWorkspacesRoot()).toBe(path.join(process.cwd(), 'workspaces'));
+      },
+    );
   });
 });
 

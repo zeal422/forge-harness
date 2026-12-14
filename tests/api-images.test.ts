@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { sanitizeImages, MAX_MESSAGE_BODY_BYTES } from '@/lib/agent/images';
+import * as imagesModule from '@/lib/agent/images';
+import { POST as postMessage } from '@/app/api/sessions/[id]/messages/route';
 import { parseJsonBody, BodyTooLargeError, assertSameOrigin } from '@/lib/api';
 import { OpenAICompatibleClient, AnthropicClient } from '@/lib/agent/llm';
 import { historyFromMessages } from '@/lib/agent/loop';
@@ -316,6 +318,86 @@ describe('historyFromMessages restores images', () => {
     ];
     const history: AgentMessage[] = historyFromMessages(messages);
     expect(history[0]).toMatchObject({ role: 'user', content: 'look', images: [PNG] });
+  });
+});
+
+describe('image body budget', () => {
+  const maxImage = { mediaType: 'image/png', data: 'a'.repeat(3_333_336) };
+
+  it('does not fit four maximum-size images in the local limit', () => {
+    expect(imagesModule.fitsImageBudget([maxImage, maxImage, maxImage, maxImage], 12_000_000)).toBe(
+      false,
+    );
+  });
+
+  it('fits one maximum-size image in the Vercel limit but not two', () => {
+    expect(imagesModule.fitsImageBudget([maxImage], 4_000_000)).toBe(true);
+    expect(imagesModule.fitsImageBudget([maxImage, maxImage], 4_000_000)).toBe(false);
+  });
+});
+
+describe('messages route body limit by deployment', () => {
+  const KEYS = ['VERCEL', 'VERCEL_ENV'] as const;
+  let saved: Array<{ key: (typeof KEYS)[number]; value: string | undefined; present: boolean }> =
+    [];
+
+  function setEnv(overrides: Partial<Record<(typeof KEYS)[number], string | undefined>>): void {
+    if (saved.length === 0) {
+      saved = KEYS.map((key) => ({ key, value: process.env[key], present: key in process.env }));
+    }
+    for (const key of KEYS) {
+      const next = overrides[key];
+      if (next === undefined) delete process.env[key];
+      else process.env[key] = next;
+    }
+  }
+
+  afterEach(() => {
+    for (const { key, value, present } of saved) {
+      if (present) process.env[key] = value;
+      else delete process.env[key];
+    }
+    saved = [];
+  });
+
+  function paddedBody(totalBytes: number): string {
+    const base = JSON.stringify({ content: 'x', padding: '' });
+    return JSON.stringify({ content: 'x', padding: 'y'.repeat(totalBytes - base.length) });
+  }
+
+  function messageRequest(body: string): Request {
+    return new Request('http://localhost/api/sessions/missing-session/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+  }
+
+  const context = { params: Promise.resolve({ id: 'missing-session' }) };
+
+  it('rejects a just-over-4MB body under the predicate with the 4 MB message', async () => {
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const res = await postMessage(messageRequest(paddedBody(4_000_001)), context);
+    expect(res.status).toBe(413);
+    await expect(res.text()).resolves.toContain('4 MB');
+  });
+
+  it('accepts the same body size past the gate locally (falls through to 404)', async () => {
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
+    const res = await postMessage(messageRequest(paddedBody(4_000_001)), context);
+    expect(res.status).toBe(404);
+  });
+
+  it('names 12 MB locally and 4 MB under the predicate over the local cap', async () => {
+    const big = paddedBody(12_000_001);
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
+    const local = await postMessage(messageRequest(big), context);
+    expect(local.status).toBe(413);
+    await expect(local.text()).resolves.toContain('12 MB');
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const hosted = await postMessage(messageRequest(big), context);
+    expect(hosted.status).toBe(413);
+    await expect(hosted.text()).resolves.toContain('4 MB');
   });
 });
 

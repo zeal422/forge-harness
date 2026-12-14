@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { isVercelDeployment } from './deploy-target';
 
 export class WorkspaceError extends Error {
   readonly code: string;
@@ -13,8 +15,10 @@ export class WorkspaceError extends Error {
 
 export function resolveWorkspacesRoot(): string {
   return path.resolve(
-    /*turbopackIgnore: true*/ process.env.HARNESS_WORKSPACES ??
-      path.join(process.cwd(), 'workspaces'),
+    process.env.HARNESS_WORKSPACES ??
+      (isVercelDeployment()
+        ? path.join(os.tmpdir(), 'forge-workspaces')
+        : path.join(/*turbopackIgnore: true*/ process.cwd(), 'workspaces')),
   );
 }
 

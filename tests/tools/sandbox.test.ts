@@ -86,6 +86,33 @@ describe('resolveSpawnTarget', () => {
     expect(target.warning).toContain('software sandbox');
   });
 
+  it('skips the probe entirely under the Vercel predicate', () => {
+    const saved = {
+      VERCEL: process.env.VERCEL,
+      VERCEL_ENV: process.env.VERCEL_ENV,
+    };
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    try {
+      let called = false;
+      const target = resolveSpawnTarget(
+        { command, workspace, cwd: workspace, sandbox: { network: false } },
+        () => {
+          called = true;
+          return true;
+        },
+      );
+      expect(called).toBe(false);
+      expect(target.kind).toBe('bash');
+      expect(target.warning).toContain('software sandbox');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it('still substitutes the command when falling back', () => {
     const target = resolveSpawnTarget(
       { command, workspace, cwd: workspace, sandbox: { network: true } },

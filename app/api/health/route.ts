@@ -2,6 +2,7 @@ import { json } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { SCHEMA_VERSION } from '@/lib/db/schema';
 import { isAnyProviderConfigured } from '@/lib/providers/credentials';
+export const maxDuration = 300;
 
 /**
  * Self-hosting health probe. Everything sensitive is reported as a boolean —

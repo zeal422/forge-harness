@@ -1,14 +1,26 @@
 import type { z } from 'zod';
+import { getBootId, isVercelDeployment } from './deploy-target';
 
 /** Hard cap for JSON request bodies; anything larger is rejected unread. */
 const MAX_BODY_BYTES = 1_000_000;
 
+// Stamps the serving process's boot id on Vercel responses so cross-instance
+// diagnosis can compare create versus send requests. The header must come
+// from the route process, never from proxy.ts, which runs in its own
+// function process on Vercel and would stamp a different instance.
+function withBootId(headers?: HeadersInit): Headers | undefined {
+  if (!isVercelDeployment()) return headers ? new Headers(headers) : undefined;
+  const merged = new Headers(headers);
+  merged.set('x-forge-boot-id', getBootId());
+  return merged;
+}
+
 export function json<T>(data: T, init?: ResponseInit): Response {
-  return Response.json(data, init);
+  return Response.json(data, { ...init, headers: withBootId(init?.headers) });
 }
 
 export function apiError(message: string, status = 400, headers?: HeadersInit): Response {
-  return Response.json({ error: message }, { status, headers });
+  return Response.json({ error: message }, { status, headers: withBootId(headers) });
 }
 
 export async function parseJsonBody(

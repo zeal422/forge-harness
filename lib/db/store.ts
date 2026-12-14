@@ -1,14 +1,20 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveDataDir } from '../deploy-target';
 import { SCHEMA_VERSION, migrate } from './schema';
+
+export { resolveDataDir };
 import {
+  claimSessionRun,
   cleanupStale,
   createSession,
   deleteSession,
   getSession,
   listSessions,
+  markSessionErrorIfUnchanged,
   mergeStats,
+  releaseSessionRun,
   setTodos,
   updateSession,
 } from './repositories/sessions';
@@ -137,8 +143,20 @@ export class HarnessStore {
     return getSession(this.db, id);
   }
 
-  updateSession(id: string, input: UpdateSessionInput): SessionSummary | null {
+  updateSession(id: string, input: UpdateSessionInput): SessionDetail | null {
     return updateSession(this.db, id, input);
+  }
+
+  claimSessionRun(id: string, input: UpdateSessionInput, owner: string): boolean {
+    return claimSessionRun(this.db, id, input, owner);
+  }
+
+  releaseSessionRun(id: string, owner: string, status: 'idle' | 'error'): boolean {
+    return releaseSessionRun(this.db, id, owner, status);
+  }
+
+  markSessionErrorIfUnchanged(id: string, observedUpdatedAt: string): boolean {
+    return markSessionErrorIfUnchanged(this.db, id, observedUpdatedAt);
   }
 
   deleteSession(id: string): boolean {
@@ -294,10 +312,6 @@ export class HarnessStore {
 
 declare global {
   var __harnessStore: HarnessStore | undefined;
-}
-
-export function resolveDataDir(): string {
-  return process.env.HARNESS_DATA ?? path.join(process.cwd(), 'data');
 }
 
 export function resolveDbPath(): string {

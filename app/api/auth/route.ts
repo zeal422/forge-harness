@@ -10,6 +10,7 @@ import {
 } from '@/lib/access-token';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
 const COOKIE_MAX_AGE = 12 * 60 * 60;
 

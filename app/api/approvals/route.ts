@@ -4,6 +4,8 @@ import { getRunRegistry } from '@/lib/agent/run-registry';
 import { proposeRule, type PermissionRule } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
 import { getWorkspacePath } from '@/lib/workspace';
+import { isVercelDeployment } from '@/lib/deploy-target';
+export const maxDuration = 300;
 
 const schema = z.object({
   callId: z.string().min(1),
@@ -38,7 +40,11 @@ export async function POST(req: Request) {
     parsed.data.comment?.trim() || undefined,
     proposal,
   );
-  if (!ok) return apiError('No pending approval matches this call.', 404);
+  if (!ok)
+    return apiError(
+      `No pending approval matches this call.${isVercelDeployment() ? ' It may be pending on another instance.' : ''}`,
+      404,
+    );
 
   let savedRule: string | null = null;
   if (proposal) {

@@ -22,6 +22,8 @@ export interface AppConfig {
   llmConfigured: boolean;
   thinking: boolean;
   version: string;
+  messageBodyLimitBytes?: number;
+  importBodyLimitBytes?: number;
 }
 
 export interface RunState {

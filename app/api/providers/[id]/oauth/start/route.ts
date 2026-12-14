@@ -2,6 +2,7 @@ import { apiError, json, requestOrigin } from '@/lib/api';
 import { createAuthorizeStart, isOAuthConfigured } from '@/lib/providers/oauth';
 import { getProviderPreset } from '@/lib/providers/registry';
 import { ProviderError } from '@/lib/providers/types';
+export const maxDuration = 300;
 
 type RouteContext = { params: Promise<{ id: string }> };
 

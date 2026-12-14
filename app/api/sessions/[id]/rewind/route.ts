@@ -4,10 +4,12 @@ import { isSessionRunning } from '@/lib/agent/session-runner';
 import { restoreSnapshotFiles } from '@/lib/agent/snapshots';
 import { getStore } from '@/lib/db';
 import { getWorkspacePath } from '@/lib/workspace';
+import { fitSessionResponse, sessionWrapperOverheadBytes } from '@/lib/session-response';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
 const schema = z.object({
   messageId: z.string().min(1).max(200),
@@ -71,7 +73,7 @@ export async function POST(req: Request, context: RouteContext) {
   }
 
   const detail = store.getSession(id);
-  return json({
+  const result = {
     ok: true,
     mode: parsed.data.mode,
     restoredFiles: restored,
@@ -79,6 +81,10 @@ export async function POST(req: Request, context: RouteContext) {
     removedMessages,
     removedToolCalls: removed,
     skippedPaths: [...new Set(skipped)].slice(0, 50),
-    session: detail,
+    session: {},
+  };
+  return json({
+    ...result,
+    session: fitSessionResponse(detail!, undefined, sessionWrapperOverheadBytes(result)).session,
   });
 }

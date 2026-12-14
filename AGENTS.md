@@ -8,6 +8,7 @@ This project pins Next.js 16.5.1 in `package.json`. Some Next.js conventions cha
 - Install with `bun install --frozen-lockfile` after dependency changes.
 - `bun run verify` runs the architecture guard, typecheck, lint, format check, and unit tests with coverage.
 - `bun run check` is the golden gate: verify plus build. Run targeted tests while iterating, and do not call work done until `bun run check` passes (plus `bun run e2e` for user-visible changes).
+- Vercel runs the same build in hybrid mode: storage defaults under the system temp directory, auto-only permission mode, and data lost on instance recycle. Detection and limits live in `lib/deploy-target.ts`; local behavior is unchanged when the predicate is false. See the deployment section in `docs/development.md`.
 - `bun run build` must pass for any app, lib, or component change that can affect the production bundle.
 - `bun run e2e` must pass for user-visible behavior changes.
 - Default dev and start commands bind loopback only. Network serving goes through `scripts/serve-network.mjs` and requires `FORGE_ACCESS_TOKEN`.

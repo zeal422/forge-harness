@@ -67,6 +67,7 @@ export const bashTool: ToolDefinition = {
       cwd: parsed.data.cwd,
       timeoutMs: parsed.data.timeoutMs,
       signal: ctx.signal,
+      dataDir: ctx.dataDir,
       sandbox: ctx.sandbox,
       secrets: ctx.secrets,
     });

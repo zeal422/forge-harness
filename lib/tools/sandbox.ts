@@ -10,6 +10,7 @@
  * failure mode is honest instead of silently weakening or breaking the run.
  */
 import { spawnSync } from 'node:child_process';
+import { isVercelDeployment } from '../deploy-target';
 
 export const BWRAP_BINARY = 'bwrap';
 
@@ -143,7 +144,9 @@ export function resolveSpawnTarget(
   // Replace the placeholder command with the real one.
   const commandIndex = args.indexOf('PLACEHOLDER_COMMAND');
   args[commandIndex] = options.command;
-  if (!probe(options.workspace)) {
+  // Vercel functions cannot run bubblewrap; skip the probe outright instead
+  // of spending its timeout on every cold instance.
+  if (isVercelDeployment() || !probe(options.workspace)) {
     return {
       ...plain,
       warning:

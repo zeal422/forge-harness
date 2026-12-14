@@ -311,6 +311,51 @@ describe('run lifecycle cleanup', () => {
     expect(third.status).toBe('completed');
     expect(registry.isRunning(sessionId)).toBe(false);
   });
+
+  it('refuses a second start when the persisted claim is taken elsewhere', async () => {
+    store.updateSession(sessionId, { status: 'running' });
+    await expect(
+      startSessionRun({
+        sessionId,
+        prompt: 'again',
+        store,
+        workspace,
+        dataDir: path.join(workspace, '.data'),
+        emit: () => undefined,
+        llmFactory: async () => new ScriptedLLM([{ text: 'never' }]),
+      }),
+    ).rejects.toThrow('already active');
+    const registry = await import('@/lib/agent/run-registry').then((m) => m.getRunRegistry());
+    expect(registry.isRunning(sessionId)).toBe(false);
+    store.updateSession(sessionId, { status: 'idle' });
+  });
+
+  it('releases the local reservation when the claim throws', async () => {
+    const brokenStore = new Proxy(store, {
+      get(target, prop) {
+        if (prop === 'claimSessionRun') {
+          return () => {
+            throw new Error('sqlite busy');
+          };
+        }
+        return Reflect.get(target, prop);
+      },
+    }) as HarnessStore;
+    await expect(
+      startSessionRun({
+        sessionId,
+        prompt: 'boom',
+        store: brokenStore,
+        workspace,
+        dataDir: path.join(workspace, '.data'),
+        emit: () => undefined,
+        llmFactory: async () => new ScriptedLLM([{ text: 'never' }]),
+      }),
+    ).rejects.toThrow('sqlite busy');
+    const registry = await import('@/lib/agent/run-registry').then((m) => m.getRunRegistry());
+    expect(registry.isRunning(sessionId)).toBe(false);
+    expect(store.getSession(sessionId)!.status).not.toBe('running');
+  });
 });
 
 describe('Z.AI text-only image degradation', () => {

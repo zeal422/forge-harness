@@ -4,6 +4,7 @@ import { getStore } from '@/lib/db';
 import { assertCredentialShape, summarizeCredentials } from '@/lib/providers/credentials';
 import { getProviderPreset } from '@/lib/providers/registry';
 import { ProviderError } from '@/lib/providers/types';
+export const maxDuration = 300;
 
 const schema = z.object({
   kind: z.enum(['api-key', 'oauth']),

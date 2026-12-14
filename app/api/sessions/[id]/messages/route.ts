@@ -3,23 +3,31 @@ import {
   abortSessionRun,
   isSessionRunning,
   queueSessionMessage,
+  reconcileStaleSessionRun,
   startSessionRun,
 } from '@/lib/agent/session-runner';
 import { MAX_MESSAGE_BODY_BYTES, sanitizeImages } from '@/lib/agent/images';
+import { effectiveBodyLimit, getBootId, isVercelDeployment } from '@/lib/deploy-target';
 import type { AgentEvent } from '@/lib/agent/types';
 import { getStore } from '@/lib/db';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export const dynamic = 'force-dynamic';
+// Pin (not extend) the platform duration uniformly across API routes for grouping.
+export const maxDuration = 300;
 
 export async function POST(req: Request, context: RouteContext) {
   const guard = assertSameOrigin(req);
   if (guard) return guard;
   const { id } = await context.params;
-  const body = await safeJsonBody(req, { maxBytes: MAX_MESSAGE_BODY_BYTES });
+  const bodyLimit = effectiveBodyLimit(MAX_MESSAGE_BODY_BYTES);
+  const body = await safeJsonBody(req, { maxBytes: bodyLimit });
   if (body === null) {
-    return apiError('Message exceeds the 12 MB limit (text plus images).', 413);
+    return apiError(
+      `Message exceeds the ${Math.round(bodyLimit / 1_000_000)} MB limit (text plus images).`,
+      413,
+    );
   }
   const content = typeof body.content === 'string' ? body.content.trim() : '';
   if (!content && !Array.isArray(body.images)) {
@@ -32,6 +40,21 @@ export async function POST(req: Request, context: RouteContext) {
   const session = getStore().getSession(id);
   if (!session) return apiError('Session not found.', 404);
 
+  const requestedMode =
+    body.permissionMode === 'auto' ||
+    body.permissionMode === 'default' ||
+    body.permissionMode === 'plan'
+      ? body.permissionMode
+      : undefined;
+  // Vercel mode is auto-only: approvals and questions live in one instance's
+  // registry and cannot be answered reliably from another.
+  if (isVercelDeployment() && (requestedMode ?? session.permissionMode) !== 'auto') {
+    return apiError(
+      'This deployment runs in auto permission mode. Switch to Auto or use a local instance for default/plan modes.',
+      409,
+    );
+  }
+
   // Mid-run steering: while a run is active the message is queued and
   // delivered to the agent at the next turn boundary. Images only
   // ride along on a fresh run; steering stays text-only.
@@ -42,14 +65,19 @@ export async function POST(req: Request, context: RouteContext) {
     return json({ ok: true, queued: true });
   }
 
+  // Persisted `running` with no local run: the helper reconciles provably
+  // stale records and reports only credibly active runs, which would fork
+  // the session if a second start proceeded here.
+  if (reconcileStaleSessionRun(session)) {
+    return apiError(
+      'This session has a run in progress on another instance. Wait for it to finish or reload.',
+      409,
+    );
+  }
+
   const model = typeof body.model === 'string' ? body.model : undefined;
   const providerId = typeof body.providerId === 'string' ? body.providerId : undefined;
-  const permissionMode =
-    body.permissionMode === 'auto' ||
-    body.permissionMode === 'default' ||
-    body.permissionMode === 'plan'
-      ? body.permissionMode
-      : undefined;
+  const permissionMode = requestedMode;
 
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -123,6 +151,7 @@ export async function POST(req: Request, context: RouteContext) {
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
+      ...(isVercelDeployment() ? { 'x-forge-boot-id': getBootId() } : {}),
     },
   });
 }

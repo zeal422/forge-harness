@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { ruleFromRecord, validateRuleInput } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
+export const maxDuration = 300;
 
 const addSchema = z.object({
   tool: z.string().min(1).max(64),

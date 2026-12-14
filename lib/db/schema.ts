@@ -14,6 +14,7 @@ export const SCHEMA_SQL = `
     system_prompt TEXT,
     todos_json TEXT NOT NULL DEFAULT '[]',
     stats_json TEXT NOT NULL DEFAULT '{}',
+    run_owner TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -84,6 +85,9 @@ export function migrate(db: DatabaseSync): void {
   }>;
   if (!columns.some((column) => column.name === 'provider_id')) {
     db.exec("ALTER TABLE sessions ADD COLUMN provider_id TEXT NOT NULL DEFAULT 'zai'");
+  }
+  if (!columns.some((column) => column.name === 'run_owner')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN run_owner TEXT');
   }
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 }

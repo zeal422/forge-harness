@@ -40,6 +40,7 @@ describe('OAuth callback page', () => {
     expect(executable[0]![1]).not.toContain('alert(1)');
     expect(response.headers.get('Content-Security-Policy')).toContain("script-src 'nonce-");
     expect(response.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
   });
 
   it('targets the app origin instead of any opener', async () => {

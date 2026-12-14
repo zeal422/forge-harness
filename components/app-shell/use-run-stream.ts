@@ -22,6 +22,7 @@ export interface RunStreamDeps {
   model: string;
   providerId: string;
   mode: PermissionMode;
+  setMode: (mode: PermissionMode) => void;
   setSessionId: (id: string | null) => void;
   setSession: Dispatch<SetStateAction<SessionDetail | null>>;
   setSessions: (updater: (previous: SessionSummary[]) => SessionSummary[]) => void;
@@ -40,6 +41,7 @@ export function useRunStream({
   model,
   providerId,
   mode,
+  setMode,
   setSessionId,
   setSession,
   setSessions,
@@ -176,6 +178,7 @@ export function useRunStream({
         return;
       }
       let activeId = sessionId;
+      let effectiveMode = mode;
       if (!activeId) {
         try {
           const { session: created } = await apiFetch<{ session: SessionDetail }>('/api/sessions', {
@@ -183,6 +186,8 @@ export function useRunStream({
             body: JSON.stringify({ model, providerId, permissionMode: mode }),
           });
           activeId = created.id;
+          effectiveMode = created.permissionMode;
+          setMode(effectiveMode);
           setSessions((previous) => [created, ...previous]);
           setSessionId(created.id);
           activeSessionRef.current = created.id;
@@ -222,7 +227,7 @@ export function useRunStream({
               title: previous.title === 'New session' ? content.slice(0, 64) : previous.title,
               model,
               providerId,
-              permissionMode: mode,
+              permissionMode: effectiveMode,
             }
           : previous,
       );
@@ -234,7 +239,7 @@ export function useRunStream({
                 title: item.title === 'New session' ? content.slice(0, 64) : item.title,
                 model,
                 providerId,
-                permissionMode: mode,
+                permissionMode: effectiveMode,
               }
             : item,
         ),
@@ -254,7 +259,7 @@ export function useRunStream({
             ...(images.length > 0 ? { images: composerImagesToMeta(images) } : {}),
             model,
             providerId,
-            permissionMode: mode,
+            permissionMode: effectiveMode,
           }),
           signal: controller.signal,
         });
@@ -290,6 +295,7 @@ export function useRunStream({
       running,
       sessionId,
       setSession,
+      setMode,
       setSessionId,
       setSessions,
       setUi,

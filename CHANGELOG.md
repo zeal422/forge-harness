@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.5] - 2026-12-13
+
+### Added
+
+- Vercel hybrid mode: the same build runs on Vercel with storage defaults under the system temp directory, a 300-second duration pinned on every API route, and a per-instance boot identifier stamped on responses for cross-instance diagnosis. Detection lives in `lib/deploy-target.ts` and local behavior is unchanged when the predicate is false.
+- Effective request-body limits on Vercel (messages and import capped at the conservative 4,000,000-byte budget, import returning 413 there while local format and size behavior is preserved), exposed through `GET /api/config` and enforced in the composer image budget only under the predicate.
+- A closed-budget session serializer for Vercel responses: GET, PATCH, rewind, import, and session-list payloads serialize at or under 4,000,000 bytes by construction (while over budget, the newest 500 messages and 200 todos are kept), and exports stream encoded bytes instead of one buffered response.
+- Deployment documentation for the ephemeral contract, plus `VERCEL`, `VERCEL_ENV`, and `FORGE_DEFAULT_PROVIDER` in the environment tables.
+
+### Changed
+
+- Bash output logs now derive from the run's data directory (threaded through the bash tool and the setup phase, with the resolved data dir as fallback) instead of an env-or-cwd expression that ignored both.
+
+### Security
+
+- Vercel mode is auto-only: creation, update, and import coerce sessions to `auto`, non-auto run starts are refused, `ask_user` is unavailable, cross-instance steering conflicts fail loudly instead of forking a run, and the client adopts the server-coerced mode so the first send carries it. The bubblewrap probe is skipped on Vercel in favor of the existing software-sandbox fallback warning.
+
+### Tests and docs
+
+- New unit, route, and e2e coverage for the deployment predicate, storage roots, bash log placement, route durations, boot-id headers, body limits, import slices and force-auto, auto-only gates, and the response budget, including a dedicated `e2e/vercel-mode.spec.ts`.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

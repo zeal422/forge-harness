@@ -4,6 +4,7 @@ import { apiError, json } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { languageForPath } from '@/lib/utils';
 import { getWorkspacePath, isBinaryFile, resolveInsideWorkspace } from '@/lib/workspace';
+export const maxDuration = 300;
 
 /** Re-resolves through symlinks and refuses escapes at read time. */
 function assertStillInsideWorkspace(workspace: string, target: string): void {

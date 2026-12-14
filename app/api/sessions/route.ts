@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { getProviderPreset } from '@/lib/providers/registry';
+import { isVercelDeployment } from '@/lib/deploy-target';
+import { fitSessionList } from '@/lib/session-response';
+export const maxDuration = 300;
 
 const createSchema = z.object({
   title: z.string().max(120).optional(),
@@ -13,7 +16,7 @@ const createSchema = z.object({
 
 export async function GET() {
   const sessions = getStore().listSessions();
-  return json({ sessions });
+  return json({ sessions: fitSessionList(sessions) });
 }
 
 export async function POST(req: Request) {
@@ -26,6 +29,9 @@ export async function POST(req: Request) {
   if (parsed.data.providerId && !getProviderPreset(parsed.data.providerId)) {
     return apiError('Unknown providerId.', 400);
   }
+  // Vercel mode is auto-only: interactive approvals cannot be coordinated
+  // across instances, so created sessions are coerced instead of refused.
+  if (isVercelDeployment()) parsed.data.permissionMode = 'auto';
   const session = getStore().createSession(parsed.data);
   return json({ session }, { status: 201 });
 }

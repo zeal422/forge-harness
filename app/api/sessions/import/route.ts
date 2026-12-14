@@ -1,6 +1,17 @@
-import { apiError, assertSameOrigin, json, safeJsonBody } from '@/lib/api';
+import {
+  apiError,
+  assertSameOrigin,
+  BodyTooLargeError,
+  json,
+  parseJsonBody,
+  safeJsonBody,
+} from '@/lib/api';
+import { effectiveBodyLimit, isVercelDeployment } from '@/lib/deploy-target';
+import { fitSessionResponse, sessionWrapperOverheadBytes } from '@/lib/session-response';
 import { getStore } from '@/lib/db';
+import { normalizeImportedSessionFields } from '@/lib/import-normalization';
 import type { MessageMeta, TodoItem, ToolName, ToolStatus } from '@/lib/types';
+export const maxDuration = 300;
 
 /**
  * Restores a session from the JSON form of /api/sessions/:id/export?format=json.
@@ -43,8 +54,23 @@ export async function POST(req: Request) {
   const guard = assertSameOrigin(req);
   if (guard) return guard;
 
-  const body = await safeJsonBody(req, { maxBytes: 32 * 1024 * 1024 });
-  if (body === null) return apiError('Invalid request body.', 400);
+  const localLimit = 32 * 1024 * 1024;
+  let body: Record<string, unknown>;
+  if (isVercelDeployment()) {
+    const limit = effectiveBodyLimit(localLimit);
+    try {
+      body = await parseJsonBody(req, { maxBytes: limit });
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        return apiError(`Request body exceeds the ${Math.round(limit / 1_000_000)} MB limit.`, 413);
+      }
+      throw error;
+    }
+  } else {
+    const parsed = await safeJsonBody(req, { maxBytes: localLimit });
+    if (parsed === null) return apiError('Invalid request body.', 400);
+    body = parsed;
+  }
   if (body.format !== 'forge-session' || body.version !== 1) {
     return apiError('Unsupported session payload; expected format "forge-session" version 1.');
   }
@@ -61,21 +87,10 @@ export async function POST(req: Request) {
     typeof sessionPart.title === 'string' && sessionPart.title.trim()
       ? sessionPart.title.slice(0, 200)
       : 'Imported session';
-  const model =
-    typeof sessionPart.model === 'string' && sessionPart.model.trim()
-      ? sessionPart.model
-      : undefined;
-  const providerId =
-    typeof sessionPart.providerId === 'string' && sessionPart.providerId.trim()
-      ? sessionPart.providerId
-      : undefined;
-  const permissionMode =
-    typeof sessionPart.permissionMode === 'string' &&
-    ['default', 'plan', 'auto'].includes(sessionPart.permissionMode)
-      ? (sessionPart.permissionMode as 'default' | 'plan' | 'auto')
-      : undefined;
-  const systemPrompt =
-    typeof sessionPart.systemPrompt === 'string' ? sessionPart.systemPrompt : null;
+  const { model, providerId, permissionMode, systemPrompt } = normalizeImportedSessionFields(
+    sessionPart,
+    isVercelDeployment(),
+  );
 
   // Validate the whole transcript before writing anything, so a malformed
   // payload never leaves a half-imported session behind.
@@ -168,5 +183,15 @@ export async function POST(req: Request) {
   }
   if (todos.length > 0) store.setTodos(session.id, todos);
 
-  return json({ ok: true, session: store.getSession(session.id) }, { status: 201 });
+  return json(
+    {
+      ok: true,
+      session: fitSessionResponse(
+        store.getSession(session.id)!,
+        undefined,
+        sessionWrapperOverheadBytes({ ok: true, session: {} }),
+      ).session,
+    },
+    { status: 201 },
+  );
 }

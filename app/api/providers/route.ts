@@ -3,6 +3,7 @@ import { getStore } from '@/lib/db';
 import { summarizeCredentials } from '@/lib/providers/credentials';
 import { listProviderPresets } from '@/lib/providers/registry';
 import { isOAuthConfigured } from '@/lib/providers/oauth';
+export const maxDuration = 300;
 
 export async function GET() {
   const store = getStore();

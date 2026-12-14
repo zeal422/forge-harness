@@ -17,7 +17,7 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 - **Snapshots & rewind**: the workspace state is captured around mutating tool calls; every user message offers rewind of code, conversation, or both.
 - **HTTP hooks**: `preToolUse` (can block a call), `postToolUse` and `runEnd` hooks configured in `forge.json`.
 - **Sandboxed workspace**: each session gets its own directory, every path is resolved inside it, and symlink escapes are rejected. Optional bubblewrap namespace isolation with the network off and an unsandboxed setup phase for dependency installs.
-- **Multi-provider with BYOK & OAuth**: 22 provider presets: OpenAI, Anthropic, Gemini, xAI, Mistral, DeepSeek, Qwen, Zhipu, Moonshot, OpenRouter, ZenMux, Groq, Cerebras, Together, Fireworks, DeepInfra, SiliconFlow, Novita, Nebius, Z.AI, local Ollama and custom OpenAI-compatible endpoints. API keys are encrypted with AES-256-GCM before storage; Anthropic OAuth uses PKCE with a popup flow.
+- **Multi-provider with BYOK & OAuth**: 22 provider presets covering major hosted APIs, local Ollama, and custom OpenAI-compatible endpoints. API keys are encrypted with AES-256-GCM before storage; Anthropic OAuth uses PKCE with a popup flow.
 - **Cost tracking**: published per-model pricing converted to an estimated USD cost alongside token stats; `forge.smallModel` routes compaction to a cheaper model.
 - **Headless mode**: `bun run exec "prompt"` drives a headless run from scripts.
 - **Slash commands**: `/help`, `/compact` (persisted history compaction), `/export`, `/mode`, `/model`, `/provider`, `/abort` and `/init` (generate an AGENTS.md for the workspace) in the composer.
@@ -35,7 +35,7 @@ bun run dev
 
 Open the preview. The server listens on `127.0.0.1:3000`, loopback only, so a plain start is unreachable from other machines. To serve your network, run `bun run start:network` (or `dev:network`) with `FORGE_ACCESS_TOKEN` set. The network command refuses to start without a token, and the token then gates every page and API request.
 
-Z.AI is an ordinary BYOK provider here: add a key for it in the Providers panel or set `ZAI_API_KEY`. Web search uses that same configured key. The UI shows a model-health indicator and a red badge if credentials are missing.
+Every provider is BYOK here: add a key in the Providers panel or set the provider's documented environment variable (see [Providers, BYOK & OAuth](./docs/providers.md)). Web search uses the configured key for its endpoint. The UI shows a model-health indicator and a red badge if credentials are missing.
 
 ## Documentation
 
@@ -76,7 +76,7 @@ lib/agent                        lib/providers
   ├── prompts.ts       system prompt
   ├── run-registry.ts  runs/waiters
   ├── session-runner.ts provider glue
-  └── llm/             shared / openai-compatible / anthropic / zai adapters
+  └── llm/             shared / openai-compatible / anthropic / other adapters
                                │
                                ▼
 lib/tools (12 tools)  ──▶  lib/workspace (path safety)  ──▶  lib/db/ (SQLite repositories)
@@ -103,7 +103,7 @@ lib/tools (12 tools)  ──▶  lib/workspace (path safety)  ──▶  lib/db/
 | `list_dir`   | read        | Directory listing that hides `node_modules`, `.git` and `.next`.                                                                                                                     |
 | `glob`       | read        | Fast-glob file discovery.                                                                                                                                                            |
 | `grep`       | read        | Regex search with file/line results, glob filters and binary skipping.                                                                                                               |
-| `web_search` | network     | Search the web through the Z.AI search API with your provider key.                                                                                                                   |
+| `web_search` | network     | Search the web through the bundled search endpoint using your configured provider key.                                                                                               |
 | `fetch_url`  | network     | Read a public page as text; private and locally resolving addresses are blocked, and connections dial only validated addresses.                                                      |
 | `todo_write` | interactive | Replace the session checklist, shown live in the UI.                                                                                                                                 |
 | `ask_user`   | interactive | Pause the run until the user answers a question or picks an option.                                                                                                                  |
@@ -241,7 +241,7 @@ Playwright expects Chromium. If the bundled browser revision is unavailable, poi
 | `HARNESS_WORKSPACES`                                                             | `./workspaces`       | One subdirectory per session.                                                                                |
 | `HARNESS_MODELS`                                                                 | `glm-4-plus`         | Comma-separated model choices in the UI.                                                                     |
 | `HARNESS_MODEL`                                                                  | first model          | Default model for new sessions.                                                                              |
-| `HARNESS_THINKING`                                                               | `disabled`           | Set to `enabled` to request Z.AI model thinking.                                                             |
+| `HARNESS_THINKING`                                                               | `disabled`           | Set to `enabled` to request extended thinking from providers that support it.                                |
 | `FORGE_SECRET_KEY`                                                               | generated            | Master secret for credential encryption.                                                                     |
 | `FORGE_ACCESS_TOKEN`                                                             | -                    | Enables the sign-in gate for pages and API requests.                                                         |
 | `FORGE_PREVIOUS_SECRET_KEY`                                                      | -                    | Previous secret used by credential rotation to open current rows.                                            |
@@ -257,6 +257,7 @@ Playwright expects Chromium. If the bundled browser revision is unavailable, poi
 - File tools resolve every path inside the session workspace and reject `..` and symlink escapes.
 - Bash runs with a minimal environment (no inherited API keys), a process group, a timeout and output caps. Commands matching dangerous patterns, including reads of common credential files, disk formatting, block-device writes, and fork bombs are blocked. With `forge.json` `sandbox.mode: "namespace"` bash also runs under bubblewrap with the network off; on hosts without user namespaces the run continues with the software sandbox and an explicit warning.
 - Web fetch rejects localhost, private ranges, link-local metadata addresses, and hostnames that resolve to private addresses. It also re-checks redirects, pins each connection to the validated addresses, and caps response size and time.
+- On Vercel the same build runs in an ephemeral hybrid mode: storage under `/tmp`, auto permission mode only, and data lost when the instance recycles. See the deployment section in `docs/development.md`.
 - Approval prompts are per-call and visible in the transcript. The harness never auto-approves writes or shell commands in `default` mode.
 - Sessions are isolated by workspace. This is still a local development tool, so do not expose it to untrusted users without authentication and stronger sandboxing, for example a container per session. The default `dev`/`start` commands bind loopback only; `start:network`/`dev:network` are the explicit all-interfaces modes and refuse to start without `FORGE_ACCESS_TOKEN`, which enables the sign-in gate (`proxy.ts` plus `/login`).
 

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { resolveInsideWorkspace, relativeToWorkspace } from '../workspace';
+import { resolveDataDir } from '../deploy-target';
 import { truncate } from '../utils';
 import { resolveSpawnTarget } from './sandbox';
 import { ToolInputError } from './types';
@@ -89,6 +90,8 @@ export async function runBash(options: {
   timeoutMs?: number;
   signal: AbortSignal;
   outputPath?: string | null;
+  /** Data root for bash output logs; defaults to the resolved data dir. */
+  dataDir?: string;
   sandbox?: { network: boolean };
   /** Configured secret values masked out of captured output and the log file. */
   secrets?: ReadonlyArray<string>;
@@ -218,10 +221,7 @@ export async function runBash(options: {
   const logParts = [`$ ${options.command}`, stdout, stderr].filter(Boolean);
   const log = redactText(logParts.join('\n'), redactionOptions);
   if (log.length > 0) {
-    const outputsDir = path.join(
-      process.env.HARNESS_DATA ?? path.join(process.cwd(), 'data'),
-      'outputs',
-    );
+    const outputsDir = path.join(options.dataDir ?? resolveDataDir(), 'outputs');
     fs.mkdirSync(outputsDir, { recursive: true });
     const fileName = `bash-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.log`;
     outputPath = options.outputPath ?? path.join(outputsDir, fileName);

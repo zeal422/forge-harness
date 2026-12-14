@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { GET as exportSession } from '@/app/api/sessions/[id]/export/route';
 import { POST as importSession } from '@/app/api/sessions/import/route';
 import { getStore, resetStoreForTests } from '@/lib/db';
@@ -142,5 +142,118 @@ describe('session export and import round-trip', () => {
     } finally {
       delete process.env.FORGE_ACCESS_TOKEN;
     }
+  });
+});
+
+describe('import deployment body limits and metadata slices', () => {
+  const KEYS = ['VERCEL', 'VERCEL_ENV'] as const;
+  let saved: Array<{ key: (typeof KEYS)[number]; value: string | undefined; present: boolean }> =
+    [];
+
+  function setEnv(overrides: Partial<Record<(typeof KEYS)[number], string | undefined>>): void {
+    if (saved.length === 0) {
+      saved = KEYS.map((key) => ({ key, value: process.env[key], present: key in process.env }));
+    }
+    for (const key of KEYS) {
+      const next = overrides[key];
+      if (next === undefined) delete process.env[key];
+      else process.env[key] = next;
+    }
+  }
+
+  afterEach(() => {
+    for (const { key, value, present } of saved) {
+      if (present) process.env[key] = value;
+      else delete process.env[key];
+    }
+    saved = [];
+  });
+
+  function paddedBody(totalBytes: number): string {
+    const base = JSON.stringify({ format: 'forge-session', version: 1, padding: '' });
+    return JSON.stringify({
+      format: 'forge-session',
+      version: 1,
+      padding: 'y'.repeat(totalBytes - base.length),
+    });
+  }
+
+  it('returns 413 under the predicate and the existing 400 locally for a 5 MB body', async () => {
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const hosted = await importSession(
+      new Request('http://localhost/api/sessions/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: paddedBody(5_000_000),
+      }),
+    );
+    expect(hosted.status).toBe(413);
+    await expect(hosted.text()).resolves.toContain('4 MB');
+
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
+    const local = await importSession(
+      new Request('http://localhost/api/sessions/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: paddedBody(5_000_000),
+      }),
+    );
+    expect(local.status).toBe(400);
+  });
+
+  it('keeps the full import response within budget including the wrapper', async () => {
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const todos = Array.from({ length: 1_900 }, (_, i) => ({
+      id: `todo-${i}`,
+      content: 't'.repeat(2_000),
+      status: 'pending',
+    }));
+    const payload = {
+      format: 'forge-session',
+      version: 1,
+      session: { title: 'Sized', permissionMode: 'auto', todos },
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const body = JSON.stringify(payload);
+    expect(new TextEncoder().encode(body).length).toBeLessThan(4_000_000);
+    const res = await importSession(importRequest(payload));
+    expect(res.status).toBe(201);
+    expect(new TextEncoder().encode(await res.text()).length).toBeLessThanOrEqual(4_000_000);
+  });
+
+  it('slices over-long metadata only under the predicate', async () => {
+    const payload = {
+      format: 'forge-session',
+      version: 1,
+      session: {
+        title: 'Slice check',
+        model: 'm'.repeat(200),
+        providerId: 'p'.repeat(100),
+        permissionMode: 'default',
+        systemPrompt: 's'.repeat(25_000),
+        todos: [],
+      },
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const hosted = await importSession(importRequest(payload));
+    expect(hosted.status).toBe(201);
+    const hostedBody = (await hosted.json()) as {
+      session: { model: string; providerId: string; systemPrompt: string | null };
+    };
+    expect(hostedBody.session.model).toHaveLength(120);
+    expect(hostedBody.session.providerId).toHaveLength(60);
+    expect(hostedBody.session.systemPrompt).toHaveLength(20_000);
+
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
+    const local = await importSession(importRequest(payload));
+    expect(local.status).toBe(201);
+    const localBody = (await local.json()) as {
+      session: { model: string; providerId: string; systemPrompt: string | null };
+    };
+    expect(localBody.session.model).toHaveLength(200);
+    expect(localBody.session.providerId).toHaveLength(100);
+    expect(localBody.session.systemPrompt).toHaveLength(25_000);
   });
 });

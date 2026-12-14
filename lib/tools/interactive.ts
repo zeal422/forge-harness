@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { isVercelDeployment } from '../deploy-target';
 import type { TodoItem } from '../types';
 import {
   ToolInputError,
@@ -100,6 +101,13 @@ export const askUserTool: ToolDefinition = {
     const parsed = askSchema.safeParse(args);
     if (!parsed.success) {
       throw new ToolInputError(parsed.error.issues.map((issue) => issue.message).join('; '));
+    }
+    // Pending questions live in one instance's registry; on Vercel the
+    // answer POST may land on another instance and never resolve.
+    if (isVercelDeployment()) {
+      throw new ToolInputError(
+        'ask_user is unavailable in Vercel mode, which is auto-only. Proceed with the best available interpretation.',
+      );
     }
     ctx.emit({
       type: 'question',

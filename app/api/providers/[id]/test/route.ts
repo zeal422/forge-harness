@@ -2,6 +2,7 @@ import { apiError, json } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { testProviderConnection } from '@/lib/providers/credentials';
 import { getProviderPreset } from '@/lib/providers/registry';
+export const maxDuration = 300;
 
 type RouteContext = { params: Promise<{ id: string }> };
 

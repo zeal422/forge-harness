@@ -10,6 +10,7 @@ export interface SessionRow {
   system_prompt: string | null;
   todos_json: string;
   stats_json: string;
+  run_owner: string | null;
   created_at: string;
   updated_at: string;
   message_count?: number;

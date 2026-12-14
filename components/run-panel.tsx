@@ -31,6 +31,10 @@ export function RunPanel({
   const [providerId, setProviderId] = useState(session.providerId);
   const [mode, setMode] = useState<PermissionMode>(session.permissionMode);
   const [systemPrompt, setSystemPrompt] = useState(session.systemPrompt ?? '');
+  // Baseline captured at mount (the panel remounts per session): the prop
+  // can later be refetched with a differently truncated prompt, and only
+  // the editor's own initial value proves the field was left unchanged.
+  const [initialSystemPrompt] = useState(() => session.systemPrompt);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -39,15 +43,27 @@ export function RunPanel({
     setSaving(true);
     setSaveError(null);
     try {
+      // Submit only edited fields: the fetched detail may carry a
+      // budget-truncated systemPrompt, and sending it back unchanged
+      // would overwrite the complete prompt in the store.
+      const nextSystemPrompt = systemPrompt || null;
+      const patch: {
+        title?: string;
+        model?: string;
+        providerId?: string;
+        permissionMode?: PermissionMode;
+        systemPrompt?: string | null;
+      } = {};
+      if (title !== session.title) patch.title = title;
+      if (model !== session.model) patch.model = model;
+      if (providerId !== session.providerId) patch.providerId = providerId;
+      if (mode !== session.permissionMode) patch.permissionMode = mode;
+      if (nextSystemPrompt !== (initialSystemPrompt || null)) {
+        patch.systemPrompt = nextSystemPrompt;
+      }
       await apiFetch(`/api/sessions/${session.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          title,
-          model,
-          providerId,
-          permissionMode: mode,
-          systemPrompt: systemPrompt || null,
-        }),
+        body: JSON.stringify(patch),
       });
       setDirty(false);
       await onChanged();

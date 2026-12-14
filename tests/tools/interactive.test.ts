@@ -86,6 +86,27 @@ describe('ask_user', () => {
     expect(result.output).toBe('The user dismissed the question without answering.');
   });
 
+  it('is unavailable under the Vercel predicate', async () => {
+    const saved = {
+      VERCEL: process.env.VERCEL,
+      VERCEL_ENV: process.env.VERCEL_ENV,
+    };
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    try {
+      const { ctx, events } = makeToolContext({ workspace, askAnswer: 'later' });
+      await expect(askUserTool.execute({ question: 'Pick one' }, ctx)).rejects.toThrow(
+        ToolInputError,
+      );
+      expect(events.some((event) => event.type === 'question')).toBe(false);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it('rejects malformed questions', async () => {
     const { ctx } = makeToolContext({ workspace });
     await expect(askUserTool.execute({}, ctx)).rejects.toThrow(ToolInputError);

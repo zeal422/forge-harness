@@ -3,6 +3,7 @@
 import {
   useCallback,
   useRef,
+  useState,
   type Dispatch,
   type MutableRefObject,
   type SetStateAction,
@@ -60,6 +61,9 @@ export function useSessionActions({
   // Without this, "New session" clicked while an earlier load is in flight
   // gets overwritten the moment that load lands (seen live in e2e).
   const loadGeneration = useRef(0);
+  // Latest detail-load failure, surfaced by the shell when no session
+  // detail is loaded so a failed load does not masquerade as an empty state.
+  const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
 
   // A stored mode the current config no longer offers (Vercel auto-only)
   // must not override the config sync that ran before this load.
@@ -74,8 +78,17 @@ export function useSessionActions({
   const loadSession = useCallback(
     async (id: string) => {
       const generation = ++loadGeneration.current;
-      const payload = await apiFetch<SessionPayload>(`/api/sessions/${encodeURIComponent(id)}`);
+      let payload: SessionPayload;
+      try {
+        payload = await apiFetch<SessionPayload>(`/api/sessions/${encodeURIComponent(id)}`);
+      } catch (error) {
+        if (generation === loadGeneration.current) {
+          setSessionLoadError(error instanceof Error ? error.message : 'Failed to load session.');
+        }
+        throw error;
+      }
       if (generation !== loadGeneration.current) return;
+      setSessionLoadError(null);
       const detail = payload.session;
       activeSessionRef.current = id;
       setSession(detail);
@@ -329,6 +342,7 @@ export function useSessionActions({
 
   return {
     loadSession,
+    sessionLoadError,
     selectSession,
     newSession,
     deleteSession,

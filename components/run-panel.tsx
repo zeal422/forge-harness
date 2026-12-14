@@ -1,13 +1,12 @@
 'use client';
 
-import { useState } from 'react';
 import { Download, RefreshCw, Save, Trash2 } from 'lucide-react';
-import { apiFetch } from '@/lib/client/api';
 import type { AppConfig } from '@/lib/client/types';
 import type { PermissionMode, SessionDetail } from '@/lib/types';
 import { cx, formatCost, formatDuration, formatTokens, pluralize } from '@/lib/utils';
 import { Badge, Button } from './ui';
 import { Select } from './ui/select';
+import { useRunPanelEditor } from './run-panel-state';
 
 const MODE_LABELS: Record<PermissionMode, string> = {
   auto: 'Auto',
@@ -26,62 +25,23 @@ export function RunPanel({
   onChanged: () => Promise<void>;
   onDelete: (id: string) => void;
 }) {
-  const [title, setTitle] = useState(session.title);
-  const [model, setModel] = useState(session.model);
-  const [providerId, setProviderId] = useState(session.providerId);
-  const [mode, setMode] = useState<PermissionMode>(session.permissionMode);
-  const [systemPrompt, setSystemPrompt] = useState(session.systemPrompt ?? '');
-  // Baseline captured at mount (the panel remounts per session): the prop
-  // can later be refetched with a differently truncated prompt, and only
-  // the editor's own initial value proves the field was left unchanged.
-  const [initialSystemPrompt] = useState(() => session.systemPrompt);
-  const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-
-  const save = async () => {
-    setSaving(true);
-    setSaveError(null);
-    try {
-      // Submit only edited fields: the fetched detail may carry a
-      // budget-truncated systemPrompt, and sending it back unchanged
-      // would overwrite the complete prompt in the store.
-      const nextSystemPrompt = systemPrompt || null;
-      const patch: {
-        title?: string;
-        model?: string;
-        providerId?: string;
-        permissionMode?: PermissionMode;
-        systemPrompt?: string | null;
-      } = {};
-      if (title !== session.title) patch.title = title;
-      if (model !== session.model) patch.model = model;
-      if (providerId !== session.providerId) patch.providerId = providerId;
-      if (mode !== session.permissionMode) patch.permissionMode = mode;
-      if (nextSystemPrompt !== (initialSystemPrompt || null)) {
-        patch.systemPrompt = nextSystemPrompt;
-      }
-      await apiFetch(`/api/sessions/${session.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      setDirty(false);
-      await onChanged();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Failed to save the settings.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const reload = async () => {
-    setSaveError(null);
-    try {
-      await onChanged();
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Failed to reload the session.');
-    }
-  };
+  const {
+    title,
+    setTitle,
+    model,
+    setModel,
+    providerId,
+    setProviderId,
+    mode,
+    setMode,
+    systemPrompt,
+    setSystemPrompt,
+    dirty,
+    saving,
+    saveError,
+    save,
+    reload,
+  } = useRunPanelEditor(session, onChanged);
 
   const stats = session.stats;
   const cards = [
@@ -186,10 +146,10 @@ export function RunPanel({
           <label className="block">
             <span className="text-muted mb-1 block text-[10px]">Title</span>
             <input
+              maxLength={120}
               value={title}
               onChange={(event) => {
                 setTitle(event.target.value);
-                setDirty(true);
               }}
               className="border-line-strong text-fg focus:border-lime/50 h-8 w-full rounded-md border bg-[#0a0e13] px-2.5 text-xs focus:outline-none"
             />
@@ -202,7 +162,12 @@ export function RunPanel({
                 value={providerId}
                 onChange={(next) => {
                   setProviderId(next);
-                  setDirty(true);
+                  const nextProvider = config.providers.find((item) => item.id === next);
+                  const nextModels = nextProvider?.models ?? [];
+                  const fallbackModel = nextProvider?.defaultModel ?? nextModels[0]?.id;
+                  if (fallbackModel && !nextModels.some((item) => item.id === model)) {
+                    setModel(fallbackModel);
+                  }
                 }}
                 options={config.providers.map((item) => ({
                   value: item.id,
@@ -218,7 +183,6 @@ export function RunPanel({
                 value={mode}
                 onChange={(next) => {
                   setMode(next as PermissionMode);
-                  setDirty(true);
                 }}
                 options={config.permissionModes.map((item) => ({
                   value: item,
@@ -236,7 +200,6 @@ export function RunPanel({
               value={model}
               onChange={(event) => {
                 setModel(event.target.value);
-                setDirty(true);
               }}
               className="border-line-strong text-fg focus:border-lime/50 h-8 w-full rounded-md border bg-[#0a0e13] px-2.5 font-mono text-[11px] focus:outline-none"
             />
@@ -252,7 +215,6 @@ export function RunPanel({
               value={systemPrompt}
               onChange={(event) => {
                 setSystemPrompt(event.target.value);
-                setDirty(true);
               }}
               rows={4}
               placeholder="Leave empty to use the built-in Forge prompt."
@@ -264,10 +226,15 @@ export function RunPanel({
             size="sm"
             onClick={() => void save()}
             loading={saving}
-            disabled={!dirty}
+            disabled={!dirty || saving || session.status === 'running'}
           >
             <Save className="h-3 w-3" /> Save settings
           </Button>
+          {session.status === 'running' ? (
+            <p className="text-muted-2 text-[11px]">
+              Settings can be saved after the run finishes.
+            </p>
+          ) : null}
           {saveError ? (
             <p className="border-danger/30 bg-danger/[0.06] text-danger rounded-lg border px-2.5 py-1.5 text-[11px]">
               {saveError}
@@ -313,6 +280,7 @@ export function RunPanel({
             size="sm"
             variant="outline"
             onClick={() => void reload()}
+            disabled={saving}
             title="Reload session from the server"
           >
             <RefreshCw className="h-3 w-3" /> Reload

@@ -116,6 +116,13 @@ describe('runAgentLoop', () => {
     );
   });
 
+  it('completes without a store when persistence is disabled', async () => {
+    llm = new ScriptedLLM([{ text: 'no store reply' }]);
+    const result = await runAgentLoop(deps({ store: undefined, persist: false }));
+    expect(result.status).toBe('completed');
+    expect(result.finalText).toBe('no store reply');
+  });
+
   it('executes tools and feeds results back to the model', async () => {
     llm = new ScriptedLLM([
       {

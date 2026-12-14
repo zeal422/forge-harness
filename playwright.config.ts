@@ -1,7 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { defineConfig, devices } from '@playwright/test';
+
+// Unique storage per managed run: the deferred teardown cleaner receives
+// these paths through the config and deletes only this run's directories,
+// never a later run's.
+const e2eRunId = randomUUID();
+const e2eDataDir = `.tmp-e2e-data-${e2eRunId}`;
+const e2eWorkspacesDir = `.tmp-e2e-workspaces-${e2eRunId}`;
 
 export default defineConfig({
   testDir: './e2e',
+  globalTeardown: './e2e/global-teardown.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
@@ -17,13 +26,18 @@ export default defineConfig({
   webServer: process.env.PLAYWRIGHT_SKIP_WEBSERVER
     ? undefined
     : {
-        command: 'bun run dev',
+        command: `bun e2e/clean-e2e-data.mjs --immediate ${e2eDataDir} ${e2eWorkspacesDir} && bun run dev`,
         url: 'http://127.0.0.1:3000',
-        reuseExistingServer: true,
+        // The launch command resets the disposable data directories before
+        // the dev server starts (instrumentation opens the store at boot,
+        // so cleaning after launch would not reset the live database). Set
+        // PLAYWRIGHT_REUSE_SERVER=1 to reuse a server already on the port;
+        // the command, and its cleanup, do not run in that case.
+        reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === '1',
         timeout: 120000,
         env: {
-          HARNESS_DATA: './.tmp-e2e-data',
-          HARNESS_WORKSPACES: './.tmp-e2e-workspaces',
+          HARNESS_DATA: `./${e2eDataDir}`,
+          HARNESS_WORKSPACES: `./${e2eWorkspacesDir}`,
         },
       },
 });

@@ -32,7 +32,7 @@ export function historyChars(messages: AgentMessage[]): number {
   );
 }
 
-function findCut(messages: AgentMessage[], keepRecent: number): number {
+export function findCut(messages: AgentMessage[], keepRecent: number): number {
   let start = Math.max(1, messages.length - keepRecent);
   // Never start on a tool result: include its assistant message as well.
   while (start > 1 && messages[start]?.role === 'tool') start -= 1;
@@ -98,7 +98,9 @@ export async function compactHistory(
   const dropped = messages.slice(1, cut);
   let summary: string;
   try {
-    summary = (await options.summarizer(dropped, options.signal)).slice(0, 8_000);
+    const raw = await options.summarizer(dropped, options.signal);
+    if (!raw.trim()) throw new Error('Summarizer returned an empty summary.');
+    summary = raw.trim().slice(0, 8_000);
   } catch {
     summary = `Older context omitted (${dropped.length} messages, ~${Math.round(
       dropped.reduce((sum, message) => sum + message.content.length, 0) / 1000,

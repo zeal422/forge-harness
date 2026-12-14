@@ -73,7 +73,8 @@ export function hasFlag(tokens: string[], short: string, long: string): boolean 
 
 /** True when the token list invokes `rm` recursively against a catastrophic target. */
 function isCatastrophicRm(tokens: string[]): boolean {
-  const base = (tokens[0] ?? '').split('/').pop()!;
+  if (tokens.length === 0) return false;
+  const base = (tokens[0] as string).split('/').pop()!;
   if (base !== 'rm') return false;
   const args = tokens.slice(1);
   const recursive = args.some(

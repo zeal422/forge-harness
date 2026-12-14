@@ -271,7 +271,7 @@ export async function executeToolCall(
       aborted = true;
     }
   } finally {
-    if (timeoutHandle) clearTimeout(timeoutHandle);
+    clearTimeout(timeoutHandle);
     deps.signal.removeEventListener('abort', onOuterAbort);
     // Kill any work the tool left behind, timed out or not.
     toolController.abort();

@@ -56,6 +56,24 @@ function context(overrides: Partial<SlashCommandContext> = {}) {
   return { ctx, calls };
 }
 
+describe('executeSlashCommand fallback arms', () => {
+  it('lists no known providers when the catalog is empty', async () => {
+    const { ctx, calls } = context({ providers: [] });
+    await executeSlashCommand(command('provider'), ctx);
+    expect(calls.showToast).toHaveBeenCalledWith('Usage: /provider <provider-id> (known: none)');
+  });
+
+  it('shows the generic compaction failure toast for non-Error throws', async () => {
+    const { ctx, calls } = context({
+      compactSession: vi.fn(async () => {
+        throw 'boom-string';
+      }),
+    });
+    await executeSlashCommand(command('compact'), ctx);
+    expect(calls.showToast).toHaveBeenCalledWith('Compaction failed.');
+  });
+});
+
 describe('executeSlashCommand', () => {
   it('reports unknown commands', async () => {
     const { ctx, calls } = context();

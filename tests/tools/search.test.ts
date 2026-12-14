@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -152,5 +153,55 @@ describe('grep tool', () => {
 
   it('rejects invalid regular expressions', async () => {
     await expect(grepTool.execute({ pattern: '(' }, ctx)).rejects.toBeInstanceOf(ToolInputError);
+  });
+
+  it('stops listing files once the walk budget is exhausted', async () => {
+    const manyDir = path.join(workspace, 'many');
+    fs.mkdirSync(manyDir, { recursive: true });
+    for (let index = 0; index < 5001; index += 1) {
+      fs.writeFileSync(path.join(manyDir, `f${index}.txt`), '');
+    }
+    const result = await grepTool.execute({ pattern: 'needle' }, ctx);
+    expect(result.output).toContain('0 matches');
+    // Without the walk budget every file would be scanned; the budget
+    // stops the listing (and therefore the scan) at exactly 5,000 files.
+    expect((result.data as { filesScanned: number }).filesScanned).toBe(5000);
+    expect(result.output).toContain('walk stopped at 5,000 files');
+    expect((result.data as { walkTruncated: boolean }).walkTruncated).toBe(true);
+  }, 30_000);
+
+  it('skips non-regular files while walking', async () => {
+    fs.writeFileSync(path.join(workspace, 'real.txt'), 'needle here');
+    execFileSync('mkfifo', [path.join(workspace, 'pipe')]);
+    const result = await grepTool.execute({ pattern: 'needle' }, ctx);
+    expect(result.output).toContain('real.txt:1');
+  });
+
+  it('truncates when matches reach the limit in an earlier file', async () => {
+    fs.writeFileSync(path.join(workspace, 'a.txt'), 'needle a');
+    fs.writeFileSync(path.join(workspace, 'b.txt'), 'needle b');
+    const result = await grepTool.execute({ pattern: 'needle', maxResults: 1 }, ctx);
+    expect(result.output).toContain('(truncated)');
+    const data = result.data as { matches: unknown[] };
+    expect(data.matches).toHaveLength(1);
+  });
+});
+
+describe('glob tool outside-workspace note', () => {
+  it('uses the singular wording for one filtered match', async () => {
+    const outside = fs.mkdtempSync(path.join(path.dirname(workspace), 'forge-outside-'));
+    try {
+      fs.writeFileSync(path.join(outside, 'one.txt'), 'x');
+      const result = await globTool.execute({ pattern: `../${path.basename(outside)}/*.txt` }, ctx);
+      expect(result.output).toContain('1 match outside the workspace hidden');
+      const data = result.data as { filteredOut?: number };
+      expect(data.filteredOut).toBe(1);
+
+      fs.writeFileSync(path.join(outside, 'two.txt'), 'y');
+      const plural = await globTool.execute({ pattern: `../${path.basename(outside)}/*.txt` }, ctx);
+      expect(plural.output).toContain('2 matches outside the workspace hidden');
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

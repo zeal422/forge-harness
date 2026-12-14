@@ -475,4 +475,79 @@ describe('rule validation', () => {
     const root = proposeRule('write_file', { path: 'top.txt' }, '/tmp/forge-spec');
     expect(root).toMatchObject({ specifier: '*' });
   });
+
+  it('returns null for a fetch rule without a usable URL', () => {
+    expect(proposeRule('fetch_url', {}, '/tmp/forge-spec')).toBeNull();
+  });
+});
+
+describe('rule applicability arms', () => {
+  const denyBash = (specifier: string | null): PermissionRule => ({
+    tool: 'bash',
+    specifier,
+    effect: 'deny',
+    raw: 'bash(git *)',
+  });
+
+  it('ignores rules for a different tool', () => {
+    const result = evaluatePermission({
+      tool: 'write_file',
+      risk: 'write',
+      mode: 'auto',
+      specifier: 'src/file.ts',
+      rules: [denyBash('git *')],
+    });
+    expect(result.decision).toBe('allow');
+  });
+
+  it('applies a bare-tool rule to every specifier', () => {
+    const result = evaluatePermission({
+      tool: 'bash',
+      risk: 'execute',
+      mode: 'auto',
+      specifier: 'anything',
+      rules: [denyBash(null)],
+    });
+    expect(result.decision).toBe('deny');
+  });
+
+  it('matches an exact bash specifier without a trailing star through the glob fallback', () => {
+    const result = evaluatePermission({
+      tool: 'bash',
+      risk: 'execute',
+      mode: 'default',
+      specifier: 'git status',
+      rules: [{ tool: 'bash', specifier: 'git status', effect: 'allow', raw: 'bash(git status)' }],
+    });
+    expect(result.decision).toBe('allow');
+    expect(result.reason).toContain('permission rule');
+  });
+
+  it('does not apply a scoped rule when the call has no specifier', () => {
+    const result = evaluatePermission({
+      tool: 'bash',
+      risk: 'execute',
+      mode: 'auto',
+      specifier: null,
+      rules: [denyBash('git *')],
+    });
+    expect(result.decision).toBe('allow');
+  });
+
+  it('skips invalid forge.json allow and deny entries while collecting', () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-collect-invalid-'));
+    const store = new HarnessStore(':memory:');
+    try {
+      fs.writeFileSync(
+        path.join(workspace, 'forge.json'),
+        JSON.stringify({ permissions: { allow: ['bogus-entry'], deny: ['also-bogus'] } }),
+        'utf8',
+      );
+      const session = store.createSession();
+      expect(collectPermissionRules(workspace, store, session.id)).toEqual([]);
+    } finally {
+      store.close();
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
 });

@@ -56,6 +56,10 @@ test.describe('visual and accessibility coverage', () => {
         await document.fonts.ready;
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       });
+      // The Next dev build-activity pill overlays the footer while other
+      // parallel workers trigger on-demand route compilation; wait for it
+      // to clear so the capture is deterministic.
+      await expect(page.getByText('Compiling', { exact: false })).toBeHidden({ timeout: 30_000 });
       // Screenshot the main chat region, not the whole page: the sidebar's
       // session list and the right-hand workspace panel reflect whatever the
       // shared e2e database happens to contain, while the chat column with
@@ -66,7 +70,9 @@ test.describe('visual and accessibility coverage', () => {
       await expect(page.locator('main')).toHaveScreenshot(`home-${viewport.name}.png`, {
         animations: 'disabled',
         caret: 'hide',
-        timeout: 8_000,
+        // The retry window absorbs a compile that starts right after the
+        // pill-clear wait above: later captures in the window are clean.
+        timeout: 30_000,
       });
     });
 

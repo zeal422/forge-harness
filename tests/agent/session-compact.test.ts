@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -48,6 +48,21 @@ describe('compactSessionHistory', () => {
       registry.finish(session.id, 'completed');
       void run;
     }
+  });
+
+  it('returns nothing-to-drop for an empty session without resolving credentials', async () => {
+    const session = store.createSession();
+    const llmFactory = vi.fn(async () => {
+      throw new Error('must not be called');
+    });
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'nothing-to-drop', droppedMessages: 0 });
+    expect(llmFactory).not.toHaveBeenCalled();
   });
 
   it('reports missing sessions', async () => {
@@ -120,6 +135,61 @@ describe('compactSessionHistory', () => {
     });
     expect(result).toMatchObject({ ok: false, reason: 'error' });
     expect(result.summary).toBeNull();
+  });
+
+  it('stringifies a non-Error summarizer failure into the error result', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'v'.repeat(400)}`);
+    }
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => {
+        throw 'boom-string';
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'error', error: 'boom-string' });
+  });
+
+  it('falls back to the deterministic summary when the summarizer returns empty text', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'w'.repeat(400)}`);
+    }
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () =>
+        ({
+          stream: async function* (): AsyncGenerator<LLMChunk> {},
+        }) as never,
+    });
+    expect(result.ok).toBe(true);
+    const messages = store.getSession(session.id)!.messages;
+    expect(messages[1]!.content).toContain('Older context omitted');
+  });
+
+  it('keeps real summary text that follows a long whitespace prefix', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'w'.repeat(400)}`);
+    }
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () =>
+        ({ stream: scriptedList(`${' '.repeat(8000)}real summary`) }) as never,
+    });
+    expect(result.ok).toBe(true);
+    const messages = store.getSession(session.id)!.messages;
+    expect(messages[1]!.content).toContain('real summary');
   });
 
   it('compacts through the production path without test seams', async () => {

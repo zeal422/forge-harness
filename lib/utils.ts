@@ -18,6 +18,10 @@ export function truncateMiddle(text: string, max: number): string {
   return `${text.slice(0, half)}…${text.slice(text.length - half)}`;
 }
 
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '-';
   if (ms < 1000) return `${Math.round(ms)}ms`;

@@ -30,6 +30,7 @@ The same build runs on Vercel in a bounded hybrid mode. Local behavior is unchan
 
 - Storage defaults under the system temp directory (`forge-data` and `forge-workspaces`); explicit `HARNESS_DATA` and `HARNESS_WORKSPACES` still win. `/tmp` is up to 500 MB per instance, not shared across instances, and lost when the instance recycles, so sessions, stored credentials, permission rules, and workspace files are ephemeral there. Env-provided provider keys survive because they live in dashboard env, not the database.
 - Permission mode is forced to `auto`: creation, a session update, and an imported session are coerced to `auto`, non-auto run starts are refused with a 409, and `ask_user` is unavailable. Approvals, questions, steering, and aborts are process-local, so cross-instance follow-ups can refuse or 404.
+- Local runs are single-process and Vercel instances do not share a database file, so cross-process claiming on one file is not a supported deployment. Local reconciliation clears persisted `running` rows with no local run on that basis; a fresh owned row from a crashed process clears at the next send attempt rather than at boot.
 - Request bodies cap at 4,000,000 bytes on Vercel (messages and import), responses serialize through the closed budget in `lib/session-response.ts`: a payload that fits is returned untouched; while over budget images are omitted first; if still over, the newest 500 messages and 200 todos are kept, then oldest tool payloads, pending entries, and messages are truncated or dropped, long strings are capped at 4,000 chars, and a terminal shell keeps every field present with empty arrays. Exports stream bytes.
 - Every API route pins `maxDuration` 300, which also keeps route configuration uniform for Vercel function grouping. Runs longer than the cap are killed mid-flight.
 - The messages route heartbeat (`: ping` every 15 seconds, `X-Accel-Buffering: no`) already exists; confirm it reaches the browser on the preview deployment.
@@ -54,7 +55,7 @@ Scope details that keep the guarantee airtight:
 - Digit-only assignment values under token-shaped keys pass through: `access_token_expires_at: 1734023456` or `max_tokens: 12800000` are timestamps and counters, not credentials. Keys that name real secrets (`password`, `secret`, `api_key`) stay masked even when the value is digits only.
 - Fake-secret tests live in `tests/security-redact.test.ts`; the runner-level paths are covered in `tests/agent/session-runner-features.test.ts`.
 
-## Coverage policy: 96% and it stays there
+## Coverage policy: 98% gates with working-target headroom
 
 `vitest.config.mts` sets global thresholds on all four metrics:
 
@@ -62,13 +63,13 @@ Scope details that keep the guarantee airtight:
 coverage: {
   provider: 'v8',
   include: ['lib/**/*.ts'],
-  thresholds: { lines: 96, functions: 96, branches: 96, statements: 96 },
+  thresholds: { lines: 98, functions: 98, branches: 98, statements: 98 },
 }
 ```
 
-- `bun run test` runs with `--coverage`, so every verify fails below 96%. Merging code that lowers coverage means touching the config deliberately.
+- `bun run test` runs with `--coverage`, so every verify fails below 98%. Merging code that lowers coverage means touching the config deliberately.
 - Type-only modules (`types.ts`) and declarations are excluded from the measurement.
-- Last full verification measured about 98.3% statements / 96.16% branches / 97.9% functions / 99.0% lines across `lib/`, with 975 tests passing. Branches sit closest to the floor, about 0.16 points (four covered branches) above the 96% line on that run, so treat a small coverage dip as a real failure to fix, not noise to wave through.
+- Last full verification measured about 99.3% statements / 99.35% branches / 99.0% functions / 99.5% lines across `lib/`, with 1081 tests passing. Every metric clears the 98% gates with headroom (branches by more than 30 covered branches, functions by 6), so treat a small coverage dip as a real failure to fix, not noise to wave through.
 - When adding a feature, add tests for it in the same change; if a new branch is genuinely unreachable, prefer refactoring over weakening the threshold.
 - `tests/setup.ts` points `HARNESS_DATA` at a throwaway per-worker directory, so a stray `getStore()` default never opens the real on-disk database under `data/` and parallel workers cannot fight each other for one file. Tests that need a specific location set `HARNESS_DATA` (or `HARNESS_DB`) themselves; `resetStoreForTests()` closes the store it drops, so leaked connections and their OAuth sweepers do not pile up inside a worker.
 
@@ -118,7 +119,7 @@ LLM behaviour is tested with scripted `LLMClient` fakes (`ScriptedLLM`, `SlowLLM
 
 Because the mocked SSE body EOFs immediately, the shell re-syncs from `GET /api/sessions/:id`. The mocks must model the server's final state in the detail route (status, messages and todos).
 
-Playwright expects Chromium. If the bundled revision is unavailable, point `PLAYWRIGHT_EXECUTABLE_PATH` at an existing Chromium binary.
+Playwright expects Chromium. If the bundled revision is unavailable, point `PLAYWRIGHT_EXECUTABLE_PATH` at an existing Chromium binary. Set `PLAYWRIGHT_SKIP_WEBSERVER=1` to run against a server you started yourself instead of the managed one, and `PLAYWRIGHT_REUSE_SERVER=1` to reuse a server already on port 3000 (the default is a fresh managed server whose launch command resets the disposable `.tmp-e2e-*` data directories before the server starts, because instrumentation opens the store at boot, and teardown removes them after the managed server stops; against an externally managed server, cleanup is skipped because that server may hold the storage open).
 
 When a screenshot looks broken in a way the code cannot explain, separate the app from the evidence pipeline before changing anything: `node scripts/diagnostics/sidebar-truth.mjs` boots the real server against a fresh data directory and saves an unmasked full-UI shot to `artifacts/`. The same rule protects verify itself: vitest caches transforms, and a stale cache once made impossible assertions pass. If a verify result contradicts the code you are looking at, `rm -rf node_modules/.vite` and re-run before drawing conclusions.
 
@@ -151,6 +152,8 @@ No CI workflow is present in this tree. Before committing, run `bun run check` l
 | `FORGE_DEFAULT_PROVIDER`                                                                            | first preset                           | Default provider preset id reported by `GET /api/config`.                                                                                                                       |
 | `VERCEL`                                                                                            | unset locally                          | Platform-provided (`1`) when system environment variables are enabled; the hybrid predicate also requires `VERCEL_ENV` not to be `development`.                                 |
 | `VERCEL_ENV`                                                                                        | unset locally                          | Platform-provided `production`, `preview`, or `development`.                                                                                                                    |
+| `PLAYWRIGHT_SKIP_WEBSERVER`                                                                         | unset                                  | Tests only. Skips the Playwright-managed server so the suite runs against a server you started yourself. E2E data cleanup is skipped for that external server.                  |
+| `PLAYWRIGHT_REUSE_SERVER`                                                                           | unset                                  | Tests only. Set to `1` to reuse a server already listening on port 3000 instead of starting a fresh managed one. E2E data cleanup is skipped for that external server.          |
 
 ## Conventions
 

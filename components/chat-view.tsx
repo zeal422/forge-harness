@@ -99,6 +99,15 @@ export function ChatView({
             <Badge variant="neutral">sandboxed bash</Badge>
             <Badge variant="neutral">sqlite history</Badge>
           </div>
+          {run.error ? (
+            <div
+              role="alert"
+              className="border-danger/30 bg-danger/[0.06] mx-auto mt-6 flex max-w-md items-start gap-2 rounded-lg border px-3 py-2 text-left"
+            >
+              <AlertTriangle className="text-danger mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <p className="text-danger text-xs leading-relaxed">{run.error}</p>
+            </div>
+          ) : null}
           <div className="mt-10 grid gap-2 text-left sm:grid-cols-2">
             {SUGGESTIONS.map((suggestion) => (
               <button

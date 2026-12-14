@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /** Bump when SCHEMA_SQL or a migration step changes shape; drives pre-migration backups. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (

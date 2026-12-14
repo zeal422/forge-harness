@@ -50,22 +50,48 @@ export function ProvidersModal({
   const [oauthPending, setOauthPending] = useState<string | null>(null);
   const oauthCleanupRef = useRef<(() => void) | null>(null);
   const onCloseRef = useRef<() => void>(onClose);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
   // Escape closes the modal; a pending OAuth flow must not leak its listener.
+  // Focus moves into the panel on open, Tab stays inside it, and closing
+  // returns focus to the trigger that opened it.
   useEffect(() => {
     if (!open) return;
+    const panel = panelRef.current;
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panel?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onCloseRef.current();
+      if (event.key === 'Escape') {
+        onCloseRef.current();
+        return;
+      }
+      if (event.key === 'Tab' && panel) {
+        const focusables = panel.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       oauthCleanupRef.current?.();
       oauthCleanupRef.current = null;
+      previouslyFocused?.focus();
     };
   }, [open]);
 
@@ -204,7 +230,14 @@ export function ProvidersModal({
         className="absolute inset-0 bg-black/70"
         onClick={onClose}
       />
-      <div className="border-line-strong bg-surface relative flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl">
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Providers"
+        className="border-line-strong bg-surface relative flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border shadow-2xl outline-none"
+      >
         <div className="border-line flex items-center gap-2 border-b px-4 py-3">
           <PlugZap className="text-lime h-4 w-4" />
           <div className="min-w-0 flex-1">
@@ -213,19 +246,25 @@ export function ProvidersModal({
               byok api keys · oauth · local runtimes
             </p>
           </div>
-          <Button size="icon" variant="ghost" onClick={onClose} title="Close">
+          <Button size="icon" variant="ghost" onClick={onClose} title="Close" aria-label="Close">
             <X className="h-4 w-4" />
           </Button>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
           {error ? (
-            <p className="border-danger/30 bg-danger/[0.08] text-danger mb-3 rounded-lg border px-3 py-2 text-xs">
+            <p
+              role="alert"
+              className="border-danger/30 bg-danger/[0.08] text-danger mb-3 rounded-lg border px-3 py-2 text-xs"
+            >
               {error}
             </p>
           ) : null}
           {note ? (
-            <p className="border-mint/25 bg-mint/[0.08] text-mint mb-3 rounded-lg border px-3 py-2 text-xs">
+            <p
+              role="status"
+              className="border-mint/25 bg-mint/[0.08] text-mint mb-3 rounded-lg border px-3 py-2 text-xs"
+            >
               {note}
             </p>
           ) : null}
@@ -288,6 +327,7 @@ export function ProvidersModal({
 
                     {tests[provider.id] ? (
                       <p
+                        role="status"
                         className={cx(
                           'mt-2 rounded-md px-2 py-1.5 font-mono text-[10px]',
                           tests[provider.id]!.ok
@@ -311,6 +351,7 @@ export function ProvidersModal({
                           <div className="border-line flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-[#0a0e13] px-2">
                             <KeyRound className="text-muted-2 h-3 w-3 shrink-0" />
                             <input
+                              aria-label={`${provider.label} API key`}
                               value={keyDrafts[provider.id] ?? ''}
                               onChange={(event) =>
                                 setKeyDrafts((previous) => ({
@@ -355,6 +396,12 @@ export function ProvidersModal({
                     {provider.oauthAvailable && provider.oauthNotes ? (
                       <p className="text-warn/80 mt-1.5 font-mono text-[9px] leading-relaxed">
                         {provider.oauthNotes}
+                      </p>
+                    ) : null}
+                    {!provider.oauthAvailable && provider.authMethods.includes('oauth') ? (
+                      <p className="text-muted-2 mt-1.5 font-mono text-[9px] leading-relaxed">
+                        {provider.oauthNotes ??
+                          'OAuth sign-in is not configured for this provider on this instance. See docs/providers.md for OAuth setup.'}
                       </p>
                     ) : null}
                   </li>

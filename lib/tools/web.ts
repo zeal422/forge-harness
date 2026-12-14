@@ -6,6 +6,7 @@ import { isIP, type LookupFunction } from 'node:net';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import { z } from 'zod';
 import { stripHtml, truncate } from '../utils';
+import { isBlockedIpv6Literal, isPrivateIpAddress } from './ip-validation';
 import {
   ToolInputError,
   text,
@@ -45,7 +46,8 @@ export function assertPublicUrl(value: string): void {
       hostname.startsWith('::ffff:') ||
       hostname.startsWith('fe') ||
       hostname.startsWith('fc') ||
-      hostname.startsWith('fd'));
+      hostname.startsWith('fd') ||
+      isBlockedIpv6Literal(hostname));
   const blocked =
     hostname === 'localhost' ||
     hostname.endsWith('.localhost') ||
@@ -68,29 +70,6 @@ export function assertPublicUrl(value: string): void {
   }
 }
 
-function isPrivateIpAddress(rawAddress: string): boolean {
-  const address = rawAddress.toLowerCase().replace(/^\[|\]$/g, '');
-  if (address.startsWith('::ffff:')) return true;
-  if (isIP(address) === 4) {
-    return (
-      /^127\./.test(address) ||
-      /^10\./.test(address) ||
-      /^192\.168\./.test(address) ||
-      /^169\.254\./.test(address) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(address) ||
-      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address) ||
-      address === '0.0.0.0'
-    );
-  }
-  return (
-    address === '::' ||
-    address === '::1' ||
-    address.startsWith('fe') ||
-    address.startsWith('fc') ||
-    address.startsWith('fd')
-  );
-}
-
 export interface PinnedFetchResponse {
   status: number;
   headers: Headers;
@@ -110,15 +89,12 @@ export type PinnedTransport = (
  * private. The returned records are the only addresses the transport may
  * dial: pinning matters because a second unrestricted lookup at connect
  * time is a DNS rebinding window between validation and connection. IP
- * literals need no resolution and return no records, after the same
- * private-range check.
+ * literals need no resolution and return no records; assertPublicUrl has
+ * already refused private literals on every hop.
  */
 async function resolvePublicAddresses(hostnameRaw: string): Promise<LookupAddress[]> {
   const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, '');
   if (isIP(hostname) !== 0) {
-    if (isPrivateIpAddress(hostname)) {
-      throw new ToolInputError('Fetching private or local network addresses is not allowed.');
-    }
     return [];
   }
   let records: LookupAddress[];
@@ -361,7 +337,6 @@ export const webSearchTool: ToolDefinition = {
         results: items,
       });
     } catch (error) {
-      if (error instanceof ToolInputError) throw error;
       throw new ToolInputError(
         `Web search failed: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -395,7 +370,8 @@ export const fetchUrlTool: ToolDefinition = {
         throw new ToolInputError('The page returned no readable content.');
       }
       const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-      const title = (titleMatch ? stripHtml(titleMatch[1] ?? '').trim() : '') || parsed.data.url;
+      const titleText = titleMatch?.[1];
+      const title = (titleText ? stripHtml(titleText).trim() : '') || parsed.data.url;
       return text(truncate(`# ${title}\nSource: ${parsed.data.url}\n\n${readable}`, 24_000), {
         url: parsed.data.url,
         title,

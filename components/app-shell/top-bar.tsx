@@ -29,6 +29,7 @@ export function TopBar({
         variant="ghost"
         className="lg:hidden"
         onClick={onOpenSessions}
+        aria-label="Sessions"
         title="Sessions"
       >
         <PanelLeft className="h-4 w-4" />
@@ -44,6 +45,7 @@ export function TopBar({
         variant="ghost"
         className="lg:hidden"
         onClick={onOpenMobileRight}
+        aria-label="Workspace and run details"
         title="Workspace and run details"
       >
         <PanelRight className="h-4 w-4" />
@@ -53,6 +55,7 @@ export function TopBar({
         variant="ghost"
         className="hidden lg:inline-flex"
         onClick={onToggleRight}
+        aria-label={rightOpen ? 'Hide side panel' : 'Show side panel'}
         title={rightOpen ? 'Hide side panel' : 'Show side panel'}
       >
         <PanelRight className="h-4 w-4" />

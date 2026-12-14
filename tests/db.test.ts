@@ -158,6 +158,29 @@ describe('HarnessStore', () => {
     expect(store.claimSessionRun('missing-session', {}, 'run-3')).toBe(false);
   });
 
+  it('releaseSessionRun only releases for the owning run', () => {
+    const session = store.createSession();
+    expect(store.claimSessionRun(session.id, {}, 'run-1')).toBe(true);
+    expect(store.releaseSessionRun(session.id, 'run-2', 'idle')).toBe(false);
+    expect(store.getSession(session.id)!.status).toBe('running');
+    expect(store.claimSessionRun(session.id, {}, 'run-2')).toBe(false);
+    expect(store.releaseSessionRun(session.id, 'run-1', 'idle')).toBe(true);
+    expect(store.getSession(session.id)!.status).toBe('idle');
+    expect(store.releaseSessionRun('missing-session', 'run-1', 'idle')).toBe(false);
+  });
+
+  it('markSessionErrorIfUnchanged only marks when updatedAt still matches', () => {
+    const session = store.createSession();
+    expect(store.claimSessionRun(session.id, {}, 'run-1')).toBe(true);
+    expect(store.markSessionErrorIfUnchanged(session.id, '1970-01-01T00:00:00.000Z')).toBe(false);
+    expect(store.getSession(session.id)!.status).toBe('running');
+    const observed = store.getSession(session.id)!.updatedAt;
+    expect(store.markSessionErrorIfUnchanged(session.id, observed)).toBe(true);
+    const marked = store.getSession(session.id)!;
+    expect(marked.status).toBe('error');
+    expect(store.markSessionErrorIfUnchanged(session.id, marked.updatedAt)).toBe(false);
+  });
+
   it('cleanupStale preserves fresh owned claims and clears expired ones', () => {
     const session = store.createSession();
     expect(store.claimSessionRun(session.id, {}, 'run-1')).toBe(true);
@@ -557,5 +580,27 @@ describe('resolveDataDir deployment defaults', () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe('repository fallback arms', () => {
+  it('returns null when updating a missing tool call', () => {
+    expect(store.updateToolCall('missing-id', { status: 'running' })).toBeNull();
+  });
+
+  it('stores a null session id for a session-scoped rule without a session', () => {
+    const rule = store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'git *',
+      effect: 'allow',
+      scope: 'session',
+    });
+    expect(rule.sessionId).toBeNull();
+  });
+
+  it('does not derive a session title from a blank first user message', () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', '   ');
+    expect(store.getSession(session.id)!.title).toBe('New session');
   });
 });

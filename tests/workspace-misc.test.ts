@@ -44,7 +44,15 @@ describe('workspace paths', () => {
     const created = getWorkspacePath('session-c');
     expect(created).toBe(path.join(process.cwd(), 'workspaces', 'session-c'));
     expect(fs.existsSync(created)).toBe(true);
-    fs.rmSync(path.join(process.cwd(), 'workspaces'), { recursive: true, force: true });
+    // Remove this test's session dir, then the shared root only when it is
+    // empty: parallel test workers share cwd/workspaces and may create
+    // their own session dirs concurrently.
+    fs.rmSync(created, { recursive: true, force: true });
+    try {
+      fs.rmdirSync(path.join(process.cwd(), 'workspaces'));
+    } catch {
+      // Other workers still have session dirs under the shared root.
+    }
     process.env.HARNESS_WORKSPACES = root;
   });
 
@@ -311,6 +319,25 @@ describe('resolveWorkspacesRoot deployment defaults', () => {
         expect(resolveWorkspacesRoot()).toBe(path.join(process.cwd(), 'workspaces'));
       },
     );
+  });
+});
+
+describe('ancestor walk and entry ordering', () => {
+  it('stops the ancestor walk at the filesystem root', () => {
+    const existsSpy = vi.spyOn(fs, 'existsSync').mockReturnValue(false);
+    try {
+      expect(() => resolveInsideWorkspace(workspace, 'missing/deep.txt')).toThrow(/symlink/);
+    } finally {
+      existsSpy.mockRestore();
+    }
+  });
+
+  it('sorts directories before files', () => {
+    fs.mkdirSync(path.join(workspace, 'zdir'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'a.txt'), 'x');
+    const entries = listWorkspaceEntries(workspace);
+    expect(entries.map((entry) => entry.name)).toEqual(['zdir', 'a.txt']);
+    expect(entries[0]!.type).toBe('directory');
   });
 });
 

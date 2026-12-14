@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { createMcpToolset, McpClient, McpError, mcpToolName } from '@/lib/tools/mcp';
 
 const SERVER_SCRIPT = fileURLToPath(new URL('../helpers/mcp-fake-server.mjs', import.meta.url));
+const BRANCH_SERVER_SCRIPT = fileURLToPath(
+  new URL('../helpers/mcp-branch-server.mjs', import.meta.url),
+);
 
 let workspace: string;
 
@@ -460,5 +463,96 @@ describe('tools/list shape tolerance', () => {
     } finally {
       client.dispose();
     }
+  });
+});
+
+describe('branch fixture server', () => {
+  it('rejects pending requests when the server stdin errors', async () => {
+    const client = new McpClient(process.execPath, [BRANCH_SERVER_SCRIPT], {}, { cwd: workspace });
+    const proc = (
+      client as unknown as {
+        process: {
+          stdin: { emit: (event: string, error: Error) => void };
+          signalCode: string | null;
+        };
+      }
+    ).process;
+    try {
+      const pending = client.initialize();
+      proc.stdin.emit('error', new Error('write EPIPE'));
+      await expect(pending).rejects.toThrow(/stdin failed: write EPIPE/);
+      // The stdin failure closes requests but must not strand the child:
+      // dispose still terminates it.
+      client.dispose();
+      await expect.poll(() => proc.signalCode, { timeout: 5_000 }).not.toBeNull();
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it('caps accumulated stderr at the server chunk boundary', async () => {
+    const client = new McpClient(process.execPath, [BRANCH_SERVER_SCRIPT], {}, { cwd: workspace });
+    try {
+      await client.initialize();
+      await client.callTool('flood1', {});
+      await expect.poll(() => client.serverError().length, { timeout: 5_000 }).toBe(10_000);
+      await client.callTool('flood2', {});
+      await expect.poll(() => client.serverError().length, { timeout: 5_000 }).toBe(20_000);
+      await client.callTool('flood3', {});
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(client.serverError().length).toBe(20_000);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it('keeps only text parts from mixed content', async () => {
+    const client = new McpClient(process.execPath, [BRANCH_SERVER_SCRIPT], {}, { cwd: workspace });
+    try {
+      await client.initialize();
+      const call = await client.callTool('mixed', {});
+      expect(call.text).toBe('visible');
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it('surfaces the fallback message for an error tool with no text', async () => {
+    const toolset = await createMcpToolset(
+      {
+        branch: { command: process.execPath, args: [BRANCH_SERVER_SCRIPT], env: {}, enabled: true },
+      },
+      { workspace },
+    );
+    try {
+      const tool = toolset.tools.find((item) => item.name === 'mcp_branch_fail-empty');
+      expect(tool).toBeDefined();
+      await expect(tool!.execute({}, {} as never)).rejects.toThrow(
+        'MCP tool "fail-empty" reported an error.',
+      );
+      const noschema = toolset.tools.find((item) => item.name === 'mcp_branch_noschema');
+      expect(noschema!.parameters).toEqual({ type: 'object', properties: {} });
+    } finally {
+      toolset.dispose();
+    }
+  });
+
+  it('skips a server configured without args', async () => {
+    // `false` exits immediately, so the missing-args fallback is exercised
+    // without waiting out the initialize timeout on a bare node REPL whose
+    // stdin the client holds open.
+    const toolset = await createMcpToolset(
+      {
+        branch: {
+          command: 'false',
+          args: undefined as unknown as string[],
+          env: {},
+          enabled: true,
+        },
+      },
+      { workspace },
+    );
+    expect(toolset.tools).toEqual([]);
+    toolset.dispose();
   });
 });

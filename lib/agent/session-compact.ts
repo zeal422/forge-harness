@@ -2,7 +2,7 @@ import { loadForgeConfig } from '../config';
 import { getStore, type HarnessStore } from '../db';
 import { getWorkspacePath } from '../workspace';
 import { getRunRegistry } from './run-registry';
-import { compactHistory, createSummarizer, historyChars } from './compaction';
+import { compactHistory, createSummarizer, findCut, historyChars } from './compaction';
 import { historyFromMessages } from './loop';
 import type { LLMClient } from './types';
 import { createLLMClientFor } from '../providers/llm-factory';
@@ -68,6 +68,21 @@ export async function compactSessionHistory(options: {
 
   const history = historyFromMessages(session.messages);
   const charsBefore = historyChars(history);
+
+  // Nothing droppable needs no provider call: answer before resolving
+  // credentials so an empty or short session gets a graceful no-op even
+  // when no provider is configured.
+  if (findCut(history, KEEP_RECENT) <= 1) {
+    return {
+      ok: false,
+      reason: 'nothing-to-drop',
+      droppedMessages: 0,
+      droppedToolCalls: 0,
+      charsBefore,
+      charsAfter: charsBefore,
+      summary: null,
+    };
+  }
 
   let llm: LLMClient;
   try {

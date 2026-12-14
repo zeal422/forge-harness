@@ -140,7 +140,9 @@ export function Sidebar({
                     aria-label={`Delete ${session.title}`}
                     onClick={(event) => {
                       event.stopPropagation();
-                      onDelete(session.id);
+                      if (window.confirm(`Delete session "${session.title}" and its workspace?`)) {
+                        onDelete(session.id);
+                      }
                     }}
                     disabled={running}
                     className="text-muted-2 hover:bg-danger/10 hover:text-danger focus-visible:text-danger absolute top-1/2 right-1.5 flex -translate-y-1/2 rounded p-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40 max-lg:opacity-100"

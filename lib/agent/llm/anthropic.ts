@@ -132,6 +132,9 @@ export class AnthropicClient implements LLMClient {
           tool_choice: { type: 'auto' },
         };
 
+        // Never dispatch an already-aborted request, whatever fetch does
+        // with the signal it is handed.
+        if (request.signal.aborted) throw new Error('Aborted');
         const response = await this.fetchImpl(`${this.preset.baseUrl}/v1/messages`, {
           method: 'POST',
           headers: {

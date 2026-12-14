@@ -65,24 +65,26 @@ const grepSchema = z.object({
   maxResults: z.number().int().min(1).max(500).optional(),
 });
 
-function listFilesRecursive(root: string, dir: string, files: string[], budget = 5000): void {
+/** Returns true when the walk budget stopped the scan before the tree ended. */
+function listFilesRecursive(root: string, dir: string, files: string[], budget = 5000): boolean {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(dir, { withFileTypes: true });
   } catch {
-    return;
+    return false;
   }
   for (const entry of entries) {
-    if (files.length >= budget) return;
+    if (files.length >= budget) return true;
     if (entry.isSymbolicLink()) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       if (IGNORED_DIRECTORIES.has(entry.name)) continue;
-      listFilesRecursive(root, full, files, budget);
+      if (listFilesRecursive(root, full, files, budget)) return true;
     } else if (entry.isFile()) {
       files.push(full);
     }
   }
+  return false;
 }
 
 function looksBinary(filePath: string, content: string): boolean {
@@ -200,6 +202,7 @@ export const grepTool: ToolDefinition = {
     }
 
     let files: string[] = [];
+    let walkTruncated = false;
     const stat = fs.statSync(base);
     if (stat.isFile()) {
       files = [base];
@@ -219,7 +222,7 @@ export const grepTool: ToolDefinition = {
         throw new ToolInputError(`Invalid glob filter: ${(error as Error).message}`);
       }
     } else {
-      listFilesRecursive(base, base, files);
+      walkTruncated = listFilesRecursive(base, base, files);
     }
 
     const maxResults = parsed.data.maxResults ?? 100;
@@ -228,10 +231,6 @@ export const grepTool: ToolDefinition = {
     let truncated = false;
 
     outer: for (const file of files) {
-      if (matches.length >= maxResults) {
-        truncated = true;
-        break;
-      }
       let content: string;
       try {
         const fileStat = fs.statSync(file);
@@ -244,7 +243,7 @@ export const grepTool: ToolDefinition = {
       filesScanned += 1;
       const lines = content.split('\n');
       for (let index = 0; index < lines.length; index += 1) {
-        const line = lines[index] ?? '';
+        const line = lines[index] as string;
         if (!regex.test(line)) continue;
         matches.push({
           path: relativeToWorkspace(ctx.workspace, file),
@@ -259,12 +258,13 @@ export const grepTool: ToolDefinition = {
     }
 
     const body = matches.map((match) => `${match.path}:${match.line}: ${match.text}`).join('\n');
-    const header = `${matches.length} match${matches.length === 1 ? '' : 'es'} across ${filesScanned} file${filesScanned === 1 ? '' : 's'}${truncated ? ' (truncated)' : ''}`;
+    const header = `${matches.length} match${matches.length === 1 ? '' : 'es'} across ${filesScanned} file${filesScanned === 1 ? '' : 's'}${truncated ? ' (truncated)' : ''}${walkTruncated ? ' (walk stopped at 5,000 files)' : ''}`;
     return text(truncate(`${header}\n${body || '(no matches)'}`, 24_000), {
       pattern: parsed.data.pattern,
       matches,
       filesScanned,
       truncated,
+      walkTruncated,
     });
   },
 };

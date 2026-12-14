@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { OpenAICompatibleClient } from '@/lib/agent/llm';
 import type { LLMChunk, LLMRequest } from '@/lib/agent/types';
 import { requireProviderPreset } from '@/lib/providers/registry';
+import { ToolCallAccumulators, readErrorMessage } from '@/lib/agent/llm/shared';
 
 const preset = requireProviderPreset('deepseek');
 
@@ -248,5 +249,36 @@ describe('request shaping and empty streams', () => {
       vi.fn(async () => new Response(null)),
     );
     await expect(collect(client, makeRequest())).rejects.toThrow(/empty stream/);
+  });
+
+  it('throws before fetching when the request signal is already aborted', async () => {
+    const fetchMock = vi.fn(async () => sseResponse([]));
+    const client = new OpenAICompatibleClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-test-key-123' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const controller = new AbortController();
+    controller.abort();
+    await expect(collect(client, { ...makeRequest(), signal: controller.signal })).rejects.toThrow(
+      'Aborted',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('shared stream helpers', () => {
+  it('keys an id-opened tool call without an index into the last bucket', () => {
+    const accumulators = new ToolCallAccumulators();
+    accumulators.add({ id: 'call-1', function: { name: 'bash', arguments: '{"command":' } });
+    accumulators.add({ function: { arguments: '"ls"}' } });
+    const [call] = accumulators.values();
+    expect(call).toMatchObject({ id: 'call-1', name: 'bash', arguments: '{"command":"ls"}' });
+  });
+
+  it('falls back to raw text when the error payload message is empty', async () => {
+    const payload = JSON.stringify({ error: { message: '' }, message: '' });
+    const response = new Response(payload, { status: 400 });
+    await expect(readErrorMessage(response)).resolves.toBe(payload);
   });
 });

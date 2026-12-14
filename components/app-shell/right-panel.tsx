@@ -49,6 +49,7 @@ export function RightPanel({
             <button
               key={tab.id}
               type="button"
+              aria-pressed={rightTab === tab.id}
               onClick={() => onTabChange(tab.id)}
               className={cx(
                 'flex h-7 items-center gap-1.5 rounded-md px-2.5 font-mono text-[10px] tracking-wide uppercase transition-colors',
@@ -66,6 +67,8 @@ export function RightPanel({
           variant="ghost"
           className="ml-auto h-7 w-7 xl:hidden"
           onClick={onCloseMobile}
+          aria-label="Close panel"
+          title="Close panel"
         >
           <X className="h-3.5 w-3.5" />
         </Button>

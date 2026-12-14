@@ -317,3 +317,33 @@ describe('Vercel import force-auto', () => {
     expect(body.session.permissionMode).toBe('plan');
   });
 });
+
+describe('session title whitespace', () => {
+  it('trims titles on create and patch', async () => {
+    const res = await createViaRoute({ title: '  padded title  ' });
+    expect(res.status).toBe(201);
+    const created = (await res.json()) as { session: SessionDetail };
+    expect(created.session.title).toBe('padded title');
+
+    const patchRes = await patchSession(
+      jsonRequest(`http://localhost/api/sessions/${created.session.id}`, {
+        title: '  renamed  ',
+      }),
+      { params: Promise.resolve({ id: created.session.id }) },
+    );
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as { session: SessionDetail };
+    expect(patched.session.title).toBe('renamed');
+  });
+
+  it('rejects whitespace-only titles on create and patch', async () => {
+    expect((await createViaRoute({ title: '   ' })).status).toBe(400);
+    const session = getStore().createSession();
+    const res = await patchSession(
+      jsonRequest(`http://localhost/api/sessions/${session.id}`, { title: '   ' }),
+      { params: Promise.resolve({ id: session.id }) },
+    );
+    expect(res.status).toBe(400);
+    expect(getStore().getSession(session.id)?.title).toBe(session.title);
+  });
+});

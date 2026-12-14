@@ -81,8 +81,8 @@ export function validateProviderPresets(
 }
 
 /** Throws when the catalog is invalid; used by tests and release checks. */
-export function assertProviderPresets(): void {
-  const issues = validateProviderPresets();
+export function assertProviderPresets(presets: ProviderPreset[] = listProviderPresets()): void {
+  const issues = validateProviderPresets(presets);
   if (issues.length > 0) {
     throw new Error(
       `Invalid provider catalog:\n${issues.map((issue) => `- ${issue.providerId}: ${issue.message}`).join('\n')}`,

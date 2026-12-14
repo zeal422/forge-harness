@@ -109,10 +109,9 @@ export function updateSession(
 }
 
 /**
- * Atomically claims a session for a new run: the conditional update only
- * lands when no run is already persisted, so two processes sharing one
- * database file cannot both proceed. Returns false when already claimed
- * or the session is gone.
+ * Atomically claims a session for a new run at the claim moment only:
+ * the conditional update lands when no run is persisted. Returns false
+ * when already claimed or the session is gone.
  */
 export function claimSessionRun(
   db: DatabaseSync,
@@ -230,11 +229,9 @@ export function mergeStats(db: DatabaseSync, sessionId: string, stats: Partial<R
 }
 
 /**
- * Marks anything left mid-flight by a process restart as interrupted.
- * Unowned `running` rows predate claim ownership and always clear. Owned
- * rows may belong to a live peer process sharing this database, so they
- * clear only once untouched past the 300s stale window the route
- * reconciliation uses, never merely because this process opened the file.
+ * Marks mid-flight leftovers from a restart as interrupted. Unowned
+ * `running` rows always clear; owned rows clear only past the 300s stale
+ * window, so a crashed process's fresh claim clears at next send, not boot.
  */
 export function cleanupStale(db: DatabaseSync): void {
   db.prepare(

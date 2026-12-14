@@ -14,7 +14,7 @@ import { isVercelDeployment } from '@/lib/deploy-target';
 export const maxDuration = 300;
 
 const updateSchema = z.object({
-  title: z.string().min(1).max(120).optional(),
+  title: z.string().trim().min(1).max(120).optional(),
   model: z.string().min(1).max(120).optional(),
   providerId: z.string().min(1).max(60).optional(),
   permissionMode: z.enum(['auto', 'default', 'plan']).optional(),

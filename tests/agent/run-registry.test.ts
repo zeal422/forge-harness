@@ -183,6 +183,16 @@ describe('queued steering messages', () => {
     expect(registry.drainQueuedMessages('s1')).toEqual([]);
   });
 
+  it('resolves a pending question with an empty answer when the signal aborts', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const controller = new AbortController();
+    const promise = registry.requestQuestion('s1', question('q1'), controller.signal);
+    controller.abort();
+    await expect(promise).resolves.toBe('');
+    registry.finish('s1', 'completed');
+  });
+
   it('refuses queues and drains for sessions without an active run', () => {
     const registry = new RunRegistry();
     expect(registry.queueUserMessage('ghost', 'hi')).toBe(false);

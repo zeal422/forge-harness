@@ -572,3 +572,18 @@ describe('subagent tool scoping', () => {
     expect(await runner({ description: 'd', prompt: 'p', agent: 'scout' })).toContain('scouted');
   });
 });
+
+describe('parseFrontmatter branch arms', () => {
+  it('skips comment and blank lines inside the frontmatter block', () => {
+    const parsed = parseFrontmatter('---\n# a comment\n\nname: reviewer\n---\nBody text');
+    expect(parsed).not.toBeNull();
+    expect(parsed!.fields.name).toBe('reviewer');
+    expect(parsed!.body).toBe('Body text');
+  });
+
+  it('replaces a scalar value when a list item follows the same key', () => {
+    const parsed = parseFrontmatter('---\nname: first\n  - item-one\n---\nBody');
+    expect(parsed).not.toBeNull();
+    expect(parsed!.fields.name).toEqual(['item-one']);
+  });
+});

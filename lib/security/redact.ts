@@ -173,7 +173,8 @@ export const REDACTION_EXEMPT_TOOLS: ReadonlySet<string> = new Set(['read_file']
  * is holding secrets the transcript has no business storing.
  */
 export function isCredentialPath(filePath: string): boolean {
-  const name = filePath.split(/[\\/]/).pop()?.toLowerCase() ?? '';
+  const segments = filePath.split(/[\\/]/);
+  const name = (segments[segments.length - 1] as string).toLowerCase();
   if (name === '.env.example') return false;
   return (
     name === '.env' ||

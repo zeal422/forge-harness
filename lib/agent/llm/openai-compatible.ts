@@ -58,6 +58,9 @@ export class OpenAICompatibleClient implements LLMClient {
 
         const body = this.buildBody(request, request.messages, includeUsage);
 
+        // Never dispatch an already-aborted request, whatever fetch does
+        // with the signal it is handed.
+        if (request.signal.aborted) throw new Error('Aborted');
         const response = await this.fetchImpl(`${this.preset.baseUrl}/chat/completions`, {
           method: 'POST',
           headers,

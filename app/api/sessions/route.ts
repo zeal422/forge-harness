@@ -7,7 +7,7 @@ import { fitSessionList } from '@/lib/session-response';
 export const maxDuration = 300;
 
 const createSchema = z.object({
-  title: z.string().max(120).optional(),
+  title: z.string().trim().min(1).max(120).optional(),
   model: z.string().min(1).max(120).optional(),
   providerId: z.string().min(1).max(60).optional(),
   permissionMode: z.enum(['auto', 'default', 'plan']).optional(),

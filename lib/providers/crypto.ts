@@ -28,19 +28,68 @@ function keyFromFile(): Buffer {
     }
   }
   const generated = randomBytes(32).toString('hex');
-  // Write through a temp file + rename so two processes booting at once can
-  // never interleave half-written keys into the same file.
+  // Write through a temp file + hard link so two processes booting at once
+  // can never interleave half-written keys, and installation never replaces
+  // a competitor key: link fails instead of overwriting an existing file.
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(temp, `${generated}\n`, { mode: 0o600 });
   try {
-    fs.renameSync(temp, file);
+    fs.linkSync(temp, file);
   } catch {
     // Another process won the race; its key is already in place.
     fs.rmSync(temp, { force: true });
-    const existing = fs.readFileSync(file, 'utf8').trim();
+    let existing = '';
+    let missing = false;
+    try {
+      existing = fs.readFileSync(file, 'utf8').trim();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      missing = true;
+    }
     if (/^[0-9a-f]{64}$/i.test(existing)) {
       return Buffer.from(existing, 'hex');
     }
+    if (!missing) {
+      // Repairing an existing invalid file by truncating it is unsafe: a
+      // competitor key landing between the reread above and the write would
+      // be destroyed, and no exclusive-create flag applies to a file that
+      // already exists. Refuse without overwriting instead.
+      process.stderr.write(
+        '[forge] warning: credential key file contains an invalid key; refusing to overwrite it.\n',
+      );
+      throw new Error(
+        'Credential key file contains an invalid key; refusing to overwrite it. Delete the key file to generate a new one.',
+      );
+    }
+    // The file vanished after the lost race: persist the generated key with
+    // an exclusive create so a competitor key landing in the window is
+    // never truncated.
+    try {
+      fs.writeFileSync(file, `${generated}\n`, { mode: 0o600, flag: 'wx' });
+    } catch {
+      try {
+        const raced = fs.readFileSync(file, 'utf8').trim();
+        if (/^[0-9a-f]{64}$/i.test(raced)) {
+          return Buffer.from(raced, 'hex');
+        }
+      } catch {
+        // No readable key to adopt; refuse below.
+      }
+      // Refuse to seal with a key that never reached disk: credentials
+      // saved under it would be unreadable after restart.
+      process.stderr.write(
+        '[forge] warning: could not persist the generated credential key; refusing to seal credentials with an ephemeral key.\n',
+      );
+      throw new Error(
+        'Could not persist the generated credential key; refusing to seal credentials with an ephemeral key.',
+      );
+    }
+  }
+  try {
+    fs.rmSync(temp, { force: true });
+  } catch {
+    // A leftover temp file is ignored by later boots, which read only the
+    // key file itself.
   }
   return Buffer.from(generated, 'hex');
 }

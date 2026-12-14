@@ -51,13 +51,17 @@ describe('crypto key sources', () => {
     expect(decryptJson<typeof payload>(encrypted)).toEqual(payload);
   });
 
-  it('regenerates invalid secret files', () => {
+  it('refuses invalid secret files without overwriting them', () => {
     const keyFile = path.join(process.env.HARNESS_DATA!, '.secret');
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
     fs.writeFileSync(keyFile, 'not-hex');
-    const payload = { ok: true };
-    expect(decryptJson<typeof payload>(encryptJson(payload))).toEqual(payload);
-    expect(fs.readFileSync(keyFile, 'utf8').trim()).toMatch(/^[0-9a-f]{64}$/);
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      expect(() => encryptJson({ ok: true })).toThrow(/invalid key; refusing to overwrite/);
+      expect(fs.readFileSync(keyFile, 'utf8')).toBe('not-hex');
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 
   it('writes a 0600 secret file when no env key exists', () => {

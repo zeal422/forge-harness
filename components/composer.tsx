@@ -44,6 +44,10 @@ export interface ComposerProps {
   value: string;
   onChange: (value: string) => void;
   running: boolean;
+  /** Run lifecycle status, used to restore the draft after a failed send. */
+  runStatus?: string;
+  /** Current run error, used to restore the draft after a failed send. */
+  sendError?: string | null;
   providerId: string;
   providers: ConfigProviderSummary[];
   onProviderChange: (providerId: string) => void;
@@ -121,6 +125,8 @@ export function Composer({
   value,
   onChange,
   running,
+  runStatus = 'idle',
+  sendError = null,
   providerId,
   providers,
   onProviderChange,
@@ -140,6 +146,28 @@ export function Composer({
   const [images, setImages] = useState<ComposerImage[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  // Last submitted payload, restored into the composer when the send fails
+  // before anything was persisted so the user's text is not lost.
+  const pendingSubmitRef = useRef<{ content: string; images: ComposerImage[] } | null>(null);
+  const prevRunStatusRef = useRef(runStatus);
+
+  useEffect(() => {
+    const previousStatus = prevRunStatusRef.current;
+    prevRunStatusRef.current = runStatus;
+    const pending = pendingSubmitRef.current;
+    if (!pending) return;
+    if (runStatus === 'idle' && previousStatus !== 'idle') {
+      pendingSubmitRef.current = null;
+      return;
+    }
+    if (runStatus === 'error' && previousStatus !== 'error' && sendError) {
+      pendingSubmitRef.current = null;
+      if (value === '') {
+        onChange(pending.content);
+        if (pending.images.length > 0) setImages(pending.images);
+      }
+    }
+  }, [runStatus, sendError, value, onChange]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -196,11 +224,21 @@ export function Composer({
     const content = value.trim();
     // While a run is active the message still goes through: the server queues
     // it and the agent receives it at the next turn boundary (steering).
+    // Steering is text-only, so attached images stay attached for the next
+    // fresh message instead of being silently dropped with the steer.
     if (!content && images.length === 0) return;
-    onSend(content, images);
+    const steering = running && content.length > 0;
+    pendingSubmitRef.current = { content, images: steering ? [] : images };
+    onSend(content, steering ? [] : images);
     onChange('');
-    setImages([]);
-    setImageError(null);
+    if (steering) {
+      if (images.length > 0) {
+        setImageError('Images stay attached for your next message; steering is text-only.');
+      }
+    } else {
+      setImages([]);
+      setImageError(null);
+    }
     if (textareaRef.current) textareaRef.current.style.height = '0px';
   };
 
@@ -352,7 +390,7 @@ export function Composer({
                   type="button"
                   onClick={submit}
                   disabled={!value.trim()}
-                  className="border-lime/40 bg-lime/10 text-lime hover:bg-lime/20 ml-auto flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-40"
+                  className="border-lime/40 bg-lime/10 text-lime hover:bg-lime/20 ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-40"
                   title="Send as steering message for the running agent"
                 >
                   <CornerDownRight className="h-3 w-3" /> Steer
@@ -360,7 +398,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={onStop}
-                  className="border-danger/30 bg-danger/10 text-danger hover:bg-danger/20 flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors"
+                  className="border-danger/30 bg-danger/10 text-danger hover:bg-danger/20 flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors"
                 >
                   <Square className="h-3 w-3 fill-current" /> Stop
                 </button>
@@ -370,7 +408,8 @@ export function Composer({
                 type="button"
                 onClick={submit}
                 disabled={!value.trim() && images.length === 0}
-                className="bg-lime hover:bg-lime-dim ml-auto flex h-8 w-8 items-center justify-center rounded-lg text-[#0b0e05] transition-colors disabled:bg-[#2c3520] disabled:text-[#6f7a5a]"
+                className="bg-lime hover:bg-lime-dim ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#0b0e05] transition-colors disabled:bg-[#2c3520] disabled:text-[#6f7a5a]"
+                aria-label="Send message"
                 title="Send message"
               >
                 <ArrowUp className="h-4 w-4" />

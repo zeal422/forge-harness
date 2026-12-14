@@ -46,6 +46,36 @@ describe('resolveProviderAuth', () => {
     expect(auth).toMatchObject({ kind: 'none', reason: /No credentials for Z.AI/ });
   });
 
+  it('falls back to the expired token when the refreshed record is not OAuth', async () => {
+    process.env.FORGE_ANTHROPIC_OAUTH_CLIENT_ID = 'client-id-123';
+    const expired = {
+      kind: 'oauth' as const,
+      accessToken: 'old-token-123456',
+      refreshToken: 'refresh-123456',
+      expiresAt: Date.now() - 1000,
+    };
+    let calls = 0;
+    const fakeStore = {
+      getProviderCredential: () =>
+        ++calls === 1 ? expired : { kind: 'api-key' as const, apiKey: 'sk-other-123456' },
+      setProviderCredential: () => undefined,
+    };
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ access_token: 'new-token-123456', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const auth = await resolveProviderAuth(fakeStore as never, 'anthropic');
+      expect(auth).toMatchObject({ kind: 'oauth', accessToken: 'old-token-123456' });
+    } finally {
+      delete process.env.FORGE_ANTHROPIC_OAUTH_CLIENT_ID;
+    }
+  });
+
   it('resolves the Z.AI env key as an environment credential', async () => {
     process.env.ZAI_API_KEY = 'zai-env-key-123456';
     const auth = await resolveProviderAuth(store, 'zai');
@@ -278,6 +308,43 @@ describe('testProviderConnection', () => {
     expect(result.ok).toBe(true);
     expect(result.modelCount).toBe(1);
     store.deleteProviderCredential('deepseek');
+  });
+
+  it('omits the detail suffix when the error body cannot be read', async () => {
+    process.env.ZAI_API_KEY = 'zai-env-key-123456';
+    const fetchMock = vi.fn(
+      async () =>
+        ({
+          ok: false,
+          status: 500,
+          text: async () => {
+            throw new Error('read failed');
+          },
+        }) as unknown as Response,
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await testProviderConnection(store, 'zai');
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('HTTP 500');
+    expect(result.detail).not.toContain('read failed');
+  });
+
+  it('reports no model count when the models body is not JSON', async () => {
+    process.env.ZAI_API_KEY = 'zai-env-key-123456';
+    const fetchMock = vi.fn(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new Error('not json');
+          },
+        }) as unknown as Response,
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await testProviderConnection(store, 'zai');
+    expect(result.ok).toBe(true);
+    expect(result.modelCount).toBeUndefined();
   });
 
   it('uses Anthropic headers for the Anthropic provider', async () => {

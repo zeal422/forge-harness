@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -105,6 +105,36 @@ describe('read_file', () => {
     await expect(listDirTool.execute({ path: 'nope-missing' }, ctx)).rejects.toThrow(
       ToolInputError,
     );
+  });
+
+  it('omits the size suffix for entries whose stat fails', async () => {
+    fs.writeFileSync(path.join(workspace, 'real.txt'), 'hello');
+    fs.symlinkSync('missing-target', path.join(workspace, 'broken-link'));
+    const listing = await listDirTool.execute({ path: '.' }, ctx);
+    const lines = listing.output.split('\n');
+    expect(lines).toContain('broken-link');
+    expect(lines).toContain('real.txt  (5 bytes)');
+  });
+
+  it('propagates non-workspace errors when listing an unreadable directory', async () => {
+    // Inject EACCES instead of relying on chmod: runners with permission
+    // bypass (root) would otherwise read straight through the lock.
+    const locked = path.join(workspace, 'locked');
+    fs.mkdirSync(locked, { recursive: true });
+    const original = fs.readdirSync;
+    vi.spyOn(fs, 'readdirSync').mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+      if (String(target).endsWith('locked')) {
+        const error = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+        error.code = 'EACCES';
+        throw error;
+      }
+      return (original as (...args: unknown[]) => unknown).call(fs, target, ...rest);
+    }) as typeof fs.readdirSync);
+    try {
+      await expect(listDirTool.execute({ path: 'locked' }, ctx)).rejects.toThrow(/EACCES/);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('rejects files above the read size limit', async () => {

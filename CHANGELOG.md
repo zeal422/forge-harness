@@ -4,6 +4,32 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.6] - 2026-12-14
+
+### Fixed
+
+- RunPanel system prompt edits persist on the second save: clearing or reverting a saved prompt now sends the field instead of comparing against the mount-time baseline.
+- Schema version 2. Existing databases back up once on upgrade; for databases still on the old shape that backup precedes the `run_owner` migration, while databases already opened by 0.1.5 (which added the column under version 1) back up before the version stamp catches up. Health reports `schemaVersion: 2` and `schemaApplied: 2` after the upgrade.
+- RunPanel edits made while a save is in flight keep their unsaved state instead of being marked saved when the earlier save resolves.
+- Empty or whitespace-only compaction summaries fall back to the deterministic summary note instead of replacing older history with an empty summary.
+- A generated credential key is persisted after a lost startup race instead of existing only in memory, and sealing now refuses to proceed when that persistence fails.
+- An existing credential key file that does not contain a valid key is refused instead of being overwritten or regenerated. Delete the invalid `.secret` file to generate a new key; credentials sealed under the lost key stay unreadable.
+- MCP stdio clients reject pending requests when the server stdin errors instead of letting the stream exception surface uncaught, and disposal still terminates the child process after a stdin failure closed the client.
+- RunPanel settings stay consistent: Reload resyncs the form fields from the server, saving is disabled while a run is active, and every field compares against a local baseline (like the prompt already did) so a failed refresh cannot resend unchanged fields.
+- `fetch_url` refuses IPv4-embedded IPv6 literals whose embedded address is private (IPv4-compatible and well-known NAT64 forms) and local-use NAT64 translation prefixes, while public well-known NAT64 destinations stay allowed for DNS64 networks.
+- Grep reports when the 5,000-file walk budget stops the scan short instead of implying the whole tree was searched.
+- A send that fails before anything is persisted now shows the run error on the empty-session screen and restores the draft into the composer instead of losing the message.
+- Composer drafts are scoped per session, session detail load failures show a retryable alert instead of an empty state, and sidebar session deletion asks for confirmation.
+- The rewind menu opens downward near the top of the viewport and clamps horizontally, the mobile drawer closes on Escape, and the send button keeps its full tap target at narrow widths.
+- An empty or short session compacts as a graceful no-op without resolving provider credentials, whitespace-only session titles are rejected and padded titles stored trimmed, and binary workspace previews show their error outside the copyable file content.
+- The login page redirects home when the access gate is off, and the providers modal gained dialog semantics, focus management, labelled API key inputs, live error regions, and an explanation when OAuth is not configured for a provider.
+- Steering a running session keeps attached images for the next message with a notice instead of dropping them, RunPanel Save re-disables when edits are reverted to saved values, changing the RunPanel provider resets an incompatible model, and Reload asks before discarding unsaved edits.
+
+### Tests and docs
+
+- Coverage thresholds raised from 96% to 98% on all four metrics, landing at 99.31% statements, 99.35% branches, 99.04% functions, and 99.51% lines across `lib/` with 1081 tests passing.
+- E2E runs start a fresh managed server by default, with per-run storage directories cleaned before launch and by a deferred teardown cleaner after the server stops. `PLAYWRIGHT_REUSE_SERVER=1` reuses a server already on port 3000, and `PLAYWRIGHT_SKIP_WEBSERVER=1` runs against a server started outside Playwright.
+
 ## [0.1.5] - 2026-12-13
 
 ### Added

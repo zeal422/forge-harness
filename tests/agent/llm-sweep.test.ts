@@ -89,7 +89,7 @@ describe('llm micro-branches', () => {
     const request = requestWith([{ role: 'user', content: 'hi' }]);
     request.signal = controller.signal;
     await expect(collect(client, request)).rejects.toThrow(/Aborted/);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('parses error bodies of every shape', async () => {

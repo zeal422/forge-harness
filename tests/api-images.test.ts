@@ -77,6 +77,10 @@ describe('parseJsonBody byte caps', () => {
     expect(body).toEqual({ a: 1 });
   });
 
+  it('returns an empty object for a bodyless request', async () => {
+    await expect(parseJsonBody(new Request('http://localhost/x'))).resolves.toEqual({});
+  });
+
   it('still rejects a declared content-length past the cap up front', async () => {
     await expect(
       parseJsonBody(requestWith(['{}'], { 'content-length': String(MAX_MESSAGE_BODY_BYTES * 5) })),

@@ -97,6 +97,15 @@ describe('transcript helpers', () => {
     expect(patchToolCall(messages, 'missing', (call) => call)).toBe(messages);
   });
 
+  it('leaves sibling tool calls untouched when patching a later call', () => {
+    const first = toolCall({ id: 'c1' });
+    const second = toolCall({ id: 'c2' });
+    const messages = [message({ toolCalls: [first, second] })];
+    const patched = patchToolCall(messages, 'c2', (call) => ({ ...call, status: 'success' }));
+    expect(patched[0]!.toolCalls[0]).toBe(first);
+    expect(patched[0]!.toolCalls[1]).toMatchObject({ id: 'c2', status: 'success' });
+  });
+
   it('hydrates pending approvals and questions keyed by call id', () => {
     const approval: ApprovalRequest = {
       callId: 'a1',

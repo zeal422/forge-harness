@@ -1,0 +1,314 @@
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+
+/** Sessions this suite created on the server, deleted again in afterAll. */
+const createdSessionIds: string[] = [];
+
+async function createSessionViaUi(page: Page): Promise<{ id: string; title: string }> {
+  const createdResponse = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
+  );
+  await page.locator('button:has-text("New session")').first().click();
+  const body = (await (await createdResponse).json()) as { session: { id: string; title: string } };
+  createdSessionIds.push(body.session.id);
+  return body.session;
+}
+
+async function storedPrompt(request: APIRequestContext, sessionId: string): Promise<unknown> {
+  const detail = (await (await request.get(`/api/sessions/${sessionId}`)).json()) as {
+    session: { systemPrompt: unknown };
+  };
+  return detail.session.systemPrompt;
+}
+
+function promptEditor(page: Page) {
+  return page.locator('label:has-text("System prompt override") textarea');
+}
+
+async function openRunPanel(page: Page) {
+  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(page.getByText('session settings')).toBeVisible();
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+});
+
+test.afterAll(async ({ request }) => {
+  for (const id of createdSessionIds) {
+    await request.delete(`/api/sessions/${id}`).catch(() => undefined);
+  }
+});
+
+test('run panel retries a failed save and then clears the stored prompt', async ({
+  page,
+  request,
+}) => {
+  const session = await createSessionViaUi(page);
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  let patchAttempts = 0;
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    if (route.request().method() === 'PATCH' && patchAttempts === 0) {
+      patchAttempts += 1;
+      return route.fulfill({ status: 500, json: { error: 'boom' } });
+    }
+    return route.fallback();
+  });
+
+  await prompt.fill('hello');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('boom')).toBeVisible();
+  expect(await storedPrompt(request, session.id)).toBeNull();
+
+  // The rejected PATCH left the baseline unchanged, so the retry sends the
+  // prompt again instead of omitting it as unchanged.
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('hello');
+
+  await prompt.fill('');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect.poll(async () => storedPrompt(request, session.id)).toBeNull();
+});
+
+test('run panel keeps edits made while a save is in flight', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  // Hold the first PATCH response until the test has made its in-flight
+  // edit, so the ordering does not depend on worker speed.
+  let held = false;
+  let releasePatch!: () => void;
+  const patchHeld = new Promise<void>((resolve) => {
+    releasePatch = resolve;
+  });
+  let markPatchInFlight!: () => void;
+  const patchInFlight = new Promise<void>((resolve) => {
+    markPatchInFlight = resolve;
+  });
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    if (route.request().method() === 'PATCH' && !held) {
+      held = true;
+      markPatchInFlight();
+      await patchHeld;
+    }
+    return route.fallback();
+  });
+
+  await prompt.fill('first');
+  const save = page.getByRole('button', { name: 'Save settings' });
+  await save.click();
+  await patchInFlight;
+  await prompt.fill('second');
+  await expect(save).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Reload', exact: true })).toBeDisabled();
+  expect(await storedPrompt(request, session.id)).toBeNull();
+  releasePatch();
+  await expect(save).toBeEnabled();
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('first');
+  await save.click();
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('second');
+});
+
+test('run panel persists a reverted system prompt', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  const title = `Revert panel ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, { data: { title, systemPrompt: 'abc' } });
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('abc');
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  // Parallel tests share one server: select this session explicitly instead
+  // of trusting boot to pick it as the newest.
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await expect(prompt).toHaveValue('abc');
+
+  await prompt.fill('xyz');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('xyz');
+
+  await prompt.fill('abc');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('abc');
+});
+
+test('run panel omits an unchanged truncated prompt from the patch', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  const title = `Truncated panel ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, { data: { title } });
+  const real = (
+    (await (await request.get(`/api/sessions/${session.id}`)).json()) as {
+      session: Record<string, unknown>;
+    }
+  ).session;
+  let patchBody: Record<string, unknown> | undefined;
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    const method = route.request().method();
+    if (method === 'GET') {
+      return route.fulfill({
+        status: 200,
+        json: { session: { ...real, systemPrompt: 'truncated-text', status: 'idle' } },
+      });
+    }
+    if (method === 'PATCH') {
+      patchBody = route.request().postDataJSON() as Record<string, unknown>;
+      return route.fallback();
+    }
+    return route.fallback();
+  });
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await expect(prompt).toHaveValue('truncated-text');
+
+  await prompt.fill('edited');
+  await prompt.fill('truncated-text');
+  // Prompt alone is back at its fetched value, so change the title to
+  // enable Save; the patch must still omit the untouched prompt.
+  await page.locator('label:has-text("Title") input').fill(`${title} updated`);
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect.poll(() => patchBody).toBeDefined();
+  expect(patchBody).not.toHaveProperty('systemPrompt');
+});
+
+test('run panel reload resyncs fields changed on the server', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  const title = `Reload panel ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, {
+    data: { title, systemPrompt: 'before reload' },
+  });
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('before reload');
+
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await expect(prompt).toHaveValue('before reload');
+
+  await request.patch(`/api/sessions/${session.id}`, {
+    data: { title: `${title} updated`, systemPrompt: 'after reload' },
+  });
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('after reload');
+
+  await page.getByRole('button', { name: 'Reload', exact: true }).click();
+  await expect(prompt).toHaveValue('after reload');
+  await expect(page.locator('label:has-text("Title") input')).toHaveValue(`${title} updated`);
+});
+
+test('run panel disables saving while a run is active', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  const title = `Running panel ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, { data: { title } });
+  const real = (await (await request.get(`/api/sessions/${session.id}`)).json()).session;
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ status: 200, json: { session: { ...real, status: 'running' } } });
+    }
+    return route.fallback();
+  });
+
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await prompt.fill('edited while running');
+  await expect(page.getByRole('button', { name: 'Save settings' })).toBeDisabled();
+  await expect(page.getByText('Settings can be saved after the run finishes.')).toBeVisible();
+});
+
+test('run panel reload does not overwrite edits made while it loads', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  const title = `Reload race ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, {
+    data: { title, systemPrompt: 'before reload' },
+  });
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('before reload');
+
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await expect(prompt).toHaveValue('before reload');
+
+  // Hold the reload fetch until an edit lands, then release it: the stale
+  // response must not overwrite the edit.
+  let releaseGet!: () => void;
+  const getHeld = new Promise<void>((resolve) => {
+    releaseGet = resolve;
+  });
+  let markGetInFlight!: () => void;
+  const getInFlight = new Promise<void>((resolve) => {
+    markGetInFlight = resolve;
+  });
+  let held = false;
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    if (route.request().method() === 'GET' && !held) {
+      held = true;
+      markGetInFlight();
+      await getHeld;
+    }
+    return route.fallback();
+  });
+
+  await page.getByRole('button', { name: 'Reload', exact: true }).click();
+  await getInFlight;
+  await prompt.fill('edited during reload');
+  releaseGet();
+
+  await expect(prompt).toHaveValue('edited during reload');
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('before reload');
+});
+
+test('run panel save disables again when edits are reverted to saved values', async ({
+  page,
+  request,
+}) => {
+  const session = await createSessionViaUi(page);
+  const title = `Dirty panel ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, {
+    data: { title, systemPrompt: 'abc' },
+  });
+  await expect.poll(async () => storedPrompt(request, session.id)).toBe('abc');
+
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await expect(prompt).toHaveValue('abc');
+
+  const save = page.getByRole('button', { name: 'Save settings' });
+  await prompt.fill('abc changed');
+  await expect(save).toBeEnabled();
+  await prompt.fill('abc');
+  await expect(save).toBeDisabled();
+});
+
+test('run panel resets the model when the provider changes', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${session.title}")`).first().click();
+  await openRunPanel(page);
+
+  const config = (await (await request.get('/api/config')).json()) as {
+    providers: Array<{ id: string; defaultModel: string }>;
+  };
+  const openai = config.providers.find((provider) => provider.id === 'openai');
+  expect(openai).toBeDefined();
+
+  const modelInput = page.locator('label:has-text("Model") input');
+  const before = await modelInput.inputValue();
+  await page.locator('label:has-text("Provider") button').first().click();
+  await page.getByRole('option', { name: 'OpenAI' }).click();
+
+  await expect(modelInput).toHaveValue(openai!.defaultModel);
+  expect(await modelInput.inputValue()).not.toBe(before);
+});

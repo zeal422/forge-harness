@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  errorMessage,
   escapeRegExp,
   formatBytes,
   formatCost,
@@ -51,6 +52,10 @@ describe('format helpers', () => {
     expect(relativeTime(new Date(Date.now() - 5 * 60_000).toISOString())).toBe('5m ago');
     expect(relativeTime(new Date(Date.now() - 3 * 3600_000).toISOString())).toBe('3h ago');
     expect(relativeTime(new Date(Date.now() - 2 * 86_400_000).toISOString())).toBe('2d ago');
+    const fortyDaysAgo = new Date(Date.now() - 40 * 86_400_000);
+    expect(relativeTime(fortyDaysAgo.toISOString())).toBe(
+      fortyDaysAgo.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+    );
   });
 
   it('pluralizes', () => {
@@ -89,6 +94,20 @@ describe('text helpers', () => {
 
   it('escapes regex characters', () => {
     expect(escapeRegExp('a.b*c(d)[e]\\f')).toBe('a\\.b\\*c\\(d\\)\\[e\\]\\\\f');
+  });
+});
+
+describe('errorMessage', () => {
+  it('reads the message from Error instances', () => {
+    expect(errorMessage(new Error('boom'))).toBe('boom');
+    expect(errorMessage(new TypeError('bad type'))).toBe('bad type');
+  });
+
+  it('stringifies non-Error throwables', () => {
+    expect(errorMessage('plain failure')).toBe('plain failure');
+    expect(errorMessage(42)).toBe('42');
+    expect(errorMessage(null)).toBe('null');
+    expect(errorMessage(undefined)).toBe('undefined');
   });
 });
 

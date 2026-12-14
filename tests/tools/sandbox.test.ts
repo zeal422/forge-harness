@@ -131,4 +131,16 @@ describe('probe caching', () => {
     expect(second).toBe(first);
     expect(typeof first).toBe('boolean');
   });
+
+  it('falls back to a default PATH when the environment has none', () => {
+    const originalPath = process.env.PATH;
+    delete process.env.PATH;
+    try {
+      resetSandboxProbeForTests();
+      expect(typeof isNamespaceSandboxAvailable(workspace)).toBe('boolean');
+    } finally {
+      if (originalPath !== undefined) process.env.PATH = originalPath;
+      resetSandboxProbeForTests();
+    }
+  });
 });

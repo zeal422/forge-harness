@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HarnessStore, getStore, resetStoreForTests } from '@/lib/db';
-import { startSessionRun, queueSessionMessage } from '@/lib/agent/session-runner';
+import {
+  startSessionRun,
+  queueSessionMessage,
+  formatLateSubagentResult,
+} from '@/lib/agent/session-runner';
 import { getRunRegistry } from '@/lib/agent/run-registry';
 import type { AgentEvent, LLMChunk, LLMClient, LLMRequest } from '@/lib/agent/types';
 import type { ProviderToolCall } from '@/lib/agent/types';
@@ -226,6 +230,24 @@ describe('forge.json integration in startSessionRun', () => {
     } finally {
       delete process.env.FORGE_ACCESS_TOKEN;
     }
+  });
+
+  it('formats late background results for completed and failed tasks', () => {
+    // The loop converts subagent errors to results, so a rejected
+    // background run is not reachable through startSessionRun today; the
+    // formatter is exercised directly for both arms.
+    expect(formatLateSubagentResult({ description: 'BG done', ok: true, result: 'all good' })).toBe(
+      '[Background subagent completed] BG done\n\nall good',
+    );
+    expect(
+      formatLateSubagentResult({ description: 'BG fails', ok: false, result: 'subagent exploded' }),
+    ).toBe('[Background subagent failed] BG fails\n\nsubagent exploded');
+    expect(
+      formatLateSubagentResult({ description: 'BG long', ok: false, result: 'x'.repeat(5000) }),
+    ).toContain('x'.repeat(4000));
+    expect(
+      formatLateSubagentResult({ description: 'BG long', ok: false, result: 'x'.repeat(5000) }),
+    ).not.toContain('x'.repeat(4001));
   });
 
   it('registers MCP tools from forge.json and the model can call them', async () => {

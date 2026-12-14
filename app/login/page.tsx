@@ -1,11 +1,35 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 export default function LoginPage() {
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [gateEnabled, setGateEnabled] = useState<boolean | null>(null);
+
+  // With the access gate off this page is a dead end: the config endpoint
+  // answers without a cookie, so bounce straight home instead of offering
+  // a token form that can only fail.
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/config', { cache: 'no-store' })
+      .then((response) => {
+        if (cancelled) return;
+        if (response.ok) {
+          const params = new URLSearchParams(window.location.search);
+          window.location.replace(params.get('next') || '/');
+          return;
+        }
+        setGateEnabled(true);
+      })
+      .catch(() => {
+        if (!cancelled) setGateEnabled(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -28,6 +52,8 @@ export default function LoginPage() {
       setBusy(false);
     }
   };
+
+  if (gateEnabled === null) return null;
 
   return (
     <div className="bg-canvas grid-bg flex min-h-dvh items-center justify-center px-6">

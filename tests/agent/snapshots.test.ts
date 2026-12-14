@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -168,5 +169,41 @@ describe('snapshot caps and failure paths', () => {
     ]);
     expect(report.restored).toBe(0);
     expect(report.skipped).toEqual(['blocked']);
+  });
+});
+
+describe('snapshot branch arms', () => {
+  it('stops listing files at the snapshot budget', () => {
+    for (let index = 0; index < 401; index += 1) {
+      write(`f${index}.txt`, 'x');
+    }
+    const capture = captureSnapshotState(workspace);
+    expect(capture.hashes.size).toBe(400);
+  });
+
+  it('skips non-regular files while listing', () => {
+    write('real.txt', 'real');
+    execFileSync('mkfifo', [path.join(workspace, 'pipe')]);
+    const capture = captureSnapshotState(workspace);
+    expect([...capture.hashes.keys()]).toEqual(['real.txt']);
+  });
+
+  it('reports a file replaced by oversized content as changed', () => {
+    write('grow.txt', 'small');
+    const before = captureSnapshotState(workspace);
+    write('grow.txt', 'x'.repeat(SNAPSHOT_MAX_FILE_BYTES + 1));
+    const diff = diffSnapshot(before, workspace);
+    expect(diff.changed.map((entry) => entry.path)).toEqual(['grow.txt']);
+    expect(diff.changed[0]!.content).toBe('small');
+  });
+
+  it('skips deleted files whose capture has neither hash nor content', () => {
+    const before = {
+      hashes: new Map<string, string | null>([['gone.txt', null]]),
+      contents: new Map<string, string | null>(),
+      totalBytes: 0,
+    };
+    const diff = diffSnapshot(before, workspace);
+    expect(diff.changed).toEqual([]);
   });
 });

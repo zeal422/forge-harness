@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { assertPublicUrl, fetchUrlTool, pinnedLookup, webSearchTool } from '@/lib/tools/web';
+import { isBlockedIpv6Literal, isPrivateIpAddress } from '@/lib/tools/ip-validation';
 import { ToolInputError } from '@/lib/tools/types';
 import type { ToolContext } from '@/lib/tools/types';
 
@@ -460,8 +461,132 @@ describe('fetch_url', () => {
       'http://[fe80::1]/',
       'http://[fc00::1]/',
       'http://[fd12:3456::1]/',
+      // IPv4-compatible forms embedding a private address in the last 32 bits.
+      'http://[::7f00:1]/',
+      'http://[::127.0.0.1]/',
+      'http://[::a9fe:1]/',
+      // NAT64 translation prefixes, well-known and local-use.
+      'http://[64:ff9b::7f00:1]/',
+      'http://[64:ff9b::a9fe:1]/',
+      'http://[64:ff9b:1::10.0.0.1]/',
     ]) {
       expect(() => assertPublicUrl(url)).toThrow(/private or local/);
     }
+    // A public embedded address in compatible form stays allowed.
+    expect(() => assertPublicUrl('http://[::808:808]/')).not.toThrow();
+    // Public well-known NAT64 destinations stay allowed (DNS64 networks),
+    // while private embedded addresses in the same prefix stay blocked above.
+    expect(() => assertPublicUrl('http://[64:ff9b::808:808]/')).not.toThrow();
+  });
+
+  it('classifies expanded and malformed IPv6 forms by their embedded address', () => {
+    expect(isBlockedIpv6Literal('0:0:0:0:0:0:7f00:1')).toBe(true);
+    expect(isBlockedIpv6Literal('64:ff9b:0:0:0:0:7f00:1')).toBe(true);
+    expect(isBlockedIpv6Literal('2606:4700:4700:0:0:0:0:1111')).toBe(false);
+    expect(isBlockedIpv6Literal('1::2::3')).toBe(false);
+    expect(isBlockedIpv6Literal('1:2:3:4:5:6:7:8:9')).toBe(false);
+    expect(isBlockedIpv6Literal('12345::1')).toBe(false);
+    expect(isBlockedIpv6Literal('::999.1.1.1')).toBe(false);
+    expect(isPrivateIpAddress('::7f00:1')).toBe(true);
+    expect(isPrivateIpAddress('64:ff9b::a9fe:1')).toBe(true);
+    expect(isPrivateIpAddress('2606:4700:4700::1111')).toBe(false);
+    // Dotted tails after a `::` compression keep the compression intact.
+    expect(isBlockedIpv6Literal('::127.0.0.1')).toBe(true);
+    expect(isPrivateIpAddress('64:ff9b::127.0.0.1')).toBe(true);
+    expect(isBlockedIpv6Literal('64:ff9b::8.8.8.8')).toBe(false);
+    expect(isPrivateIpAddress('::ffff:127.0.0.1')).toBe(true);
+  });
+});
+
+describe('fetch_url fallback arms', () => {
+  it('refuses a DNS answer in IPv4-mapped IPv6 form', async () => {
+    lookupMock.mockResolvedValue([{ address: '::ffff:127.0.0.1', family: 6 }]);
+    await expect(fetchUrlTool.execute({ url: 'https://example.com/' }, ctx)).rejects.toThrow(
+      /private or local/,
+    );
+  });
+
+  it('skips undefined header values from the transport', async () => {
+    queuePage('<html><body><p>kept</p></body></html>', 200, {
+      'content-type': 'text/html',
+      'x-weird': undefined as never,
+    });
+    const result = await fetchUrlTool.execute({ url: 'https://example.com/' }, ctx);
+    expect(result.output).toContain('kept');
+  });
+
+  it('treats a missing status code as status 0', async () => {
+    responseQueue.push({
+      status: undefined as never,
+      headers: { 'content-type': 'text/html' },
+      body: '<html><body><p>x</p></body></html>',
+    });
+    await expect(fetchUrlTool.execute({ url: 'https://example.com/' }, ctx)).rejects.toThrow(
+      /HTTP 0/,
+    );
+  });
+
+  it('reads a page with no content-type header', async () => {
+    queuePage('<html><body><p>bare</p></body></html>', 200, {});
+    const result = await fetchUrlTool.execute({ url: 'https://example.com/' }, ctx);
+    expect(result.output).toContain('bare');
+  });
+
+  it('falls back to the URL when the title is empty', async () => {
+    queuePage('<html><head><title></title></head><body><p>body text</p></body></html>');
+    const result = await fetchUrlTool.execute({ url: 'https://example.com/page' }, ctx);
+    expect(result.output).toContain('# https://example.com/page');
+  });
+
+  it('uses only the user signal when AbortSignal.any is unavailable', async () => {
+    queuePage('<html><body><p>no any</p></body></html>');
+    const originalAny = AbortSignal.any;
+    try {
+      delete (AbortSignal as { any?: unknown }).any;
+      const result = await fetchUrlTool.execute({ url: 'https://example.com/' }, ctx);
+      expect(result.output).toContain('no any');
+    } finally {
+      Object.defineProperty(AbortSignal, 'any', {
+        value: originalAny,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+});
+
+describe('web_search fallback arms', () => {
+  it('includes the server message in an error response', async () => {
+    process.env.ZAI_API_KEY = 'test-key';
+    fetchMock.mockResolvedValueOnce(searchResponse({ message: 'search exploded' }, 500));
+    await expect(webSearchTool.execute({ query: 'testing' }, ctx)).rejects.toThrow(
+      /HTTP 500: search exploded/,
+    );
+  });
+
+  it('falls back to the link when a result has no title', async () => {
+    process.env.ZAI_API_KEY = 'test-key';
+    fetchMock.mockResolvedValueOnce(
+      searchResponse({
+        search_result: [{ link: 'https://example.com/a', content: 'snippet' }],
+      }),
+    );
+    const result = await webSearchTool.execute({ query: 'testing' }, ctx);
+    expect(result.output).toContain('https://example.com/a');
+  });
+
+  it('omits the message suffix when an error response has none', async () => {
+    process.env.ZAI_API_KEY = 'test-key';
+    fetchMock.mockResolvedValueOnce(searchResponse({}, 500));
+    await expect(webSearchTool.execute({ query: 'testing' }, ctx)).rejects.toThrow(
+      /Web search failed: HTTP 500$/,
+    );
+  });
+
+  it('returns no results when items carry neither title nor link', async () => {
+    process.env.ZAI_API_KEY = 'test-key';
+    fetchMock.mockResolvedValueOnce(searchResponse({ search_result: [{ content: 'only' }] }));
+    const result = await webSearchTool.execute({ query: 'testing' }, ctx);
+    expect(result.output).toContain('No results found.');
   });
 });

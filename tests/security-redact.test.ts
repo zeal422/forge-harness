@@ -435,3 +435,22 @@ describe('redaction in real runs', () => {
     expect(safe.results[0]!.snippet).toContain('[redacted]');
   });
 });
+
+describe('redactText secret length floor', () => {
+  it('ignores configured secrets shorter than six characters', () => {
+    const output = redactText('abc and long-enough-secret end', {
+      secrets: ['abc', 'long-enough-secret'],
+    });
+    expect(output).toBe('abc and [redacted] end');
+  });
+});
+
+describe('collectConfiguredSecrets with a null credential record', () => {
+  it('skips summaries whose credential record is missing', () => {
+    const fakeStore = {
+      listProviderCredentials: () => [{ providerId: 'fake-provider' }],
+      getProviderCredential: () => null,
+    };
+    expect(() => collectConfiguredSecrets(fakeStore)).not.toThrow();
+  });
+});

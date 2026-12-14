@@ -56,6 +56,12 @@ describe('loadForgeConfig', () => {
     expect(loaded.file).toBe(path.join(workspace, FORGE_CONFIG_FILENAME));
   });
 
+  it('rejects non-http hook URLs through the schema refine', () => {
+    writeConfig(JSON.stringify({ hooks: { preToolUse: ['ftp://example.com/hook'] } }));
+    const loaded = loadForgeConfig(workspace);
+    expect(loaded.errors.join('\n')).toContain('Hook URLs must be http or https');
+  });
+
   it('fills in missing sections and unknown tools surface as errors', () => {
     writeConfig(JSON.stringify({ permissions: { allow: ['not_a_tool'] } }));
     const loaded = loadForgeConfig(workspace);

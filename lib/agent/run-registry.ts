@@ -132,7 +132,7 @@ export class RunRegistry {
     return new Promise<ApprovalResponse>((resolve) => {
       const timerRef: { current?: NodeJS.Timeout } = {};
       const finish = (response: ApprovalResponse) => {
-        if (timerRef.current) clearTimeout(timerRef.current);
+        clearTimeout(timerRef.current);
         signal.removeEventListener('abort', onAbort);
         run.approvals.delete(request.callId);
         resolve(response);
@@ -208,7 +208,7 @@ export class RunRegistry {
     return new Promise<string>((resolve) => {
       const timerRef: { current?: NodeJS.Timeout } = {};
       const finish = (answer: string) => {
-        if (timerRef.current) clearTimeout(timerRef.current);
+        clearTimeout(timerRef.current);
         signal.removeEventListener('abort', onAbort);
         run.questions.delete(request.callId);
         resolve(answer);

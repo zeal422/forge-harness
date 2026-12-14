@@ -122,6 +122,23 @@ describe('bash tool', () => {
     expect(() => isBlockedCommand('echo hi')).not.toThrow();
   });
 
+  it('does not throw on trailing separators, blank lines, or empty input', () => {
+    expect(isBlockedCommand('echo hi;')).toBeNull();
+    expect(isBlockedCommand('echo hi\n')).toBeNull();
+    expect(isBlockedCommand('true &&')).toBeNull();
+    expect(isBlockedCommand('')).toBeNull();
+    expect(isBlockedCommand('   ')).toBeNull();
+  });
+
+  it('runs a command with a trailing separator', async () => {
+    const result = await runBash({
+      command: 'echo hi;',
+      workspace,
+      signal: new AbortController().signal,
+    });
+    expect(result.stdout).toContain('hi');
+  });
+
   it('blocks dangerous commands before spawning', async () => {
     await expect(bashTool.execute({ command: 'cat ~/.env' }, ctx)).rejects.toThrow(/blocked/i);
   });
@@ -221,6 +238,11 @@ describe('bash subcommand analysis', () => {
     expect(stripWrappers('   ')).toBe('');
     expect(stripWrappers('FOO=1')).toBe('FOO=1');
     expect(stripWrappers('timeout')).toBe('');
+  });
+
+  it('classifies git -C and bare git through the flag-stripping arms', () => {
+    expect(classifyBashCommand('git -C sub status')).toBe('read');
+    expect(classifyBashCommand('git')).toBe('execute');
   });
 
   it('classifies single read-only commands as read', () => {

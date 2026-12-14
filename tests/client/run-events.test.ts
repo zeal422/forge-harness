@@ -136,6 +136,26 @@ describe('applyRunEvent', () => {
     expect(replaced.messages[0]!.id).toBe('server-1');
   });
 
+  it('keeps earlier messages untouched when replacing an optimistic copy later in the list', () => {
+    const first = assistant('a1', 'first');
+    const optimistic: ChatMessage = {
+      id: 'local-9',
+      sessionId: '',
+      role: 'user',
+      content: 'steer',
+      meta: {},
+      createdAt: '2026-01-01T00:00:00.000Z',
+      toolCalls: [],
+    };
+    const replaced = applyRunEvent(state({ messages: [first, optimistic] }), {
+      type: 'user_message',
+      messageId: 'server-9',
+      content: 'steer',
+    });
+    expect(replaced.messages[0]).toBe(first);
+    expect(replaced.messages[1]!.id).toBe('server-9');
+  });
+
   it('appends a user message when no local copy matches', () => {
     const appended = applyRunEvent(state(), {
       type: 'user_message',
@@ -223,6 +243,18 @@ describe('applyRunEvent', () => {
     });
     expect(maxTurns.run.status).toBe('completed');
     expect(maxTurns.run.error).toContain('maximum number of turns');
+    const errored = applyRunEvent(state(), {
+      type: 'run_completed',
+      status: 'error',
+      stats: {
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        toolCalls: 0,
+        turns: 1,
+        durationMs: 1,
+        costUsd: 0,
+      },
+    });
+    expect(errored.run.status).toBe('error');
   });
 
   it('only changes status for fatal errors', () => {

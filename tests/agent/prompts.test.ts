@@ -11,6 +11,7 @@ import {
   collectProjectInstructions,
 } from '@/lib/agent/prompts';
 import { getTool, getToolsForRun, toolIndexForPrompt } from '@/lib/tools/registry';
+import { systemContent } from '@/lib/agent/run-setup';
 
 describe('collectGitInfo', () => {
   let repo: string;
@@ -297,6 +298,57 @@ describe('collectProjectInstructions', () => {
     const instructions = collectProjectInstructions(workspace)!;
     expect(instructions.lessons?.truncated).toBe(true);
     expect(instructions.lessons?.content).toContain('boundary-line');
+  });
+
+  it('keeps the whole tail when it contains no newline to discard to', () => {
+    fs.writeFileSync(path.join(workspace, 'LESSONS.md'), 'x'.repeat(9000));
+    const instructions = collectProjectInstructions(workspace)!;
+    expect(instructions.lessons?.truncated).toBe(true);
+    expect(instructions.lessons!.content).toBe('x'.repeat(MAX_LESSONS_BYTES));
+  });
+
+  it('ignores a lessons tail that is blank after the cap', () => {
+    fs.writeFileSync(path.join(workspace, 'LESSONS.md'), `${'a'.repeat(99)}\n${' '.repeat(9900)}`);
+    const instructions = collectProjectInstructions(workspace);
+    expect(instructions).toBeNull();
+  });
+
+  it('lists custom agents through the run-setup system content mapper', () => {
+    const prompt = systemContent({
+      deps: {
+        sessionId: 's1',
+        prompt: 'go',
+        llm: { stream: async function* () {} } as never,
+        model: 'test-model',
+        permissionMode: 'auto',
+        workspace,
+        dataDir: workspace,
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestApproval: async () => ({ decision: 'allow' }),
+        askUser: async () => '',
+        agents: [
+          { name: 'reviewer', description: 'Reviews diffs', instructions: 'Review carefully.' },
+        ] as never,
+      },
+      toolIndex: '',
+      git: { isRepo: false, branch: null, status: [], recentCommits: [] },
+      instructions: null,
+      todos: [],
+    });
+    expect(prompt).toContain('- reviewer: Reviews diffs');
+  });
+
+  it('omits the project instructions block for an empty instructions object', () => {
+    const prompt = buildSystemPrompt({
+      workspace,
+      mode: 'default',
+      todos: [],
+      model: 'm',
+      toolIndex: '',
+      instructions: { file: null, content: '', truncated: false, lessons: null },
+    });
+    expect(prompt).not.toContain('# Project instructions');
   });
 
   it('injects the lessons block into the system prompt', () => {

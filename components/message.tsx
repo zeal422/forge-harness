@@ -53,7 +53,20 @@ function RewindMenu({
   onRewind: NonNullable<MessageProps['onRewind']>;
 }) {
   const [open, setOpen] = useState(false);
+  const [opensDown, setOpensDown] = useState(false);
+  const [alignRight, setAlignRight] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
+
+  const toggleOpen = () => {
+    if (!open) {
+      const rect = rootRef.current?.getBoundingClientRect();
+      if (rect) {
+        setOpensDown(rect.top < 260);
+        setAlignRight(rect.left + 216 > window.innerWidth);
+      }
+    }
+    setOpen((value) => !value);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -76,14 +89,19 @@ function RewindMenu({
       <button
         type="button"
         disabled={busy}
-        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={toggleOpen}
         title="Rewind to before this message"
         className="text-muted-2 hover:text-lime inline-flex h-6 items-center gap-1 rounded px-1 font-mono text-[9px] tracking-widest uppercase transition-colors disabled:opacity-40"
       >
         <History className="h-3 w-3" /> rewind
       </button>
       {open ? (
-        <span className="border-line bg-surface absolute bottom-7 left-0 z-20 flex w-52 flex-col overflow-hidden rounded-lg border shadow-xl">
+        <span
+          role="menu"
+          className={`border-line bg-surface absolute ${opensDown ? 'top-7' : 'bottom-7'} ${alignRight ? 'right-0' : 'left-0'} z-20 flex w-52 flex-col overflow-hidden rounded-lg border shadow-xl`}
+        >
           {(
             [
               ['both', 'Code + conversation'],
@@ -94,6 +112,7 @@ function RewindMenu({
             <button
               key={mode}
               type="button"
+              role="menuitem"
               disabled={busy}
               onClick={() => {
                 setOpen(false);

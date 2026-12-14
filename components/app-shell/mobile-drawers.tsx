@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 
 export type MobilePanel = 'none' | 'sessions' | 'right';
 
@@ -15,6 +15,15 @@ export function MobileDrawers({
   sidebar: ReactNode;
   rightPanel: ReactNode;
 }) {
+  useEffect(() => {
+    if (mobilePanel === 'none') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobilePanel, onClose]);
+
   return (
     <>
       {mobilePanel === 'sessions' ? (

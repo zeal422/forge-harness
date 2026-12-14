@@ -13,6 +13,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { McpServerConfig } from '../config';
+import { errorMessage } from '../utils';
 import { buildEnvironment } from './bash';
 import type { ToolDefinition } from './types';
 
@@ -85,6 +86,13 @@ export class McpClient {
       if (this.stderr.length < MAX_SERVER_STDERR_CHARS) {
         this.stderr += chunk;
       }
+    });
+    // A write to a dead server's stdin surfaces asynchronously as a stream
+    // error, not through the write call; route it into the pending requests
+    // instead of letting it crash the process as an uncaught exception.
+    this.process.stdin.on('error', (error) => {
+      this.closed = true;
+      this.failAll(new McpError(`MCP server "${command}" stdin failed: ${error.message}`));
     });
     this.process.on('error', (error) => {
       this.failAll(new McpError(`MCP server "${command}" failed to start: ${error.message}`));
@@ -225,8 +233,11 @@ export class McpClient {
     return { text, isError: result?.isError === true };
   }
 
+  private disposed = false;
+
   dispose(): void {
-    if (this.closed) return;
+    if (this.disposed) return;
+    this.disposed = true;
     this.closed = true;
     this.failAll(new McpError('MCP server was disposed.'));
     if (!this.process.pid) return;
@@ -315,7 +326,7 @@ export async function createMcpToolset(
         });
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorMessage(error);
       process.stderr.write(`[forge] MCP server "${serverName}" was skipped: ${message}\n`);
       client?.dispose();
     }

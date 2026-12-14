@@ -144,10 +144,14 @@ describe('compactHistory', () => {
 
 describe('createSummarizer', () => {
   class FakeLLM implements LLMClient {
-    constructor(private chunks: string[]) {}
+    constructor(
+      private chunks: string[],
+      private assertAbortedSignal = false,
+    ) {}
 
     async *stream(request: LLMRequest): AsyncGenerator<LLMChunk> {
       expect(request.messages[0]?.content).toContain('Summarize');
+      if (this.assertAbortedSignal) expect(request.signal.aborted).toBe(true);
       for (const chunk of this.chunks) yield { type: 'text', delta: chunk };
       yield { type: 'finish', reason: 'stop' };
     }
@@ -171,6 +175,14 @@ describe('createSummarizer', () => {
     }
     const summarizer = createSummarizer(new Failing(), 'test-model');
     await expect(summarizer([{ role: 'user', content: 'hi' }])).rejects.toThrow('stream broke');
+  });
+
+  it('aborts the internal controller when the signal is already aborted', async () => {
+    const summarizer = createSummarizer(new FakeLLM(['ok'], true), 'test-model');
+    const controller = new AbortController();
+    controller.abort();
+    const summary = await summarizer([{ role: 'user', content: 'hi' }], controller.signal);
+    expect(summary).toBe('ok');
   });
 
   it('wires a live abort signal into the summarizer request', async () => {

@@ -19,6 +19,7 @@ import { ProvidersModal } from './providers/providers-modal';
 import { BootScreen } from './app-shell/boot-screen';
 import { MobileDrawers, type MobilePanel } from './app-shell/mobile-drawers';
 import { RightPanel, type RightTab } from './app-shell/right-panel';
+import { Button } from './ui';
 import { Toast } from './app-shell/toast';
 import { TopBar } from './app-shell/top-bar';
 import { useRunPolling } from './app-shell/use-run-polling';
@@ -34,7 +35,21 @@ export function AppShell() {
   const [providerId, setProviderId] = useState('zai');
   const [model, setModel] = useState('glm-4-plus');
   const [mode, setMode] = useState<PermissionMode>('default');
-  const [draft, setDraft] = useState('');
+  // Drafts are scoped per session so text typed in one chat can never be
+  // sent into another by switching sessions with a draft in the box.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const draftKey = sessionId ?? 'new';
+  const draft = drafts[draftKey] ?? '';
+  const setDraft = useCallback(
+    (value: string | ((previous: string) => string)) => {
+      setDrafts((previous) => ({
+        ...previous,
+        [draftKey]: typeof value === 'function' ? value(previous[draftKey] ?? '') : value,
+      }));
+    },
+    [draftKey],
+  );
+  const creatingSessionRef = useRef(false);
   const [rightTab, setRightTab] = useState<RightTab>('files');
   const [rightOpen, setRightOpen] = useState(true);
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>('none');
@@ -57,6 +72,7 @@ export function AppShell() {
 
   const {
     loadSession,
+    sessionLoadError,
     selectSession,
     newSession,
     deleteSession,
@@ -175,9 +191,14 @@ export function AppShell() {
   );
 
   const handleNewSession = useCallback(async () => {
-    setDraft('');
+    if (creatingSessionRef.current) return;
+    creatingSessionRef.current = true;
     setMobilePanel('none');
-    await newSession();
+    try {
+      await newSession();
+    } finally {
+      creatingSessionRef.current = false;
+    }
   }, [newSession]);
 
   const handleComposerSubmit = useCallback(
@@ -340,6 +361,26 @@ export function AppShell() {
           onToggleRight={() => setRightOpen((value) => !value)}
         />
 
+        {sessionLoadError && !session ? (
+          <div
+            role="alert"
+            className="border-danger/30 bg-danger/[0.06] mx-4 mt-3 flex items-center gap-3 rounded-lg border px-3 py-2"
+          >
+            <p className="text-danger flex-1 text-xs">
+              Failed to load this session: {sessionLoadError}
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                if (sessionId) void loadSession(sessionId).catch(() => undefined);
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : null}
+
         <ChatView
           hasSession={!!session}
           messages={ui.messages}
@@ -359,6 +400,8 @@ export function AppShell() {
           value={draft}
           onChange={setDraft}
           running={running}
+          runStatus={ui.run.status}
+          sendError={ui.run.error}
           providerId={providerId}
           providers={config.providers}
           onProviderChange={(next) => {

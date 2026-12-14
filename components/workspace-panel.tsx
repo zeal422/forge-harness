@@ -122,6 +122,7 @@ export function WorkspacePanel({
   const [instructionsFile, setInstructionsFile] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['.']));
   const [selected, setSelected] = useState<FileContent | null>(null);
+  const [previewError, setPreviewError] = useState<{ path: string; message: string } | null>(null);
   const [loading, setLoading] = useState(!!sessionId);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -172,6 +173,7 @@ export function WorkspacePanel({
     if (!sessionId) return;
     // Rapid clicks must not race: only the newest request may render.
     const requestId = ++openRequestRef.current;
+    setPreviewError(null);
     try {
       const result = await apiFetch<{
         content: string;
@@ -184,10 +186,12 @@ export function WorkspacePanel({
       setSelected({ path, content: result.content, language: result.language });
     } catch (err) {
       if (openRequestRef.current !== requestId) return;
-      setSelected({
+      // Keep failures out of the preview content so Copy and Download can
+      // never hand back an error message as if it were file content.
+      setSelected(null);
+      setPreviewError({
         path,
-        content: err instanceof Error ? err.message : 'Failed to open file',
-        language: 'text',
+        message: err instanceof Error ? err.message : 'Failed to open file',
       });
     }
   };
@@ -269,6 +273,7 @@ export function WorkspacePanel({
               })
               .finally(() => setLoading(false));
           }}
+          aria-label="Refresh"
           title="Refresh"
         >
           <RefreshCw className={cx('h-3 w-3', loading && 'animate-spin')} />
@@ -305,6 +310,7 @@ export function WorkspacePanel({
               type="button"
               onClick={() => void copy()}
               className="text-muted-2 hover:bg-surface-3 hover:text-fg rounded p-1"
+              aria-label="Copy file"
               title="Copy file"
             >
               {copied ? (
@@ -317,6 +323,7 @@ export function WorkspacePanel({
               type="button"
               onClick={download}
               className="text-muted-2 hover:bg-surface-3 hover:text-fg rounded p-1"
+              aria-label="Download file"
               title="Download file"
             >
               <Download className="h-3 w-3" />
@@ -325,6 +332,7 @@ export function WorkspacePanel({
               type="button"
               onClick={() => setSelected(null)}
               className="text-muted-2 hover:bg-surface-3 hover:text-fg rounded p-1"
+              aria-label="Close preview"
               title="Close preview"
             >
               <X className="h-3 w-3" />
@@ -333,6 +341,29 @@ export function WorkspacePanel({
           <div className="min-h-0 flex-1 overflow-auto">
             <CodeView content={selected.content} />
           </div>
+        </div>
+      ) : null}
+
+      {previewError ? (
+        <div className="border-line flex min-h-0 flex-col border-t bg-[#0a0e13]">
+          <div className="border-line flex items-center gap-2 border-b px-2.5 py-1.5">
+            <FileText className="text-danger h-3 w-3 shrink-0" />
+            <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#cfdae4]">
+              {previewError.path}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewError(null)}
+              className="text-muted-2 hover:bg-surface-3 hover:text-fg rounded p-1"
+              title="Close preview"
+              aria-label="Close preview"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+          <p role="alert" className="text-danger px-3 py-3 text-[11px] leading-relaxed">
+            {previewError.message}
+          </p>
         </div>
       ) : null}
     </div>

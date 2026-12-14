@@ -121,6 +121,12 @@ describe('provider catalog contract', () => {
     expect(issues.map((issue) => issue.message)).toContain('has an empty env key');
   });
 
+  it('formats catalog issues through assertProviderPresets', () => {
+    expect(() => assertProviderPresets([preset({ label: '  ' })])).toThrow(
+      /- [a-z0-9-]+: label is empty/,
+    );
+  });
+
   it('catches auth requirements with no credential source', () => {
     const issues = validateProviderPresets([preset({ envKeys: [], requiresAuth: true })]);
     expect(issues.map((issue) => issue.message)).toContain(

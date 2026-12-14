@@ -139,6 +139,13 @@ describe('consumeSse', () => {
     expect(events).toEqual([{ type: 'a', n: 1 }, { type: 'b', n: 2 }, { type: 'c' }]);
   });
 
+  it('ignores a trailing empty data payload at stream end', async () => {
+    const response = sseResponse(['data: {"type":"a"}\n\n', 'data: ']);
+    const events: unknown[] = [];
+    await consumeSse(response, (event) => events.push(event));
+    expect(events).toEqual([{ type: 'a' }]);
+  });
+
   it('handles CRLF and multi-line data payloads', async () => {
     const response = sseResponse(['data: {"a":\r\ndata: 1}\r\n\r\n']);
     const events: unknown[] = [];

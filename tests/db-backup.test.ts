@@ -48,6 +48,116 @@ describe('pre-migration database backup', () => {
     expect(backupFiles()).toHaveLength(1);
   });
 
+  it('backs up a version 1 database once before adding run_owner', () => {
+    const v1Dir = path.join(dir, 'v1');
+    const dbPath = path.join(v1Dir, 'harness.db');
+    fs.mkdirSync(v1Dir, { recursive: true });
+    // The 0.1.0 sessions shape: every column except run_owner, stamped 1.
+    const old = new DatabaseSync(dbPath);
+    old.exec(`CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      model TEXT NOT NULL DEFAULT 'glm-4-plus',
+      provider_id TEXT NOT NULL DEFAULT 'zai',
+      permission_mode TEXT NOT NULL DEFAULT 'default',
+      system_prompt TEXT,
+      todos_json TEXT NOT NULL DEFAULT '[]',
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO sessions (id, title, status, created_at, updated_at)
+      VALUES ('v1-session', 'keep-me', 'idle', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    PRAGMA user_version = 1;`);
+    old.close();
+
+    const before = new DatabaseSync(dbPath, { readOnly: true });
+    expect(before.prepare('PRAGMA user_version').get()).toEqual({ user_version: 1 });
+    before.close();
+
+    const upgraded = new HarnessStore(dbPath);
+    expect(upgraded.getSession('v1-session')!.title).toBe('keep-me');
+    upgraded.close();
+
+    const backupDir = path.join(v1Dir, 'backups');
+    const backupFiles = () => fs.readdirSync(backupDir).filter((name) => name.endsWith('.db'));
+    expect(backupFiles()).toHaveLength(1);
+    const backup = new DatabaseSync(path.join(backupDir, backupFiles()[0]!), {
+      readOnly: true,
+    });
+    const backupColumns = backup.prepare('PRAGMA table_info(sessions)').all() as Array<{
+      name: string;
+    }>;
+    expect(backupColumns.map((column) => column.name)).not.toContain('run_owner');
+    const backupRow = backup
+      .prepare('SELECT title FROM sessions WHERE id = ?')
+      .get('v1-session') as { title: string };
+    expect(backupRow.title).toBe('keep-me');
+    backup.close();
+
+    const reopened = new HarnessStore(dbPath);
+    expect(reopened.schemaApplied()).toBe(SCHEMA_VERSION);
+    reopened.close();
+    expect(backupFiles()).toHaveLength(1);
+
+    const migrated = new DatabaseSync(dbPath, { readOnly: true });
+    const migratedTableInfo = migrated.prepare('PRAGMA table_info(sessions)').all() as Array<{
+      name: string;
+    }>;
+    expect(migratedTableInfo.map((column) => column.name)).toContain('run_owner');
+    migrated.close();
+  });
+
+  it('backs up a version 1 database that already has the run_owner column', () => {
+    const v1Dir = path.join(dir, 'v1-owned');
+    const dbPath = path.join(v1Dir, 'harness.db');
+    fs.mkdirSync(v1Dir, { recursive: true });
+    // The 0.1.5 shape: run_owner present, but still stamped version 1.
+    const current = new DatabaseSync(dbPath);
+    current.exec(`CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      model TEXT NOT NULL DEFAULT 'glm-4-plus',
+      provider_id TEXT NOT NULL DEFAULT 'zai',
+      permission_mode TEXT NOT NULL DEFAULT 'default',
+      system_prompt TEXT,
+      todos_json TEXT NOT NULL DEFAULT '[]',
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      run_owner TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO sessions (id, title, status, created_at, updated_at)
+      VALUES ('v1-owned-session', 'keep-me-too', 'idle', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    PRAGMA user_version = 1;`);
+    current.close();
+
+    const upgraded = new HarnessStore(dbPath);
+    expect(upgraded.schemaApplied()).toBe(SCHEMA_VERSION);
+    upgraded.close();
+
+    const backupFiles = fs
+      .readdirSync(path.join(v1Dir, 'backups'))
+      .filter((name) => name.endsWith('.db'));
+    expect(backupFiles).toHaveLength(1);
+    const backup = new DatabaseSync(path.join(v1Dir, 'backups', backupFiles[0]!), {
+      readOnly: true,
+    });
+    const backupColumns = backup.prepare('PRAGMA table_info(sessions)').all() as Array<{
+      name: string;
+    }>;
+    expect(backupColumns.map((column) => column.name)).toContain('run_owner');
+    backup.close();
+
+    const reopened = new HarnessStore(dbPath);
+    reopened.close();
+    expect(
+      fs.readdirSync(path.join(v1Dir, 'backups')).filter((n) => n.endsWith('.db')),
+    ).toHaveLength(1);
+  });
+
   it('does not back up a fresh database with nothing to preserve', () => {
     const freshDir = path.join(dir, 'fresh');
     const store = new HarnessStore(path.join(freshDir, 'harness.db'));

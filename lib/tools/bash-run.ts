@@ -150,20 +150,20 @@ export async function runBash(options: {
   let timedOut = false;
   let aborted = false;
   let forceKillTimer: NodeJS.Timeout | undefined;
-  const signalGroup = (signal: NodeJS.Signals) => {
-    if (!child.pid) return;
+  const signalGroup = (pid: number, signal: NodeJS.Signals) => {
     try {
-      process.kill(-child.pid, signal);
+      process.kill(-pid, signal);
     } catch {
       child.kill(signal);
     }
   };
   const kill = () => {
-    if (!child.pid) return;
+    const pid = child.pid;
+    if (pid === undefined) return;
     // Let the child flush pending writes before escalating to SIGKILL.
-    signalGroup('SIGTERM');
+    signalGroup(pid, 'SIGTERM');
     if (!forceKillTimer) {
-      forceKillTimer = setTimeout(() => signalGroup('SIGKILL'), TERMINATION_GRACE_MS);
+      forceKillTimer = setTimeout(() => signalGroup(pid, 'SIGKILL'), TERMINATION_GRACE_MS);
     }
   };
 
@@ -177,12 +177,6 @@ export async function runBash(options: {
     kill();
   };
   options.signal.addEventListener('abort', onAbort, { once: true });
-  // The check above and the listener attachment are synchronous, but keep a
-  // post-attach check so an abort can never slip through the seam.
-  if (options.signal.aborted) {
-    aborted = true;
-    kill();
-  }
 
   const exitCode = await new Promise<number | null>((resolve) => {
     child.on('error', (error) => {

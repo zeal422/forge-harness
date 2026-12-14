@@ -264,4 +264,39 @@ describe('request shaping and stream resilience', () => {
     const chunks = await collect(client, makeRequest());
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'end_turn' });
   });
+
+  it('throws before fetching when the request signal is already aborted', async () => {
+    const fetchMock = vi.fn(async () => sseResponse([]));
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const controller = new AbortController();
+    controller.abort();
+    await expect(collect(client, { ...makeRequest(), signal: controller.signal })).rejects.toThrow(
+      'Aborted',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('sends bearer auth for OAuth credentials', async () => {
+    let seenHeaders: Headers | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      seenHeaders = new Headers(init?.headers);
+      return sseResponse([
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hi' } },
+        { type: 'message_stop' },
+      ]);
+    });
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'oauth', accessToken: 'oauth-token-123' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    expect(chunks[0]).toEqual({ type: 'text', delta: 'hi' });
+    expect(seenHeaders!.get('Authorization')).toBe('Bearer oauth-token-123');
+    expect(seenHeaders!.get('x-api-key')).toBeNull();
+  });
 });

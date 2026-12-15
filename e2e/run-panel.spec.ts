@@ -14,6 +14,17 @@ async function createSessionViaUi(page: Page): Promise<{ id: string; title: stri
   return body.session;
 }
 
+async function createViaApi(
+  request: APIRequestContext,
+  title: string,
+): Promise<{ id: string; title: string }> {
+  const response = await request.post('/api/sessions', { data: { title } });
+  expect(response.status()).toBe(201);
+  const body = (await response.json()) as { session: { id: string; title: string } };
+  createdSessionIds.push(body.session.id);
+  return body.session;
+}
+
 async function storedPrompt(request: APIRequestContext, sessionId: string): Promise<unknown> {
   const detail = (await (await request.get(`/api/sessions/${sessionId}`)).json()) as {
     session: { systemPrompt: unknown };
@@ -311,4 +322,127 @@ test('run panel resets the model when the provider changes', async ({ page, requ
 
   await expect(modelInput).toHaveValue(openai!.defaultModel);
   expect(await modelInput.inputValue()).not.toBe(before);
+});
+
+test('run panel edits survive switching right panel tabs', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  const title = `Tab switch panel ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, { data: { title } });
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await expect(page.locator('header p').first()).toHaveText(title);
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await prompt.fill('unsaved tab edit');
+
+  await page.getByRole('button', { name: 'Files' }).click();
+  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(prompt).toHaveValue('unsaved tab edit');
+});
+
+test('run panel edits survive hiding and showing the side panel', async ({ page, request }) => {
+  const session = await createSessionViaUi(page);
+  const title = `Hide panel ${session.id.slice(0, 8)}`;
+  await request.patch(`/api/sessions/${session.id}`, { data: { title } });
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${title}")`).first().click();
+  await expect(page.locator('header p').first()).toHaveText(title);
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await prompt.fill('unsaved hide edit');
+
+  await page.getByRole('button', { name: 'Hide side panel' }).click();
+  await expect(page.getByText('session settings')).toBeHidden();
+  await page.getByRole('button', { name: 'Show side panel' }).click();
+  await expect(prompt).toHaveValue('unsaved hide edit');
+});
+
+test('switching sessions asks before discarding dirty run settings', async ({ page, request }) => {
+  const stamp = Date.now();
+  const a = await createViaApi(request, `Editor A ${stamp}`);
+  const b = await createViaApi(request, `Editor B ${stamp}`);
+  await page.route(`**/api/sessions/${a.id}`, async (route) => {
+    if (route.request().method() === 'PATCH') {
+      return route.fulfill({ status: 500, json: { error: 'boom save' } });
+    }
+    return route.fallback();
+  });
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await page.locator(`button:has-text("${a.title}")`).first().click();
+  await openRunPanel(page);
+  await expect(page.locator('header p').first()).toHaveText(a.title);
+
+  const prompt = promptEditor(page);
+  await prompt.fill('dirty prompt');
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByText('boom save')).toBeVisible();
+
+  // Dismissing the discard prompt keeps the edited session on screen.
+  page.once('dialog', (dialog) => void dialog.dismiss());
+  await page.locator(`button:has-text("${b.title}")`).first().click();
+  await expect(page.locator('header p').first()).toHaveText(a.title);
+  await expect(prompt).toHaveValue('dirty prompt');
+  await expect(page.getByText('boom save')).toBeVisible();
+
+  // Accepting switches; the editor reseeds from B with no stale error.
+  page.once('dialog', (dialog) => void dialog.accept());
+  await page.locator(`button:has-text("${b.title}")`).first().click();
+  await expect(page.locator('header p').first()).toHaveText(b.title);
+  await expect(prompt).toHaveValue('');
+  await expect(page.getByText('boom save')).toHaveCount(0);
+});
+
+test('save stays disabled during the optimistic run before the detail catches up', async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const session = await createSessionViaUi(page);
+  await openRunPanel(page);
+  const prompt = promptEditor(page);
+  await prompt.fill('dirty during run');
+  const save = page.getByRole('button', { name: 'Save settings' });
+  await expect(save).toBeEnabled();
+
+  // Hold the POST: the UI run is running optimistically while the fetched
+  // session detail still says idle, because no resync has landed yet.
+  let releasePost!: () => void;
+  const postHeld = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  let markPostInFlight!: () => void;
+  const postInFlight = new Promise<void>((resolve) => {
+    markPostInFlight = resolve;
+  });
+  let held = false;
+  await page.route(`**/api/sessions/${session.id}/messages`, async (route) => {
+    if (!held) {
+      held = true;
+      markPostInFlight();
+      await postHeld;
+    }
+    return route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: 'data: {"type":"run_completed","status":"completed","stats":{"usage":{"promptTokens":10,"completionTokens":5,"totalTokens":15},"toolCalls":0,"turns":1,"durationMs":12}}\n\n',
+    });
+  });
+
+  const composer = page.locator('[data-testid="composer-input"]');
+  await composer.fill('run while panel is dirty');
+  await composer.press('Enter');
+  await postInFlight;
+  await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible({ timeout: 15_000 });
+  // session.status is still the pre-send detail (idle); only the UI run
+  // state knows a run started, and Save must respect it.
+  await expect(save).toBeDisabled();
+  await expect(page.getByText('Settings can be saved after the run finishes.')).toBeVisible();
+
+  releasePost();
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(save).toBeEnabled();
 });

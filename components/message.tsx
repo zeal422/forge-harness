@@ -23,7 +23,8 @@ export interface MessageProps {
   ) => Promise<void>;
   onAnswer: (callId: string, answer: string) => Promise<void>;
   /** Present when the session supports rewind; null hides the menu. */
-  onRewind?: ((messageId: string, mode: 'code' | 'conversation' | 'both') => void) | null;
+  onRewind?:
+    ((messageId: string, mode: 'code' | 'conversation' | 'both') => void | Promise<void>) | null;
   canRewind?: boolean;
 }
 
@@ -56,16 +57,67 @@ function RewindMenu({
   const [opensDown, setOpensDown] = useState(false);
   const [alignRight, setAlignRight] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  // Cleanup for the in-flight rewind focus listeners, so unmounting while a
+  // request is pending cannot leak them for the life of the page.
+  const rewindCleanupRef = useRef<(() => void) | null>(null);
 
-  const toggleOpen = () => {
-    if (!open) {
-      const rect = rootRef.current?.getBoundingClientRect();
-      if (rect) {
-        setOpensDown(rect.top < 260);
-        setAlignRight(rect.left + 216 > window.innerWidth);
+  useEffect(
+    () => () => {
+      rewindCleanupRef.current?.();
+      rewindCleanupRef.current = null;
+    },
+    [],
+  );
+
+  const openMenu = () => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) {
+      setOpensDown(rect.top < 260);
+      // Clamp against the chat column, not the window: with the right
+      // panel open the column ends well before the viewport edge.
+      let boundary = window.innerWidth;
+      let ancestor = rootRef.current?.parentElement ?? null;
+      while (ancestor) {
+        const ancestorRect = ancestor.getBoundingClientRect();
+        const overflowY = window.getComputedStyle(ancestor).overflowY;
+        if (
+          (overflowY === 'auto' || overflowY === 'scroll') &&
+          ancestorRect.width < window.innerWidth
+        ) {
+          boundary = ancestorRect.right;
+          break;
+        }
+        ancestor = ancestor.parentElement;
       }
+      setAlignRight(rect.left + 216 > boundary);
     }
-    setOpen((value) => !value);
+    setOpen(true);
+  };
+
+  const toggleOpen = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    openMenu();
+    // Keyboard activation (Enter/Space) clicks with detail 0; move focus
+    // into the menu like ArrowDown does. Mouse clicks keep focus put.
+    if (event.detail === 0) requestAnimationFrame(() => focusMenuItem(0));
+  };
+
+  const focusMenuItem = (index: number) => {
+    const items = rootRef.current?.querySelectorAll<HTMLButtonElement>(
+      '[role="menuitem"]:not([disabled])',
+    );
+    if (!items || items.length === 0) return;
+    const target = items[(index + items.length) % items.length]!;
+    target.focus();
+  };
+
+  const closeAndRefocus = () => {
+    setOpen(false);
+    triggerRef.current?.focus();
   };
 
   useEffect(() => {
@@ -87,11 +139,23 @@ function RewindMenu({
   return (
     <span ref={rootRef} className="relative inline-flex">
       <button
+        ref={triggerRef}
         type="button"
         disabled={busy}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={toggleOpen}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            if (!open) {
+              openMenu();
+              requestAnimationFrame(() => focusMenuItem(0));
+            } else {
+              focusMenuItem(0);
+            }
+          }
+        }}
         title="Rewind to before this message"
         className="text-muted-2 hover:text-lime inline-flex h-6 items-center gap-1 rounded px-1 font-mono text-[9px] tracking-widest uppercase transition-colors disabled:opacity-40"
       >
@@ -100,6 +164,25 @@ function RewindMenu({
       {open ? (
         <span
           role="menu"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              closeAndRefocus();
+            } else if (event.key === 'Tab') {
+              setOpen(false);
+              triggerRef.current?.focus();
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              const items = Array.from(
+                rootRef.current?.querySelectorAll<HTMLButtonElement>(
+                  '[role="menuitem"]:not([disabled])',
+                ) ?? [],
+              );
+              const current = items.indexOf(document.activeElement as HTMLButtonElement);
+              const delta = event.key === 'ArrowDown' ? 1 : -1;
+              focusMenuItem(current < 0 ? (delta > 0 ? 0 : items.length - 1) : current + delta);
+            }
+          }}
           className={`border-line bg-surface absolute ${opensDown ? 'top-7' : 'bottom-7'} ${alignRight ? 'right-0' : 'left-0'} z-20 flex w-52 flex-col overflow-hidden rounded-lg border shadow-xl`}
         >
           {(
@@ -116,7 +199,67 @@ function RewindMenu({
               disabled={busy}
               onClick={() => {
                 setOpen(false);
-                onRewind(messageId, mode);
+                // Wait for the rewind to settle before refocusing: the
+                // trigger may only unmount once the response lands, and
+                // focusing it earlier would drop focus to body on unmount.
+                // If the user moved focus meanwhile (composer, modal,
+                // session switch), leave their focus alone. The callback
+                // runs inside the promise chain so a synchronous throw
+                // still reaches cleanup instead of stranding the
+                // listeners, and a stalled request gives up listening
+                // after a bounded wait.
+                let userMoved = false;
+                let settled = false;
+                let cancelled = false;
+                const timerRef: { current: ReturnType<typeof setTimeout> | undefined } = {
+                  current: undefined,
+                };
+                const markMoved = () => {
+                  userMoved = true;
+                };
+                const removeListeners = () => {
+                  window.removeEventListener('pointerdown', markMoved, true);
+                  window.removeEventListener('keydown', markMoved, true);
+                  window.removeEventListener('focusin', markMoved, true);
+                  if (timerRef.current) clearTimeout(timerRef.current);
+                };
+                const cancel = () => {
+                  cancelled = true;
+                  removeListeners();
+                };
+                rewindCleanupRef.current = cancel;
+                window.addEventListener('pointerdown', markMoved, true);
+                window.addEventListener('keydown', markMoved, true);
+                // Any focus change counts as the user claiming focus, not
+                // just pointer and keyboard activity.
+                window.addEventListener('focusin', markMoved, true);
+                timerRef.current = setTimeout(() => {
+                  if (!settled) {
+                    settled = true;
+                    cancel();
+                  }
+                }, 30_000);
+                void Promise.resolve()
+                  .then(() => onRewind(messageId, mode))
+                  .catch(() => undefined)
+                  .finally(() => {
+                    if (settled) return;
+                    settled = true;
+                    // Listeners stay armed until the frame decision runs:
+                    // removing them here would miss activity in the gap
+                    // and let this refocus steal it back.
+                    requestAnimationFrame(() => {
+                      removeListeners();
+                      if (rewindCleanupRef.current === cancel) rewindCleanupRef.current = null;
+                      if (cancelled || userMoved) return;
+                      const trigger = triggerRef.current;
+                      if (trigger && document.contains(trigger)) {
+                        trigger.focus();
+                      } else {
+                        document.querySelector<HTMLElement>('[data-chat-scroll]')?.focus();
+                      }
+                    });
+                  });
               }}
               className="text-muted hover:bg-surface-3 hover:text-fg px-3 py-2 text-left text-[11px] transition-colors disabled:opacity-40"
             >
@@ -197,7 +340,7 @@ export function MessageItem({
             <div
               className={
                 canRewind
-                  ? 'mt-1.5 flex justify-end opacity-100 transition-opacity lg:opacity-0 lg:group-hover:opacity-100'
+                  ? 'mt-1.5 flex justify-end opacity-100 transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100'
                   : 'mt-1.5 flex justify-end opacity-40'
               }
             >

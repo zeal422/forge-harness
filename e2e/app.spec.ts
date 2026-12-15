@@ -129,8 +129,8 @@ test('renders a streamed agent run', async ({ page }) => {
     RUN_DONE,
   ]);
 
-  await page.locator('textarea').fill('Say hello');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('Say hello');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Hello from the mock stream.')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Say hello').last()).toBeVisible();
 });
@@ -138,12 +138,12 @@ test('renders a streamed agent run', async ({ page }) => {
 test('shows workspace and run panels', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Files' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Todos' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Run' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
   // The run tab needs a session; create one so this test does not depend on
   // whichever test happened to run before it.
   await page.getByRole('button', { name: 'New session' }).first().click();
-  await page.getByRole('button', { name: 'Run' }).click();
-  await expect(page.getByText('session settings')).toBeVisible();
+  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(page.getByText('session settings')).toBeVisible({ timeout: 15_000 });
 });
 
 test('renders tool cards with diffs', async ({ page }) => {
@@ -231,8 +231,8 @@ test('renders tool cards with diffs', async ({ page }) => {
     RUN_DONE,
   ]);
 
-  await page.locator('textarea').fill('create forge.txt');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('create forge.txt');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await page.locator('button:has-text("Write file")').click();
   await expect(page.getByText('Created forge.txt')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('+hello forge')).toBeVisible();
@@ -308,8 +308,8 @@ test('collects user answers for questions', async ({ page }) => {
       response.url().includes('/api/questions') && response.request().method() === 'POST',
   );
 
-  await page.locator('textarea').fill('ask me');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('ask me');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Question for you')).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'red', exact: true }).click();
   const answerResponse = await answers;
@@ -401,8 +401,8 @@ test('collects approvals for tool calls', async ({ page }) => {
       response.url().includes('/api/approvals') && response.request().method() === 'POST',
   );
 
-  await page.locator('textarea').fill('run the tests');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('run the tests');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Approval required')).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Always allow and remember' }).click();
   const approvalResponse = await approvals;
@@ -474,8 +474,8 @@ test('shows the todo list from todo_update events', async ({ page }) => {
     RUN_DONE,
   ]);
 
-  await page.locator('textarea').fill('plan the work');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('plan the work');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await page.getByRole('button', { name: 'Todos' }).click();
   const panel = page.locator('aside').last();
   await expect(panel.getByText('inspect repo')).toBeVisible({ timeout: 15_000 });
@@ -539,8 +539,8 @@ test('aborts a run from the composer', async ({ page }) => {
     route.fulfill({ status: 200, json: { ok: true } }),
   );
 
-  await page.locator('textarea').fill('long running');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('long running');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Working slowly…')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByRole('button', { name: 'Stop' })).toBeVisible();
   await page.getByRole('button', { name: 'Stop' }).click();
@@ -741,7 +741,7 @@ test('opens the providers modal with the preset catalog', async ({ page }) => {
 
 test('uses the accent colour for dropdown selections', async ({ page }) => {
   await createSessionViaUi(page);
-  await page.locator('button[aria-label$="Provider"]').click();
+  await page.locator('button[aria-label$="Provider"]:visible').click();
   await page.getByRole('option', { name: 'DeepSeek' }).click();
   await page.locator('button[aria-label$="Model"]').click();
   await page.getByRole('option', { name: 'DeepSeek Chat' }).click();

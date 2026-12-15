@@ -1,12 +1,13 @@
 'use client';
 
+import { memo, useMemo } from 'react';
 import { Download, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type { AppConfig } from '@/lib/client/types';
 import type { PermissionMode, SessionDetail } from '@/lib/types';
 import { cx, formatCost, formatDuration, formatTokens, pluralize } from '@/lib/utils';
 import { Badge, Button } from './ui';
 import { Select } from './ui/select';
-import { useRunPanelEditor } from './run-panel-state';
+import type { useRunPanelEditor } from './run-panel-state';
 
 const MODE_LABELS: Record<PermissionMode, string> = {
   auto: 'Auto',
@@ -14,15 +15,18 @@ const MODE_LABELS: Record<PermissionMode, string> = {
   plan: 'Plan',
 };
 
-export function RunPanel({
+function RunPanelInner({
   session,
   config,
-  onChanged,
+  editor,
+  running,
   onDelete,
 }: {
   session: SessionDetail;
   config: AppConfig;
-  onChanged: () => Promise<void>;
+  editor: ReturnType<typeof useRunPanelEditor>;
+  /** UI run state: the optimistic send is running before the detail says so. */
+  running: boolean;
   onDelete: (id: string) => void;
 }) {
   const {
@@ -41,7 +45,7 @@ export function RunPanel({
     saveError,
     save,
     reload,
-  } = useRunPanelEditor(session, onChanged);
+  } = editor;
 
   const stats = session.stats;
   const cards = [
@@ -65,16 +69,22 @@ export function RunPanel({
 
   // Per-tool rollup computed from the persisted transcript, so it survives a
   // reload exactly like the cards above (nothing lives in client memory).
-  const toolRows = new Map<string, { runs: number; failures: number; totalMs: number }>();
-  for (const message of session.messages) {
-    for (const call of message.toolCalls) {
-      const row = toolRows.get(call.tool) ?? { runs: 0, failures: 0, totalMs: 0 };
-      row.runs += 1;
-      if (call.status === 'error' || call.status === 'denied') row.failures += 1;
-      row.totalMs += call.durationMs ?? 0;
-      toolRows.set(call.tool, row);
+  // Memoized on the transcript identity: AppShell rerenders on every
+  // streamed delta and unrelated state change, and the rollup only needs
+  // recomputing when the messages themselves changed.
+  const toolRows = useMemo(() => {
+    const rows = new Map<string, { runs: number; failures: number; totalMs: number }>();
+    for (const message of session.messages) {
+      for (const call of message.toolCalls) {
+        const row = rows.get(call.tool) ?? { runs: 0, failures: 0, totalMs: 0 };
+        row.runs += 1;
+        if (call.status === 'error' || call.status === 'denied') row.failures += 1;
+        row.totalMs += call.durationMs ?? 0;
+        rows.set(call.tool, row);
+      }
     }
-  }
+    return rows;
+  }, [session.messages]);
   // "Last run" describes the run that produced the stats, so the identity
   // comes from the persisted stats fields; the dropdowns only stand in before
   // any run has happened.
@@ -226,11 +236,11 @@ export function RunPanel({
             size="sm"
             onClick={() => void save()}
             loading={saving}
-            disabled={!dirty || saving || session.status === 'running'}
+            disabled={!dirty || saving || running || session.status === 'running'}
           >
             <Save className="h-3 w-3" /> Save settings
           </Button>
-          {session.status === 'running' ? (
+          {running || session.status === 'running' ? (
             <p className="text-muted-2 text-[11px]">
               Settings can be saved after the run finishes.
             </p>
@@ -317,3 +327,7 @@ export function RunPanel({
     </div>
   );
 }
+
+// Memoized: AppShell rerenders on every streamed delta, and this form only
+// needs to re-render when its own props actually changed.
+export const RunPanel = memo(RunPanelInner);

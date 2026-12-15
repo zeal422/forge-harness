@@ -147,8 +147,8 @@ test('create-then-send carries the adopted auto mode on a fresh deployment', asy
   const captured = await mockAutoCreation(page, request);
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
-  await page.locator('textarea').fill('hello auto');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('hello auto');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('mock reply')).toBeVisible({ timeout: 15_000 });
   expect(captured.body?.permissionMode).toBe('auto');
   await expect(page.getByText('Auto', { exact: true }).first()).toBeVisible();
@@ -166,8 +166,8 @@ test('new-session then send carries the adopted auto mode', async ({ page, reque
   await createdResponse;
   await expect(page.getByText('Auto', { exact: true }).first()).toBeVisible();
   expect(captured.creations).toBe(1);
-  await page.locator('textarea').fill('hello after new');
-  await page.locator('textarea').press('Enter');
+  await page.locator('[data-testid=\"composer-input\"]').fill('hello after new');
+  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('mock reply')).toBeVisible({ timeout: 15_000 });
   expect(captured.body?.permissionMode).toBe('auto');
   expect(captured.creations).toBe(1);

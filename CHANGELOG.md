@@ -4,6 +4,43 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.7] - 2026-12-14
+
+### Fixed
+
+- Login redirects honor only same-origin relative `next` paths (single leading slash, no backslashes or controls); external, protocol-relative, and `javascript:` targets fall back to home on both the gate-off bounce and token submit.
+- Draft restoration after a failed send now checks whether the server persisted the message via the post-error transcript count: persisted messages are not restored as duplicates, and text typed while a failure settles is preserved with the failed text appended below it.
+- The composer bottom row wraps and compresses its selectors at narrow widths so Send, Steer, and Stop stay reachable at 390px instead of being pushed offscreen.
+- The providers modal focus trap now captures Shift+Tab from the initial panel focus instead of escaping to the backdrop and page behind it.
+- The rewind menu clamps against the chat column edge instead of the viewport, and gained keyboard navigation: ArrowDown on the trigger opens to the first item, arrow keys move within the menu, and Escape or selection returns focus to the trigger.
+- RunPanel stays mounted across right-panel tab switches, so unsaved settings edits are no longer silently discarded by flipping to Files or Todos and back.
+- A failed session switch keeps the previously loaded session selected (sidebar highlight, draft scope, header, and transcript stay consistent) instead of pointing at the failed target, and the load-failure subtitle reads "Failed to load session" instead of "No session selected".
+- Mobile drawers move focus into the drawer on open and restore it to the opener on close, and the sessions drawer gained a close button.
+- Minor accessibility: the in-transcript run error is now an alert, and the scroll-to-latest and credential disconnect icon buttons carry accessible labels.
+- Login next targets are validated without a second decode, so legitimate targets holding literal percent signs or encoded delimiters survive intact, and the login page itself (including its trailing-slash form) is rejected as a target.
+- Repeated send failures restore the draft on every attempt via a monotonic error attempt counter, steering no longer clobbers the main prompt's restore record or the run-started persistence proof, and a failed session creation during send enters the same error state so its draft restores too.
+- The rewind trigger and menu stay visible during keyboard use, ArrowDown works whether the menu was opened by click or keyboard, and async rewind completion no longer steals focus the user moved while the request was in flight.
+- Mobile drawers are modal dialogs with trapped Tab order and distinct close labels, the desktop close-panel button only renders where the mobile drawer exists, RunPanel scrolls inside its container at all widths, a failed session switch no longer remounts the workspace panel for the failed target, and session creation in flight blocks switches instead of racing the click target.
+- Mobile drawers no longer steal focus on AppShell rerenders during a run: the close callback is held in a ref so the focus effect runs only when a drawer opens or closes.
+- The running composer row actually wraps at narrow widths (a missing space in the conditional wrap class, confirmed in the live DOM, is fixed), keeping Steer and Stop reachable at 390px.
+- Draft restoration no longer depends on the post-error resync changing the transcript count: the run stream now reports whether the failed message persisted (settled count, or stream-started when the resync itself fails), failed resyncs still restore the draft, and attached images ride along when failed text is appended under a newer draft.
+- Rewind selection returns focus to the chat scroll region when the rewind unmounts its own menu trigger, and login redirects reject the login page itself as a next target so a crafted link cannot bounce in a loop.
+- Sends submitted while a session creation is in flight are rejected with a visible error and the draft restored, instead of starting a run on the old session that creation then resets underfoot; repeated failures restore on every attempt via a monotonic error counter that survives run resets and increments on fatal stream errors.
+- Restored images merge with attachments made while a failed send settles instead of replacing them, and image attachment now caps selections to the remaining slots before reading any files.
+- Session creation owns its in-flight lock at every entry point, sends submitted during creation are rejected with the draft restored, and persistence verdicts are sequence-checked so a slow resync from an earlier send cannot overwrite a newer send's verdict.
+- Image attachment validates candidates in batches until the remaining slots fill with valid images, so unsupported files no longer consume slots a later valid file needed.
+- The rewind menu activates into its first item from the keyboard, stays visible while focus is inside it, and returns focus only when the user has not moved it during the request; mobile drawers trap Tab among visible controls only.
+- Every error transition now increments the restoration attempt counter, so drafts restore on resync-driven, polling-driven, and repeated failures alike; polling judges persistence by the settled transcript position of the prompt instead of its text appearing anywhere in history.
+- RunPanel edits survive hiding the side panel and closing the mobile right drawer (editor state now lives above those mount boundaries), the panel scrolls inside its container at short viewports, and its stats rollup is memoized and lazy-mounted on first open.
+- Login next targets are normalized through URL resolution before validation, closing dot-segment loops back to the login page while legitimate encoded targets survive.
+- RunPanel async saves and reloads are session-guarded: switching sessions mid-request can no longer apply the old session's values or refresh over the new session, save errors and saving state reset on switch, and switching with dirty settings now asks before discarding them.
+- Failed-send draft restoration is scoped to the session the send ran on, polling judges persistence against the pending prompt rather than later steering text, and resync results are generation-guarded so stale responses cannot overwrite a newer session or run.
+- A steering message whose POST fails is restored into the composer instead of being lost, image attachments are scoped per session like drafts, and image budget checks run against the latest attachments rather than a stale snapshot.
+- The right panel renders in one place only (desktop aside or mobile drawer) and hidden panels no longer fetch the workspace tree; RunPanel Save also disables during an optimistic run, before the session detail catches up.
+- A failed session load suppresses the empty-state hero, Retry targets the session that actually failed, deleting a session clears stale load errors, rewind focus listeners clean up on sync throws and unmount, and provider disconnect buttons carry the provider's name.
+- Regression coverage now guards cross-session restore leaks, stale resync failures, hidden-panel workspace fetches, duplicate right-panel mounts, stale load banners after delete, and Save during optimistic runs; each new test was verified to fail with its guard removed.
+- Session switches re-confirm edits made while the target session loads before committing, submits during a pending switch are rejected with the draft restored, late resyncs from earlier runs cannot overwrite newer runs, steering failures no longer invalidate the main prompt verdict or strand its restoration on a failed resync, image reads started in one session cannot land in another, and drawer backdrops dismiss by pointer without standing in the tab order.
+
 ## [0.1.6] - 2026-12-14
 
 ### Fixed

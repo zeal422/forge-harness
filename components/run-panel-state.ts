@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { PermissionMode, SessionDetail } from '@/lib/types';
 
@@ -9,42 +9,85 @@ import type { PermissionMode, SessionDetail } from '@/lib/types';
  * baselines for change detection, and the save/reload flows. Extracted
  * from the component so the panel file stays within its size budget.
  */
-export function useRunPanelEditor(session: SessionDetail, onChanged: () => Promise<void>) {
-  const [title, setTitle] = useState(session.title);
-  const [model, setModel] = useState(session.model);
-  const [providerId, setProviderId] = useState(session.providerId);
-  const [mode, setMode] = useState<PermissionMode>(session.permissionMode);
-  const [systemPrompt, setSystemPrompt] = useState(session.systemPrompt ?? '');
+export function useRunPanelEditor(session: SessionDetail | null, onChanged: () => Promise<void>) {
+  const [title, setTitle] = useState(session?.title ?? '');
+  const [model, setModel] = useState(session?.model ?? '');
+  const [providerId, setProviderId] = useState(session?.providerId ?? '');
+  const [mode, setMode] = useState<PermissionMode>(session?.permissionMode ?? 'default');
+  const [systemPrompt, setSystemPrompt] = useState(session?.systemPrompt ?? '');
   // Baselines for change detection, one per field: seeded at mount from
   // the session props (the fetched prompt may be budget-truncated) and
   // advanced to the sent values after each successful PATCH, so unchanged
   // fields are never resent even when a follow-up refresh fails.
-  const [initialTitle, setInitialTitle] = useState(() => session.title);
-  const [initialModel, setInitialModel] = useState(() => session.model);
-  const [initialProviderId, setInitialProviderId] = useState(() => session.providerId);
-  const [initialMode, setInitialMode] = useState(() => session.permissionMode);
-  const [initialSystemPrompt, setInitialSystemPrompt] = useState(() => session.systemPrompt);
+  const [initialTitle, setInitialTitle] = useState(() => session?.title ?? '');
+  const [initialModel, setInitialModel] = useState(() => session?.model ?? '');
+  const [initialProviderId, setInitialProviderId] = useState(() => session?.providerId ?? '');
+  const [initialMode, setInitialMode] = useState(() => session?.permissionMode ?? 'default');
+  const [initialSystemPrompt, setInitialSystemPrompt] = useState(
+    () => session?.systemPrompt ?? null,
+  );
   const [saving, setSaving] = useState(false);
   // Derived from the baselines, so reverting every field to its saved
   // value disables Save again instead of leaving it armed.
+  // With no session on screen the retained fields belong to a deleted
+  // session; they must not read as dirty edits awaiting a discard prompt.
+  // The next session's seed below overwrites fields and baselines anyway.
   const dirty =
-    title !== initialTitle ||
-    model !== initialModel ||
-    providerId !== initialProviderId ||
-    mode !== initialMode ||
-    (systemPrompt || null) !== (initialSystemPrompt || null);
+    session !== null &&
+    (title !== initialTitle ||
+      model !== initialModel ||
+      providerId !== initialProviderId ||
+      mode !== initialMode ||
+      (systemPrompt || null) !== (initialSystemPrompt || null));
   // Latest editor snapshot, so a save resolving after further edits can
   // tell whether the editor moved past what was sent.
   const editorRef = useRef({ title, model, providerId, mode, systemPrompt });
   useEffect(() => {
     editorRef.current = { title, model, providerId, mode, systemPrompt };
-  });
-  // Form state is mount-seeded, so a clean form resyncs fields that changed
-  // in the session prop underneath it. Dirty edits always win over the prop.
-  const prevSessionRef = useRef(session);
+  }, [title, model, providerId, mode, systemPrompt]);
+  // The editor lives in AppShell (above every mount boundary), so this
+  // effect resyncs it from the session prop: first load and session
+  // switches seed every field, later external changes update a clean form,
+  // and dirty edits always win over the prop.
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const prevSessionRef = useRef<SessionDetail | null>(session);
+  // Identity of the session the editor currently shows, so a save or
+  // reload resolving after a switch can tell its result is stale.
+  const sessionRef = useRef(session?.id ?? null);
+  // Monotonic visit counter: an A -> B -> A round trip restores the same
+  // session id, so id equality alone cannot reject a stale save from the
+  // abandoned first visit.
+  const sessionGenerationRef = useRef(0);
   useEffect(() => {
+    sessionRef.current = session?.id ?? null;
     const prev = prevSessionRef.current;
-    if (session.id === prev.id && !dirty) {
+    if (!session) {
+      // Abandon the deleted session's visit: in-flight saves/reloads go
+      // stale via the generation bump (dirty above already reads false).
+      sessionGenerationRef.current += 1;
+      prevSessionRef.current = null;
+      return;
+    }
+    if (!prev || prev.id !== session.id) {
+      sessionGenerationRef.current += 1;
+      // A new session starts clean: the previous session's save error and
+      // in-flight saving flag must not bleed into this form.
+      setSaveError(null);
+      setSaving(false);
+      setTitle(session.title);
+      setInitialTitle(session.title);
+      setModel(session.model);
+      setInitialModel(session.model);
+      setProviderId(session.providerId);
+      setInitialProviderId(session.providerId);
+      setMode(session.permissionMode);
+      setInitialMode(session.permissionMode);
+      setSystemPrompt(session.systemPrompt ?? '');
+      setInitialSystemPrompt(session.systemPrompt);
+      prevSessionRef.current = session;
+      return;
+    }
+    if (!dirty) {
       if (session.title !== prev.title) {
         setTitle(session.title);
         setInitialTitle(session.title);
@@ -67,10 +110,15 @@ export function useRunPanelEditor(session: SessionDetail, onChanged: () => Promi
       }
     }
     prevSessionRef.current = session;
-  });
-  const [saveError, setSaveError] = useState<string | null>(null);
+  }, [session, dirty]);
+  const currentSessionId = session?.id ?? null;
 
-  const save = async () => {
+  const save = useCallback(async () => {
+    if (!currentSessionId) return;
+    const originId = currentSessionId;
+    const originGeneration = sessionGenerationRef.current;
+    const isStale = () =>
+      sessionGenerationRef.current !== originGeneration || sessionRef.current !== originId;
     const snapshot = editorRef.current;
     setSaving(true);
     setSaveError(null);
@@ -93,10 +141,14 @@ export function useRunPanelEditor(session: SessionDetail, onChanged: () => Promi
       if (nextSystemPrompt !== (initialSystemPrompt || null)) {
         patch.systemPrompt = nextSystemPrompt;
       }
-      await apiFetch(`/api/sessions/${session.id}`, {
+      await apiFetch(`/api/sessions/${originId}`, {
         method: 'PATCH',
         body: JSON.stringify(patch),
       });
+      // The user switched sessions while the PATCH was in flight: applying
+      // this snapshot (or the old session's refresh) would corrupt the
+      // session now on screen.
+      if (isStale()) return;
       setInitialTitle(snapshot.title);
       setInitialModel(snapshot.model);
       setInitialProviderId(snapshot.providerId);
@@ -104,14 +156,35 @@ export function useRunPanelEditor(session: SessionDetail, onChanged: () => Promi
       setInitialSystemPrompt(nextSystemPrompt);
       await onChanged();
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Failed to save the settings.');
+      if (!isStale()) {
+        setSaveError(error instanceof Error ? error.message : 'Failed to save the settings.');
+      }
     } finally {
-      setSaving(false);
+      if (!isStale()) setSaving(false);
     }
-  };
+  }, [
+    currentSessionId,
+    initialModel,
+    initialMode,
+    initialProviderId,
+    initialSystemPrompt,
+    initialTitle,
+    mode,
+    model,
+    onChanged,
+    providerId,
+    sessionRef,
+    systemPrompt,
+    title,
+  ]);
 
-  const reload = async () => {
+  const reload = useCallback(async () => {
+    if (!currentSessionId) return;
     if (dirty && !window.confirm('Discard unsaved settings and reload from the server?')) return;
+    const originId = currentSessionId;
+    const originGeneration = sessionGenerationRef.current;
+    const isStale = () =>
+      sessionGenerationRef.current !== originGeneration || sessionRef.current !== originId;
     setSaveError(null);
     const snapshot = { ...editorRef.current };
     try {
@@ -119,7 +192,8 @@ export function useRunPanelEditor(session: SessionDetail, onChanged: () => Promi
       // parent refresh refuses during a run; onChanged then refreshes the
       // parent state when settings changes are allowed again. A response
       // that lands after further edits is ignored, like an outdated save.
-      const detail = await apiFetch<{ session: SessionDetail }>(`/api/sessions/${session.id}`);
+      const detail = await apiFetch<{ session: SessionDetail }>(`/api/sessions/${originId}`);
+      if (isStale()) return;
       const fresh = detail.session;
       const latest = editorRef.current;
       const unchanged =
@@ -147,25 +221,30 @@ export function useRunPanelEditor(session: SessionDetail, onChanged: () => Promi
         await onChanged();
       }
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Failed to reload the session.');
+      if (!isStale()) {
+        setSaveError(error instanceof Error ? error.message : 'Failed to reload the session.');
+      }
     }
-  };
+  }, [currentSessionId, dirty, onChanged]);
 
-  return {
-    title,
-    setTitle,
-    model,
-    setModel,
-    providerId,
-    setProviderId,
-    mode,
-    setMode,
-    systemPrompt,
-    setSystemPrompt,
-    dirty,
-    saving,
-    saveError,
-    save,
-    reload,
-  };
+  return useMemo(
+    () => ({
+      title,
+      setTitle,
+      model,
+      setModel,
+      providerId,
+      setProviderId,
+      mode,
+      setMode,
+      systemPrompt,
+      setSystemPrompt,
+      dirty,
+      saving,
+      saveError,
+      save,
+      reload,
+    }),
+    [dirty, mode, model, providerId, reload, save, saveError, saving, systemPrompt, title],
+  );
 }

@@ -2,6 +2,38 @@
 
 import { useEffect, useState } from 'react';
 
+/**
+ * Only same-origin absolute paths are honored as post-login targets. The
+ * value arrives already percent-decoded once by URLSearchParams, so it is
+ * not decoded again (that would mangle literal percent signs and encoded
+ * delimiters in otherwise valid targets). It is still resolved through
+ * URL: dot segments, including encoded forms like %2e%2e, normalize before
+ * the login-page check, so a self-referential target cannot loop back here.
+ */
+function safeNextPath(raw: string | null): string {
+  if (!raw) return '/';
+  if (!raw.startsWith('/') || raw.includes('\\') || /[\u0000-\u001f\u007f]/.test(raw)) {
+    return '/';
+  }
+  let url: URL;
+  try {
+    url = new URL(raw, window.location.origin);
+  } catch {
+    return '/';
+  }
+  if (url.origin !== window.location.origin) return '/';
+  // Encoded leading slashes stay encoded in the normalized pathname, but a
+  // downstream decoder could turn them protocol-relative; reject those too.
+  const normalizedPath = url.pathname.toLowerCase();
+  if (normalizedPath.startsWith('//') || normalizedPath.startsWith('/%2f')) return '/';
+  if (url.pathname === '/login' || url.pathname.startsWith('/login/')) return '/';
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+function currentNextPath(): string {
+  return safeNextPath(new URLSearchParams(window.location.search).get('next'));
+}
+
 export default function LoginPage() {
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -17,8 +49,7 @@ export default function LoginPage() {
       .then((response) => {
         if (cancelled) return;
         if (response.ok) {
-          const params = new URLSearchParams(window.location.search);
-          window.location.replace(params.get('next') || '/');
+          window.location.replace(currentNextPath());
           return;
         }
         setGateEnabled(true);
@@ -45,8 +76,7 @@ export default function LoginPage() {
         const body = (await response.json().catch(() => null)) as { error?: string } | null;
         throw new Error(body?.error ?? 'Sign-in failed.');
       }
-      const params = new URLSearchParams(window.location.search);
-      window.location.href = params.get('next') || '/';
+      window.location.href = currentNextPath();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Sign-in failed.');
       setBusy(false);

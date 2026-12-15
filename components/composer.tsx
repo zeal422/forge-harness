@@ -5,19 +5,31 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type Dispatch,
+  type SetStateAction,
   type ClipboardEvent,
   type DragEvent,
 } from 'react';
 import { ArrowUp, CornerDownRight, ImagePlus, Square, X } from 'lucide-react';
 import type { PermissionMode } from '@/lib/types';
 import type { ConfigProviderSummary } from '@/lib/client/types';
-import { cx, formatTokens } from '@/lib/utils';
+import { cx } from '@/lib/utils';
 import {
   fitsImageBudget,
   IMAGE_BODY_OVERHEAD_RESERVE,
   MAX_MESSAGE_BODY_BYTES,
 } from '@/lib/agent/images';
 import { Select } from './ui/select';
+import { ContextMeter } from './context-meter';
+import { useComposerRestore } from './use-composer-restore';
+import {
+  ALLOWED_IMAGE_TYPES,
+  fileToImage,
+  MAX_IMAGES,
+  type ComposerImage,
+} from './composer-images';
+
+export type { ComposerImage } from './composer-images';
 import { Kbd } from './ui';
 
 const MODE_HINTS: Record<PermissionMode, string> = {
@@ -26,28 +38,25 @@ const MODE_HINTS: Record<PermissionMode, string> = {
   plan: 'Plan: read-only research',
 };
 
-const ALLOWED_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-const MAX_IMAGES = 4;
-/** Base64 grows ~4/3; keep the source file under ~2.5 MB. */
-const MAX_IMAGE_BYTES = 2_500_000;
-
-export interface ComposerImage {
-  mediaType: string;
-  /** Base64 payload without the data: prefix. */
-  data: string;
-  /** Local preview URL (data:). */
-  preview: string;
-  name: string;
-}
-
 export interface ComposerProps {
   value: string;
   onChange: (value: string) => void;
+  /** Session this composer belongs to; scopes drafts and attachments. */
+  sessionId?: string | null;
+  /** Attachments for the current session scope, owned by the shell. */
+  images: ComposerImage[];
+  onImagesChange: Dispatch<SetStateAction<ComposerImage[]>>;
   running: boolean;
   /** Run lifecycle status, used to restore the draft after a failed send. */
   runStatus?: string;
   /** Current run error, used to restore the draft after a failed send. */
   sendError?: string | null;
+  /** Transcript length, used to tell a persisted send from a failed one. */
+  messageCount?: number;
+  /** Whether the failed send had already persisted its user message. */
+  errorPersisted?: boolean;
+  /** Monotonic failure counter used to spot repeat failures. */
+  errorAttempt?: number;
   providerId: string;
   providers: ConfigProviderSummary[];
   onProviderChange: (providerId: string) => void;
@@ -69,64 +78,18 @@ export interface ComposerProps {
   onStop: () => void;
 }
 
-function ContextMeter({ info }: { info: NonNullable<ComposerProps['contextInfo']> }) {
-  const percent = info.limitTokens
-    ? Math.min(999, Math.round((info.estimatedTokens / info.limitTokens) * 100))
-    : null;
-  return (
-    <span
-      className="text-muted-2 font-mono text-[9.5px]"
-      title="Estimated size of the context the next run would send, from the stored transcript plus the system prompt. The limit comes from the model's documented window."
-    >
-      ctx ~{formatTokens(info.estimatedTokens)}
-      {info.limitTokens ? (
-        <>
-          {' '}
-          · {formatTokens(info.limitTokens)} limit · {percent}%
-        </>
-      ) : (
-        ' · limit unknown'
-      )}
-    </span>
-  );
-}
-
-function fileToImage(file: File): Promise<ComposerImage | string> {
-  return new Promise((resolve) => {
-    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-      resolve(`Unsupported image type: ${file.type || file.name}`);
-      return;
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      resolve(`${file.name} is over 2.5 MB.`);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result ?? '');
-      const comma = result.indexOf(',');
-      if (!result.startsWith('data:') || comma === -1) {
-        resolve(`${file.name} could not be read as an image.`);
-        return;
-      }
-      resolve({
-        mediaType: file.type,
-        data: result.slice(comma + 1),
-        preview: result,
-        name: file.name || 'pasted image',
-      });
-    };
-    reader.onerror = () => resolve(`${file.name} could not be read.`);
-    reader.readAsDataURL(file);
-  });
-}
-
 export function Composer({
   value,
   onChange,
+  sessionId = null,
+  images,
+  onImagesChange,
   running,
   runStatus = 'idle',
   sendError = null,
+  messageCount,
+  errorPersisted,
+  errorAttempt,
   providerId,
   providers,
   onProviderChange,
@@ -143,31 +106,34 @@ export function Composer({
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [images, setImages] = useState<ComposerImage[]>([]);
+  // Latest attachments, updated synchronously by every composer mutation
+  // below so post-await budget math never reads a stale render snapshot.
+  const imagesRef = useRef(images);
+  // Scope the current attachments belong to; kept in step with the prop so
+  // a read started under one session can tell the composer has moved on.
+  const sessionIdRef = useRef(sessionId);
+  useEffect(() => {
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
+  useEffect(() => {
+    imagesRef.current = images;
+  }, [images]);
   const [imageError, setImageError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
-  // Last submitted payload, restored into the composer when the send fails
-  // before anything was persisted so the user's text is not lost.
-  const pendingSubmitRef = useRef<{ content: string; images: ComposerImage[] } | null>(null);
-  const prevRunStatusRef = useRef(runStatus);
-
-  useEffect(() => {
-    const previousStatus = prevRunStatusRef.current;
-    prevRunStatusRef.current = runStatus;
-    const pending = pendingSubmitRef.current;
-    if (!pending) return;
-    if (runStatus === 'idle' && previousStatus !== 'idle') {
-      pendingSubmitRef.current = null;
-      return;
-    }
-    if (runStatus === 'error' && previousStatus !== 'error' && sendError) {
-      pendingSubmitRef.current = null;
-      if (value === '') {
-        onChange(pending.content);
-        if (pending.images.length > 0) setImages(pending.images);
-      }
-    }
-  }, [runStatus, sendError, value, onChange]);
+  const { recordSubmit } = useComposerRestore({
+    value,
+    onChange,
+    sessionId,
+    runStatus,
+    sendError,
+    messageCount,
+    errorPersisted,
+    errorAttempt,
+    messageBodyLimitBytes,
+    images,
+    setImages: onImagesChange,
+    setImageError,
+  });
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -177,46 +143,83 @@ export function Composer({
   }, [value]);
 
   const addImages = async (files: Array<File | null>): Promise<void> => {
+    const originSessionId = sessionId;
     const candidates = files.filter((file): file is File => !!file);
     if (candidates.length === 0) return;
-    const results = await Promise.all(candidates.map(fileToImage));
-    const errors = results.filter((item): item is string => typeof item === 'string');
-    const accepted = results.filter((item): item is ComposerImage => typeof item !== 'string');
-    setImageError(errors.length > 0 ? (errors[0] ?? null) : null);
+    // Cap before reading: decoding files that would be discarded anyway
+    // wastes memory on large drops or multi-selects.
+    const slots = MAX_IMAGES - imagesRef.current.length;
+    if (slots <= 0) {
+      setImageError(`At most ${MAX_IMAGES} images per message.`);
+      return;
+    }
+    if (candidates.length > slots) {
+      setImageError(`Only ${slots} more image${slots === 1 ? '' : 's'} allowed per message.`);
+    }
+    // Validate in batches sized to the remaining slots, continuing past
+    // invalid files until the slots fill, so an unsupported entry cannot
+    // consume a slot a later valid file needed.
+    const errors: string[] = [];
+    const accepted: ComposerImage[] = [];
+    let index = 0;
+    while (index < candidates.length && accepted.length < slots) {
+      const batch = candidates.slice(index, index + (slots - accepted.length));
+      index += batch.length;
+      const results = await Promise.all(batch.map(fileToImage));
+      for (const result of results) {
+        if (typeof result === 'string') errors.push(result);
+        else if (accepted.length < slots) accepted.push(result);
+      }
+    }
+    // The reads awaited: if the user switched sessions meanwhile, these
+    // results belong to the old scope. Drop them instead of combining
+    // them with the new session's attachments or writing to its scope.
+    if (sessionIdRef.current !== originSessionId) return;
+    if (errors.length > 0) {
+      setImageError(errors[0] ?? null);
+    } else if (candidates.length <= slots) {
+      setImageError(null);
+    }
     if (accepted.length === 0) return;
-    setImages((previous) => {
-      const room = MAX_IMAGES - previous.length;
-      if (room <= 0) {
-        setImageError(`At most ${MAX_IMAGES} images per message.`);
-        return previous;
+    // Budget and count selection run synchronously against the ref, which
+    // every composer mutation keeps current: reads above awaited, and a
+    // concurrent add or remove may have changed attachments meanwhile.
+    // (Reading the outcome back from a state updater would race React
+    // deferring or re-invoking that updater.)
+    const current = imagesRef.current;
+    const budgetApplies =
+      messageBodyLimitBytes !== undefined && messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES;
+    const room = Math.max(0, MAX_IMAGES - current.length);
+    const kept: ComposerImage[] = [];
+    let outcomeError: string | null = null;
+    for (const image of accepted) {
+      if (kept.length >= room) {
+        outcomeError =
+          room === 0
+            ? `At most ${MAX_IMAGES} images per message.`
+            : `Only ${room} more image${room === 1 ? '' : 's'} allowed per message.`;
+        break;
       }
-      let pool = accepted;
-      if (messageBodyLimitBytes !== undefined && messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES) {
-        const kept: ComposerImage[] = [];
-        for (const image of accepted) {
-          if (fitsImageBudget([...previous, ...kept, image], messageBodyLimitBytes)) {
-            kept.push(image);
-            continue;
-          }
-          const used = [...previous, ...kept].reduce((sum, item) => sum + item.data.length, 0);
-          const remaining = Math.max(0, messageBodyLimitBytes - IMAGE_BODY_OVERHEAD_RESERVE - used);
-          setImageError(
-            `This image would exceed the message size limit. About ${(remaining / 1_000_000).toFixed(1)} MB remains.`,
-          );
-          break;
-        }
-        pool = kept;
-        if (pool.length === 0) return previous;
+      if (budgetApplies && !fitsImageBudget([...current, ...kept, image], messageBodyLimitBytes)) {
+        const used = [...current, ...kept].reduce((sum, item) => sum + item.data.length, 0);
+        const remaining = Math.max(0, messageBodyLimitBytes - IMAGE_BODY_OVERHEAD_RESERVE - used);
+        outcomeError = `This image would exceed the message size limit. About ${(remaining / 1_000_000).toFixed(1)} MB remains.`;
+        break;
       }
-      if (pool.length > room) {
-        setImageError(`Only ${room} more image${room === 1 ? '' : 's'} allowed per message.`);
-      }
-      return [...previous, ...pool.slice(0, room)];
-    });
+      kept.push(image);
+    }
+    if (kept.length > 0) {
+      const next = [...current, ...kept];
+      imagesRef.current = next;
+      onImagesChange(next);
+    }
+    if (outcomeError !== null) setImageError(outcomeError);
   };
 
   const removeImage = (index: number) => {
-    setImages((previous) => previous.filter((_, i) => i !== index));
+    const next = imagesRef.current.filter((_, i) => i !== index);
+    imagesRef.current = next;
+    onImagesChange(next);
     setImageError(null);
   };
 
@@ -228,7 +231,7 @@ export function Composer({
     // fresh message instead of being silently dropped with the steer.
     if (!content && images.length === 0) return;
     const steering = running && content.length > 0;
-    pendingSubmitRef.current = { content, images: steering ? [] : images };
+    recordSubmit(content, steering ? [] : images, steering);
     onSend(content, steering ? [] : images);
     onChange('');
     if (steering) {
@@ -236,7 +239,8 @@ export function Composer({
         setImageError('Images stay attached for your next message; steering is text-only.');
       }
     } else {
-      setImages([]);
+      imagesRef.current = [];
+      onImagesChange([]);
       setImageError(null);
     }
     if (textareaRef.current) textareaRef.current.style.height = '0px';
@@ -303,6 +307,7 @@ export function Composer({
             <p className="text-warn px-4 pt-2 font-mono text-[10px]">{imageError}</p>
           ) : null}
           <textarea
+            data-testid="composer-input"
             ref={textareaRef}
             value={value}
             onChange={(event) => onChange(event.target.value)}
@@ -327,7 +332,10 @@ export function Composer({
             rows={1}
             className="text-fg placeholder:text-muted-2 max-h-60 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[13.5px] leading-relaxed focus:outline-none"
           />
-          <div className="flex items-center gap-2 px-2.5 pb-2">
+          <div
+            data-testid="composer-row"
+            className={cx('flex items-center gap-2 px-2.5 pb-2', running && 'flex-wrap')}
+          >
             <input
               ref={fileInputRef}
               type="file"
@@ -359,7 +367,7 @@ export function Composer({
               disabled={running}
               ariaLabel="Permission mode"
               title={MODE_HINTS[mode]}
-              className="w-[92px]"
+              className="w-[76px] min-w-0 sm:w-[92px]"
             />
             <Select
               value={providerId}
@@ -367,7 +375,7 @@ export function Composer({
               options={providerOptions}
               disabled={running}
               ariaLabel="Provider"
-              className="w-[150px]"
+              className="w-[104px] min-w-0 sm:w-[150px]"
             />
             <Select
               value={model}
@@ -379,7 +387,7 @@ export function Composer({
               }
               disabled={running}
               ariaLabel="Model"
-              className="w-[170px]"
+              className="w-[112px] min-w-0 sm:w-[170px]"
             />
             <span className="text-muted-2 hidden min-w-0 flex-1 truncate font-mono text-[9px] lg:block">
               <Kbd>Enter</Kbd> send · <Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> newline

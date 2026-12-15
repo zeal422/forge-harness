@@ -29,7 +29,10 @@ export interface SessionActionDeps {
   setModel: Dispatch<SetStateAction<string>>;
   setMode: Dispatch<SetStateAction<PermissionMode>>;
   activeSessionRef: MutableRefObject<string | null>;
+  /** Confirms discarding dirty RunPanel edits; true when clean or accepted. */
+  confirmLeave: () => boolean;
   allowedModesRef: MutableRefObject<PermissionMode[] | null>;
+  creatingRef: MutableRefObject<boolean>;
   showToast: (message: string) => void;
   startRunPolling: (id: string) => void;
   clearRunPolling: () => void;
@@ -51,7 +54,9 @@ export function useSessionActions({
   setModel,
   setMode,
   activeSessionRef,
+  confirmLeave,
   allowedModesRef,
+  creatingRef,
   showToast,
   startRunPolling,
   clearRunPolling,
@@ -64,6 +69,15 @@ export function useSessionActions({
   // Latest detail-load failure, surfaced by the shell when no session
   // detail is loaded so a failed load does not masquerade as an empty state.
   const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
+  // The session whose load actually failed. Selection only commits on a
+  // successful load, so sessionId can still point at the previous session
+  // here; Retry must target this id, not the stale selection.
+  const [failedSessionId, setFailedSessionId] = useState<string | null>(null);
+  // Target of a user-initiated session switch still loading. Submits are
+  // held while a switch pends, so a send cannot race the commit that
+  // replaces the transcript underneath it. Boot, refresh, creation, and
+  // delete-replacement loads deliberately do not set this.
+  const [switchingToSessionId, setSwitchingToSessionId] = useState<string | null>(null);
 
   // A stored mode the current config no longer offers (Vercel auto-only)
   // must not override the config sync that ran before this load.
@@ -83,14 +97,40 @@ export function useSessionActions({
         payload = await apiFetch<SessionPayload>(`/api/sessions/${encodeURIComponent(id)}`);
       } catch (error) {
         if (generation === loadGeneration.current) {
-          setSessionLoadError(error instanceof Error ? error.message : 'Failed to load session.');
+          const previousId = activeSessionRef.current;
+          if (previousId && previousId !== id) {
+            // Keep sidebar highlight, draft scope, header, and transcript
+            // on the session that is actually loaded.
+            setSessionId(previousId);
+            setSessionLoadError(null);
+            setFailedSessionId(null);
+          } else if (!previousId) {
+            setSessionLoadError(error instanceof Error ? error.message : 'Failed to load session.');
+            setFailedSessionId(id);
+          }
+          // Same-session refresh failure: the loaded session stays on
+          // screen and the caller toasts; recording a banner error here
+          // would surface it later against an unrelated empty workspace.
         }
         throw error;
       }
       if (generation !== loadGeneration.current) return;
+      const previousId = activeSessionRef.current;
+      // Edits made to the loaded session while this switch was in flight
+      // were never covered by the click-time discard prompt; recheck now,
+      // before anything commits, and stay put if the user declines.
+      if (previousId && previousId !== id && !confirmLeave()) {
+        showToast('Stayed on the current session; unsaved run settings were kept.');
+        return;
+      }
       setSessionLoadError(null);
+      setFailedSessionId(null);
       const detail = payload.session;
       activeSessionRef.current = id;
+      // Selection commits only now that the detail actually loaded, so the
+      // sidebar highlight and draft scope never point at a session whose
+      // transcript is not on screen.
+      setSessionId(id);
       setSession(detail);
       setProviderId(detail.providerId);
       setModel(detail.model);
@@ -113,11 +153,14 @@ export function useSessionActions({
       activeSessionRef,
       clearRunPolling,
       loadGeneration,
+      confirmLeave,
       restoreMode,
+      showToast,
       setMode,
       setModel,
       setProviderId,
       setSession,
+      setSessionId,
       setUi,
       startRunPolling,
     ],
@@ -125,6 +168,10 @@ export function useSessionActions({
 
   const selectSession = useCallback(
     (id: string) => {
+      if (creatingRef.current) {
+        showToast('Still creating the new session.');
+        return;
+      }
       if (running && id !== sessionId) {
         showToast('Stop the current run before switching sessions.');
         return;
@@ -136,12 +183,16 @@ export function useSessionActions({
         });
         return;
       }
-      setSessionId(id);
-      void loadSession(id).catch((error: unknown) => {
-        showToast(error instanceof Error ? error.message : 'Failed to load session.');
-      });
+      setSwitchingToSessionId(id);
+      void loadSession(id)
+        .catch((error: unknown) => {
+          showToast(error instanceof Error ? error.message : 'Failed to load session.');
+        })
+        .finally(() => {
+          setSwitchingToSessionId((previous) => (previous === id ? null : previous));
+        });
     },
-    [loadSession, running, sessionId, setSessionId, showToast],
+    [creatingRef, loadSession, running, sessionId, showToast],
   );
 
   const newSession = useCallback(async () => {
@@ -150,6 +201,10 @@ export function useSessionActions({
       return;
     }
     loadGeneration.current += 1;
+    // Own the creation lock here so every entry point (sidebar button,
+    // keyboard shortcut, shell wrapper) is covered; the wrapper also sets
+    // it, which is harmless because nothing in this path rejects on it.
+    creatingRef.current = true;
     try {
       const { session: created } = await apiFetch<{ session: SessionDetail }>('/api/sessions', {
         method: 'POST',
@@ -159,6 +214,8 @@ export function useSessionActions({
       setSessionId(created.id);
       activeSessionRef.current = created.id;
       setSession(created);
+      setSessionLoadError(null);
+      setFailedSessionId(null);
       setMode(created.permissionMode);
       setUi((previous) => ({
         ...INITIAL_RUN_UI,
@@ -166,9 +223,12 @@ export function useSessionActions({
       }));
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Failed to create session.');
+    } finally {
+      creatingRef.current = false;
     }
   }, [
     activeSessionRef,
+    creatingRef,
     loadGeneration,
     mode,
     model,
@@ -177,6 +237,7 @@ export function useSessionActions({
     setMode,
     setSession,
     setSessionId,
+    setSessionLoadError,
     setSessions,
     setUi,
     showToast,
@@ -190,6 +251,13 @@ export function useSessionActions({
       }
       try {
         await apiFetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        // A load error recorded for the deleted session (or an empty
+        // workspace) must not outlive it as a stale banner; an error
+        // recorded for a different session stays untouched.
+        if (failedSessionId === id) {
+          setSessionLoadError(null);
+          setFailedSessionId(null);
+        }
         const remaining = sessions.filter((item) => item.id !== id);
         setSessions(remaining);
         if (sessionId === id) {
@@ -208,6 +276,7 @@ export function useSessionActions({
     },
     [
       activeSessionRef,
+      failedSessionId,
       loadSession,
       running,
       sessionId,
@@ -305,15 +374,23 @@ export function useSessionActions({
 
   const handleSessionChanged = useCallback(async () => {
     if (!sessionId) return;
+    const changedId = sessionId;
+    const refreshGeneration = loadGeneration.current;
     if (running) {
       showToast('Wait for the run to finish before changing session settings.');
       return;
     }
     try {
       const [detail, list] = await Promise.all([
-        apiFetch<SessionPayload>(`/api/sessions/${sessionId}`),
+        apiFetch<SessionPayload>(`/api/sessions/${changedId}`),
         apiFetch<{ sessions: SessionSummary[] }>('/api/sessions'),
       ]);
+      // A RunPanel save from the previous session resolving after a switch
+      // must not overwrite the session now on screen. The generation check
+      // also rejects an abandoned visit to this same session (A -> B -> A
+      // restores the id while a newer load owns the generation).
+      if (activeSessionRef.current !== changedId) return;
+      if (loadGeneration.current !== refreshGeneration) return;
       setSession(detail.session);
       setSessions(list.sessions);
       setProviderId(detail.session.providerId);
@@ -325,9 +402,12 @@ export function useSessionActions({
         todos: detail.session.todos,
       }));
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Failed to reload the session.');
+      if (activeSessionRef.current === changedId && loadGeneration.current === refreshGeneration) {
+        showToast(error instanceof Error ? error.message : 'Failed to reload the session.');
+      }
     }
   }, [
+    activeSessionRef,
     restoreMode,
     running,
     sessionId,
@@ -343,6 +423,8 @@ export function useSessionActions({
   return {
     loadSession,
     sessionLoadError,
+    failedSessionId,
+    switchingToSessionId,
     selectSession,
     newSession,
     deleteSession,

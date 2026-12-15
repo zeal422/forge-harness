@@ -3,6 +3,20 @@
 import type { AppConfig } from '@/lib/client/types';
 import { Button, Spinner } from '../ui';
 
+export function SessionLoadAlert({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="border-danger/30 bg-danger/[0.06] mx-4 mt-3 flex items-center gap-3 rounded-lg border px-3 py-2"
+    >
+      <p className="text-danger flex-1 text-xs">Failed to load this session: {message}</p>
+      <Button size="sm" variant="outline" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 export function BootScreen({
   loading,
   config,

@@ -1,10 +1,12 @@
 'use client';
 
+import { useState } from 'react';
 import { Activity, FolderTree, ListChecks, X } from 'lucide-react';
 import type { AppConfig } from '@/lib/client/types';
 import type { SessionDetail, TodoItem } from '@/lib/types';
 import { cx } from '@/lib/utils';
 import { RunPanel } from '../run-panel';
+import type { useRunPanelEditor } from '../run-panel-state';
 import { TodoPanel } from '../todo-panel';
 import { Button, EmptyState } from '../ui';
 import { WorkspacePanel } from '../workspace-panel';
@@ -23,9 +25,11 @@ export function RightPanel({
   sessionId,
   session,
   config,
+  editor,
   todos,
   workspaceVersion,
-  onSessionChanged,
+  visible,
+  running,
   onDelete,
   onCloseMobile,
 }: {
@@ -34,12 +38,24 @@ export function RightPanel({
   sessionId: string | null;
   session: SessionDetail | null;
   config: AppConfig;
+  editor: ReturnType<typeof useRunPanelEditor>;
   todos: TodoItem[];
   workspaceVersion: number;
-  onSessionChanged: () => Promise<void>;
+  /** Whether this panel is actually on screen; hidden panels must not fetch. */
+  visible: boolean;
+  running: boolean;
   onDelete: (id: string) => void;
   onCloseMobile: () => void;
 }) {
+  // Lazy-mount the run panel on first open, then keep it mounted (hidden)
+  // so its form does not render at all for users who never open the tab.
+  const [runEverOpened, setRunEverOpened] = useState(rightTab === 'run');
+  const [prevRightTab, setPrevRightTab] = useState(rightTab);
+  if (rightTab !== prevRightTab) {
+    setPrevRightTab(rightTab);
+    if (rightTab === 'run') setRunEverOpened(true);
+  }
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="border-line flex h-10 shrink-0 items-center gap-1 border-b px-2">
@@ -65,7 +81,7 @@ export function RightPanel({
         <Button
           size="icon"
           variant="ghost"
-          className="ml-auto h-7 w-7 xl:hidden"
+          className="ml-auto h-7 w-7 lg:hidden"
           onClick={onCloseMobile}
           aria-label="Close panel"
           title="Close panel"
@@ -76,9 +92,10 @@ export function RightPanel({
       <div className="min-h-0 flex-1">
         {rightTab === 'files' ? (
           <WorkspacePanel
-            key={sessionId ?? 'none'}
-            sessionId={sessionId}
+            key={session?.id ?? 'none'}
+            sessionId={session?.id ?? null}
             version={workspaceVersion}
+            enabled={visible}
           />
         ) : rightTab === 'todos' ? (
           sessionId ? (
@@ -90,21 +107,27 @@ export function RightPanel({
               description="Select a session to see its task list."
             />
           )
-        ) : sessionId && session ? (
-          <RunPanel
-            key={session.id}
-            session={session}
-            config={config}
-            onChanged={onSessionChanged}
-            onDelete={onDelete}
-          />
-        ) : (
+        ) : sessionId && session ? null : (
           <EmptyState
             icon={<Activity className="h-4 w-4" />}
             title="No session"
             description="Create a session to inspect run settings and stats."
           />
         )}
+        {/* Kept mounted while other tabs are active so unsaved settings
+            edits survive a tab switch instead of being silently discarded. */}
+        {sessionId && session && runEverOpened ? (
+          <div className={rightTab === 'run' ? 'flex h-full min-h-0 flex-col' : 'hidden'}>
+            <RunPanel
+              key={session.id}
+              session={session}
+              config={config}
+              editor={editor}
+              running={running}
+              onDelete={onDelete}
+            />
+          </div>
+        ) : null}
       </div>
     </div>
   );

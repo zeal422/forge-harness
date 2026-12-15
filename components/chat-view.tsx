@@ -33,7 +33,8 @@ export interface ChatViewProps {
   onAnswer: (callId: string, answer: string) => Promise<void>;
   onSuggestion: (text: string) => void;
   /** Rewind handler; null when unavailable (no session / running). */
-  onRewind?: ((messageId: string, mode: 'code' | 'conversation' | 'both') => void) | null;
+  onRewind?:
+    ((messageId: string, mode: 'code' | 'conversation' | 'both') => void | Promise<void>) | null;
   canRewind?: boolean;
 }
 
@@ -80,7 +81,11 @@ export function ChatView({
 
   if (!hasSession || messages.length === 0) {
     return (
-      <div className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6">
+      <div
+        data-chat-scroll=""
+        tabIndex={-1}
+        className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6"
+      >
         <div className="grid-bg pointer-events-none absolute inset-0" />
         <div className="relative z-10 w-full max-w-2xl text-center">
           <p className="text-lime font-mono text-[11px] tracking-[0.35em] uppercase">
@@ -128,7 +133,13 @@ export function ChatView({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        data-chat-scroll=""
+        tabIndex={-1}
+        className="min-h-0 flex-1 overflow-y-auto"
+      >
         <div className="mx-auto w-full max-w-4xl space-y-7 px-4 py-6">
           {orphanApprovals.map((approval) => (
             <div key={approval.callId} className="border-warn/30 bg-surface rounded-lg border">
@@ -153,7 +164,10 @@ export function ChatView({
           ) : null}
 
           {run.error ? (
-            <div className="border-danger/30 bg-danger/[0.06] flex items-start gap-2 rounded-lg border px-3 py-2">
+            <div
+              role="alert"
+              className="border-danger/30 bg-danger/[0.06] flex items-start gap-2 rounded-lg border px-3 py-2"
+            >
               <AlertTriangle className="text-danger mt-0.5 h-3.5 w-3.5 shrink-0" />
               <p className="text-danger text-xs leading-relaxed">{run.error}</p>
             </div>
@@ -200,6 +214,7 @@ export function ChatView({
           className={cx(
             'border-line-strong bg-surface-2 text-muted hover:text-fg absolute bottom-4 left-1/2 z-20 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border shadow-lg transition-colors',
           )}
+          aria-label="Scroll to latest"
           title="Scroll to latest"
         >
           <ArrowDown className="h-4 w-4" />

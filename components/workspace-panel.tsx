@@ -114,9 +114,12 @@ function CodeView({ content }: { content: string }) {
 export function WorkspacePanel({
   sessionId,
   version,
+  enabled = true,
 }: {
   sessionId: string | null;
   version: number;
+  /** False while the hosting panel is hidden; defers fetching until shown. */
+  enabled?: boolean;
 }) {
   const [tree, setTree] = useState<WorkspaceTreeNode | null>(null);
   const [instructionsFile, setInstructionsFile] = useState<string | null>(null);
@@ -130,7 +133,7 @@ export function WorkspacePanel({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !enabled) return;
     let cancelled = false;
     apiFetch<{ tree: WorkspaceTreeNode; instructionsFile: string | null }>(
       `/api/workspace?sessionId=${encodeURIComponent(sessionId)}`,
@@ -151,7 +154,7 @@ export function WorkspacePanel({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, version]);
+  }, [sessionId, version, enabled]);
 
   // Clear the copy-confirmation timer on unmount.
   useEffect(() => {

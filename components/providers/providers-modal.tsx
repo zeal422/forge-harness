@@ -77,7 +77,10 @@ export function ProvidersModal({
         if (focusables.length === 0) return;
         const first = focusables[0]!;
         const last = focusables[focusables.length - 1]!;
-        if (event.shiftKey && document.activeElement === first) {
+        if (
+          event.shiftKey &&
+          (document.activeElement === first || document.activeElement === panel)
+        ) {
           event.preventDefault();
           last.focus();
         } else if (!event.shiftKey && document.activeElement === last) {
@@ -317,7 +320,8 @@ export function ProvidersModal({
                             variant="danger"
                             loading={busy[provider.id] === true}
                             onClick={() => void disconnect(provider.id)}
-                            title="Remove saved credential"
+                            aria-label={`Remove saved ${provider.label} credential`}
+                            title={`Remove saved ${provider.label} credential`}
                           >
                             <Trash2 className="h-3 w-3" />
                           </Button>

@@ -4,22 +4,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { AppConfig } from '@/lib/client/types';
 import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
-import { parseSlashCommand } from '@/lib/client/slash';
 import { estimateCharsToTokens } from '@/lib/utils';
 import { INITIAL_RUN_UI, type RunUiState } from '@/lib/client/run-events';
-import {
-  executeSlashCommand,
-  type CompactResponse,
-  type SlashCommandContext,
-} from '@/lib/client/slash-commands';
 import { ChatView } from './chat-view';
-import { Composer, type ComposerImage } from './composer';
+import { Composer } from './composer';
 import { Sidebar } from './sidebar';
 import { ProvidersModal } from './providers/providers-modal';
-import { BootScreen } from './app-shell/boot-screen';
-import { MobileDrawers, type MobilePanel } from './app-shell/mobile-drawers';
+import { BootScreen, SessionLoadAlert } from './app-shell/boot-screen';
+import { useRunPanelEditor } from './run-panel-state';
+import { useComposerSubmit } from './app-shell/use-composer-submit';
+import { MobileDrawers, useLgUp, type MobilePanel } from './app-shell/mobile-drawers';
+import { useScopedImages } from './app-shell/use-scoped-images';
+import { useDiscardConfirmation } from './app-shell/use-discard-confirmation';
 import { RightPanel, type RightTab } from './app-shell/right-panel';
-import { Button } from './ui';
 import { Toast } from './app-shell/toast';
 import { TopBar } from './app-shell/top-bar';
 import { useRunPolling } from './app-shell/use-run-polling';
@@ -35,8 +32,7 @@ export function AppShell() {
   const [providerId, setProviderId] = useState('zai');
   const [model, setModel] = useState('glm-4-plus');
   const [mode, setMode] = useState<PermissionMode>('default');
-  // Drafts are scoped per session so text typed in one chat can never be
-  // sent into another by switching sessions with a draft in the box.
+  // Drafts are scoped per session so a draft cannot cross into another chat.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = sessionId ?? 'new';
   const draft = drafts[draftKey] ?? '';
@@ -49,7 +45,10 @@ export function AppShell() {
     },
     [draftKey],
   );
+  const { images: scopedImages, setImages: setScopedImages } = useScopedImages(draftKey);
   const creatingSessionRef = useRef(false);
+  const { confirmLeave, syncEditor } = useDiscardConfirmation();
+  const lgUp = useLgUp();
   const [rightTab, setRightTab] = useState<RightTab>('files');
   const [rightOpen, setRightOpen] = useState(true);
   const [mobilePanel, setMobilePanel] = useState<MobilePanel>('none');
@@ -73,6 +72,8 @@ export function AppShell() {
   const {
     loadSession,
     sessionLoadError,
+    failedSessionId,
+    switchingToSessionId,
     selectSession,
     newSession,
     deleteSession,
@@ -95,15 +96,24 @@ export function AppShell() {
     setModel,
     setMode,
     activeSessionRef,
+    confirmLeave,
     allowedModesRef,
+    creatingRef: creatingSessionRef,
     showToast: setToast,
     startRunPolling,
     clearRunPolling,
   });
+  // Editor state lives here so hiding the panel cannot discard edits.
+  const runPanelEditor = useRunPanelEditor(session, handleSessionChanged);
+  useEffect(() => {
+    syncEditor(runPanelEditor);
+  }, [runPanelEditor, syncEditor]);
 
   const { resyncAfterRun, sendMessage, stop } = useRunStream({
     sessionId,
     running: ui.run.status === 'running',
+    messageCount: ui.messages.length,
+    creatingRef: creatingSessionRef,
     model,
     providerId,
     mode,
@@ -115,6 +125,8 @@ export function AppShell() {
     activeSessionRef,
     runStreamController,
     showToast: setToast,
+    onSteerFailed: (_id, content) =>
+      setDraft((previous) => (previous ? `${previous}\n\n${content}` : content)),
     startRunPolling,
     clearRunPolling,
   });
@@ -127,8 +139,7 @@ export function AppShell() {
 
   const showToast = useCallback((message: string) => setToast(message), []);
 
-  // Server config may narrow offered modes (Vercel auto-only); never leave
-  // local state pointing at a mode the server will refuse.
+  // Never leave local state pointing at a mode the server refuses (Vercel auto-only).
   const syncModeToConfig = useCallback((modes: PermissionMode[]) => {
     allowedModesRef.current = modes;
     setMode((previous) => (modes.includes(previous) ? previous : (modes[0] ?? previous)));
@@ -182,16 +193,22 @@ export function AppShell() {
     };
   }, [clearRunPolling]);
 
+  const runEditorDirty = runPanelEditor.dirty;
   const handleSelectSession = useCallback(
     (id: string) => {
+      // Switching sessions reseeds the editor; confirm discarding dirty edits.
+      if (id !== sessionId && runEditorDirty && !confirmLeave()) {
+        return;
+      }
       setMobilePanel('none');
       selectSession(id);
     },
-    [selectSession],
+    [confirmLeave, runEditorDirty, selectSession, sessionId],
   );
-
+  const handleDeleteSession = useCallback((id: string) => void deleteSession(id), [deleteSession]);
   const handleNewSession = useCallback(async () => {
     if (creatingSessionRef.current) return;
+    if (runEditorDirty && !confirmLeave()) return;
     creatingSessionRef.current = true;
     setMobilePanel('none');
     try {
@@ -199,45 +216,27 @@ export function AppShell() {
     } finally {
       creatingSessionRef.current = false;
     }
-  }, [newSession]);
+  }, [confirmLeave, newSession, runEditorDirty]);
 
-  const handleComposerSubmit = useCallback(
-    async (content: string, images: ComposerImage[]) => {
-      const parsed = parseSlashCommand(content);
-      if (!parsed) {
-        await sendMessage(content, images);
-        return;
-      }
-      const context: SlashCommandContext = {
-        sessionId,
-        running: ui.run.status === 'running',
-        model,
-        providers: config?.providers ?? [],
-        sendMessage: (text) => sendMessage(text, []),
-        stop,
-        setMode,
-        setModel,
-        setProvider: (nextProvider, nextModel) => {
-          setProviderId(nextProvider);
-          setModel(nextModel);
-        },
-        resync: () => resyncAfterRun(sessionId ?? ''),
-        refreshWorkspace: () =>
-          setUi((previous) => ({
-            ...previous,
-            workspaceVersion: previous.workspaceVersion + 1,
-          })),
-        showToast,
-        compactSession: (id) =>
-          apiFetch<CompactResponse>(`/api/sessions/${id}/compact`, {
-            method: 'POST',
-            body: '{}',
-          }),
-      };
-      await executeSlashCommand(parsed, context);
-    },
-    [config, model, resyncAfterRun, sendMessage, sessionId, showToast, stop, ui.run.status],
-  );
+  const handleComposerSubmit = useComposerSubmit({
+    sessionId,
+    session,
+    sessionLoadError,
+    creatingRef: creatingSessionRef,
+    selectionPending:
+      switchingToSessionId !== null && switchingToSessionId !== sessionId && session !== null,
+    running: ui.run.status === 'running',
+    model,
+    providers: config?.providers ?? [],
+    sendMessage,
+    stop,
+    setMode,
+    setModel,
+    setProviderId,
+    resyncAfterRun,
+    setUi,
+    showToast,
+  });
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -275,9 +274,8 @@ export function AppShell() {
   const activeProvider = config.providers.find((item) => item.id === providerId);
   const models = activeProvider?.models ?? [{ id: model, label: model }];
 
-  // Context meter near the composer: a rough estimate of what the next run
-  // would send (persisted transcript + system prompt), against the model's
-  // documented window. Both halves come from the store/config, never guesses.
+  // Context meter: a rough estimate of the next run's size (transcript +
+  // system prompt) against the model's window, from store/config only.
   const contextChars =
     (session?.systemPrompt?.length ?? 0) +
     (session?.messages ?? []).reduce(
@@ -311,11 +309,13 @@ export function AppShell() {
       llmConfigured={config.llmConfigured}
       onSelect={handleSelectSession}
       onNew={() => void handleNewSession()}
-      onDelete={(id) => void deleteSession(id)}
+      onDelete={handleDeleteSession}
       onOpenProviders={() => setShowProviders(true)}
     />
   );
 
+  // Exactly one right-panel instance exists; hidden ones must not fetch.
+  const rightVisible = mobilePanel === 'right' || (rightOpen && lgUp);
   const rightPanel = (
     <RightPanel
       rightTab={rightTab}
@@ -323,10 +323,12 @@ export function AppShell() {
       sessionId={sessionId}
       session={session}
       config={config}
+      editor={runPanelEditor}
       todos={ui.todos}
       workspaceVersion={ui.workspaceVersion}
-      onSessionChanged={() => handleSessionChanged()}
-      onDelete={(id) => void deleteSession(id)}
+      visible={rightVisible}
+      running={running}
+      onDelete={handleDeleteSession}
       onCloseMobile={() => setMobilePanel('none')}
     />
   );
@@ -338,20 +340,20 @@ export function AppShell() {
         mobilePanel={mobilePanel}
         onClose={() => setMobilePanel('none')}
         sidebar={sidebar}
-        rightPanel={rightPanel}
+        rightPanel={mobilePanel === 'right' ? rightPanel : null}
       />
 
       <main className="flex min-w-0 flex-1 flex-col">
-        {/* The page needs a level-one heading for assistive tech; the brand
-            mark in the sidebar is decorative, so keep this one screen-reader
-            only and stable across session states. */}
+        {/* Screen-reader-only level-one heading, stable across session states. */}
         <h1 className="sr-only">Forge coding harness</h1>
         <TopBar
-          title={session?.title ?? 'New session'}
+          title={session?.title ?? (sessionLoadError ? 'Failed to load session' : 'New session')}
           subtitle={
             session
               ? `${session.providerId} · ${session.model} · ${session.permissionMode} mode · ${session.messageCount} messages`
-              : 'No session selected'
+              : sessionLoadError
+                ? 'Failed to load session'
+                : 'No session selected'
           }
           running={running}
           llmConfigured={config.llmConfigured}
@@ -362,46 +364,47 @@ export function AppShell() {
         />
 
         {sessionLoadError && !session ? (
-          <div
-            role="alert"
-            className="border-danger/30 bg-danger/[0.06] mx-4 mt-3 flex items-center gap-3 rounded-lg border px-3 py-2"
-          >
-            <p className="text-danger flex-1 text-xs">
-              Failed to load this session: {sessionLoadError}
-            </p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                if (sessionId) void loadSession(sessionId).catch(() => undefined);
-              }}
-            >
-              Retry
-            </Button>
-          </div>
+          <SessionLoadAlert
+            message={sessionLoadError}
+            onRetry={() => {
+              const retryId = failedSessionId ?? sessionId;
+              if (retryId) void loadSession(retryId).catch(() => undefined);
+            }}
+          />
         ) : null}
 
-        <ChatView
-          hasSession={!!session}
-          messages={ui.messages}
-          streamingId={ui.streamingId}
-          run={ui.run}
-          approvals={ui.approvals}
-          questions={ui.questions}
-          subagentLogs={ui.subagentLogs}
-          onApprove={approve}
-          onAnswer={answer}
-          onSuggestion={setDraft}
-          onRewind={sessionId ? rewind : null}
-          canRewind={ui.run.status !== 'running'}
-        />
+        {sessionLoadError && !session ? (
+          // A failed load is not an empty session: suppress the hero.
+          <div data-chat-scroll="" tabIndex={-1} className="min-h-0 flex-1" />
+        ) : (
+          <ChatView
+            hasSession={!!session}
+            messages={ui.messages}
+            streamingId={ui.streamingId}
+            run={ui.run}
+            approvals={ui.approvals}
+            questions={ui.questions}
+            subagentLogs={ui.subagentLogs}
+            onApprove={approve}
+            onAnswer={answer}
+            onSuggestion={setDraft}
+            onRewind={sessionId ? rewind : null}
+            canRewind={ui.run.status !== 'running'}
+          />
+        )}
 
         <Composer
           value={draft}
           onChange={setDraft}
+          sessionId={sessionId}
+          images={scopedImages}
+          onImagesChange={setScopedImages}
           running={running}
           runStatus={ui.run.status}
           sendError={ui.run.error}
+          messageCount={ui.messages.length}
+          errorPersisted={ui.run.errorPersisted}
+          errorAttempt={ui.run.errorAttempt}
           providerId={providerId}
           providers={config.providers}
           onProviderChange={(next) => {
@@ -422,14 +425,14 @@ export function AppShell() {
         />
       </main>
 
-      {rightOpen && mobilePanel !== 'right' ? (
-        <aside
-          aria-label="Session details"
-          className="border-line bg-surface hidden w-[356px] shrink-0 border-l lg:block"
-        >
-          {rightPanel}
-        </aside>
-      ) : null}
+      <aside
+        aria-label="Session details"
+        className={`border-line bg-surface w-[356px] shrink-0 border-l ${
+          rightOpen && mobilePanel !== 'right' ? 'hidden lg:block' : 'hidden'
+        }`}
+      >
+        {mobilePanel === 'right' ? null : rightPanel}
+      </aside>
 
       {toast ? <Toast message={toast} /> : null}
 

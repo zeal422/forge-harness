@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from '@/lib/agent/types';
 import type { ChatMessage, ToolCallRecord } from '@/lib/types';
-import { applyRunEvent, INITIAL_RUN_UI, type RunUiState } from '@/lib/client/run-events';
+import {
+  applyRunEvent,
+  INITIAL_RUN_UI,
+  pollingErrorPersisted,
+  type RunUiState,
+} from '@/lib/client/run-events';
 
 function state(overrides: Partial<RunUiState> = {}): RunUiState {
   return { ...INITIAL_RUN_UI, ...overrides };
@@ -12,6 +17,18 @@ function assistant(id = 'a1', content = ''): ChatMessage {
     id,
     sessionId: '',
     role: 'assistant',
+    content,
+    meta: {},
+    createdAt: '2026-01-01T00:00:00.000Z',
+    toolCalls: [],
+  };
+}
+
+function user(id = 'u1', content = 'prompt'): ChatMessage {
+  return {
+    id,
+    sessionId: '',
+    role: 'user',
     content,
     meta: {},
     createdAt: '2026-01-01T00:00:00.000Z',
@@ -269,5 +286,45 @@ describe('applyRunEvent', () => {
     const current = state();
     expect(applyRunEvent(current, { type: 'config_warning', messages: ['x'] })).toBe(current);
     expect(applyRunEvent(current, { type: 'mystery' } as unknown as AgentEvent)).toBe(current);
+  });
+});
+
+describe('pollingErrorPersisted', () => {
+  it('judges the pending prompt even when steering text follows it', () => {
+    // UI array: optimistic prompt, assistant placeholder, optimistic steer.
+    const previous = [user('u1', 'prompt A'), assistant('a1'), user('u2', 'steer B')];
+    const settled = [user('s1', 'prompt A'), assistant('s2', 'partial')];
+    expect(pollingErrorPersisted(previous, settled, 0)).toBe(true);
+  });
+
+  it('reports not persisted when the settled transcript lacks the prompt', () => {
+    const previous = [user('u1', 'prompt A'), assistant('a1'), user('u2', 'steer B')];
+    expect(pollingErrorPersisted(previous, [], 0)).toBe(false);
+    expect(pollingErrorPersisted(previous, [user('s1', 'steer B')], 0)).toBe(false);
+  });
+
+  it('falls back to the last user message without a pending index', () => {
+    const previous = [user('u1', 'prompt A')];
+    expect(pollingErrorPersisted(previous, [user('s1', 'prompt A')], null)).toBe(true);
+    expect(pollingErrorPersisted(previous, [], undefined)).toBe(false);
+    expect(pollingErrorPersisted([], [], null)).toBe(true);
+  });
+
+  it('finds the prompt left of its index after trimming', () => {
+    const previous = [user('u0', 'older prompt'), user('u1', 'prompt A'), assistant('a1')];
+    const settled = [user('s1', 'prompt A'), assistant('s2', 'partial')];
+    expect(pollingErrorPersisted(previous, settled, 1)).toBe(true);
+    expect(pollingErrorPersisted(previous, [assistant('s9', 'trimmed away')], 1)).toBe(false);
+  });
+
+  it('run_started preserves the pending user index', () => {
+    const running = applyRunEvent(state({ run: { ...INITIAL_RUN_UI.run, pendingUserIndex: 3 } }), {
+      type: 'run_started',
+      runId: 'r',
+      sessionId: 's',
+      model: 'm',
+      permissionMode: 'default',
+    });
+    expect(running.run.pendingUserIndex).toBe(3);
   });
 });

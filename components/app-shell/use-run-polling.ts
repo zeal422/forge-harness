@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { SessionPayload } from '@/lib/client/transcript';
-import type { RunUiState } from '@/lib/client/run-events';
+import { pollingErrorPersisted, type RunUiState } from '@/lib/client/run-events';
 import type { SessionDetail, SessionSummary } from '@/lib/types';
 
 /**
@@ -57,6 +57,16 @@ export function useRunPolling({
                               ...previous.run,
                               status: 'error',
                               error: 'The run ended with an error.',
+                              // Judge by the pending send's optimistic
+                              // index, not the last user message at polling
+                              // time: steering text appended after the
+                              // prompt would otherwise be mistaken for it.
+                              errorPersisted: pollingErrorPersisted(
+                                previous.messages,
+                                detail.messages,
+                                previous.run.pendingUserIndex,
+                              ),
+                              errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
                             }
                           : { ...previous.run, status: 'completed' }
                         : previous.run,

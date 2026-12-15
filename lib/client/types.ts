@@ -34,6 +34,16 @@ export interface RunState {
   toolCalls: number;
   error?: string;
   compaction?: string;
+  /** Whether an errored send had already persisted its user message. */
+  errorPersisted?: boolean;
+  /** Monotonic counter bumped on each failure so repeat failures are visible. */
+  errorAttempt?: number;
+  /**
+   * Transcript index of the optimistic user message for the active send.
+   * Polling judges persistence at this position, so steering messages
+   * appended later cannot masquerade as the original prompt.
+   */
+  pendingUserIndex?: number | null;
 }
 
 export const IDLE_RUN: RunState = {

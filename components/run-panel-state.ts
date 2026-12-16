@@ -9,7 +9,11 @@ import type { PermissionMode, SessionDetail } from '@/lib/types';
  * baselines for change detection, and the save/reload flows. Extracted
  * from the component so the panel file stays within its size budget.
  */
-export function useRunPanelEditor(session: SessionDetail | null, onChanged: () => Promise<void>) {
+export function useRunPanelEditor(
+  session: SessionDetail | null,
+  onChanged: () => Promise<void>,
+  guarded = false,
+) {
   const [title, setTitle] = useState(session?.title ?? '');
   const [model, setModel] = useState(session?.model ?? '');
   const [providerId, setProviderId] = useState(session?.providerId ?? '');
@@ -114,7 +118,7 @@ export function useRunPanelEditor(session: SessionDetail | null, onChanged: () =
   const currentSessionId = session?.id ?? null;
 
   const save = useCallback(async () => {
-    if (!currentSessionId) return;
+    if (guarded || !currentSessionId) return;
     const originId = currentSessionId;
     const originGeneration = sessionGenerationRef.current;
     const isStale = () =>
@@ -164,6 +168,7 @@ export function useRunPanelEditor(session: SessionDetail | null, onChanged: () =
     }
   }, [
     currentSessionId,
+    guarded,
     initialModel,
     initialMode,
     initialProviderId,
@@ -179,7 +184,7 @@ export function useRunPanelEditor(session: SessionDetail | null, onChanged: () =
   ]);
 
   const reload = useCallback(async () => {
-    if (!currentSessionId) return;
+    if (guarded || !currentSessionId) return;
     if (dirty && !window.confirm('Discard unsaved settings and reload from the server?')) return;
     const originId = currentSessionId;
     const originGeneration = sessionGenerationRef.current;
@@ -225,7 +230,7 @@ export function useRunPanelEditor(session: SessionDetail | null, onChanged: () =
         setSaveError(error instanceof Error ? error.message : 'Failed to reload the session.');
       }
     }
-  }, [currentSessionId, dirty, onChanged]);
+  }, [currentSessionId, dirty, guarded, onChanged]);
 
   return useMemo(
     () => ({

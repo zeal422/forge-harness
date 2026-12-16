@@ -361,6 +361,69 @@ describe('HarnessStore permission rules', () => {
   });
 
   describe('compactSession', () => {
+    it('refuses to compact while the session is running', () => {
+      const session = store.createSession();
+      store.appendMessage(session.id, 'user', 'original prompt');
+      for (let index = 0; index < 6; index += 1) {
+        store.appendMessage(session.id, 'user', `old-${index}`);
+      }
+      expect(store.claimSessionRun(session.id, {}, 'owner-1')).toBe(true);
+      const blocked = store.compactSession(session.id, { keep: 3, summary: 'should not land' });
+      expect(blocked.compacted).toBe(false);
+      expect(store.getSession(session.id)!.messages).toHaveLength(7);
+      store.releaseSessionRun(session.id, 'owner-1', 'idle');
+      const allowed = store.compactSession(session.id, { keep: 3, summary: 'now it lands' });
+      expect(allowed.compacted).toBe(true);
+    });
+
+    it('refuses a stale compaction boundary instead of clamping it', () => {
+      const session = store.createSession();
+      store.appendMessage(session.id, 'user', 'original prompt');
+      for (let index = 0; index < 15; index += 1) {
+        store.appendMessage(session.id, 'user', `old-${index}`);
+      }
+      const before = store.getSession(session.id)!.messages;
+      const first = store.compactSession(session.id, {
+        keep: 12,
+        cutIndex: 4,
+        expectedTailId: before[4]!.id,
+        summary: 'first summary',
+      });
+      expect(first.compacted).toBe(true);
+      const afterFirst = store.getSession(session.id)!.messages;
+      expect(afterFirst).toHaveLength(14);
+      // A concurrent second request replays the same boundary: the tail
+      // row at that index is no longer the summarized snapshot's row.
+      const replay = store.compactSession(session.id, {
+        keep: 12,
+        cutIndex: 4,
+        expectedTailId: before[4]!.id,
+        summary: 'stale summary',
+      });
+      expect(replay.compacted).toBe(false);
+      expect(replay.stale).toBe(true);
+      const intact = store.getSession(session.id)!.messages;
+      expect(intact.map((message) => message.id)).toEqual(afterFirst.map((message) => message.id));
+    });
+
+    it('reports a deleted session as missing instead of a stale boundary', () => {
+      const session = store.createSession();
+      store.appendMessage(session.id, 'user', 'original prompt');
+      for (let index = 0; index < 15; index += 1) {
+        store.appendMessage(session.id, 'user', `old-${index}`);
+      }
+      const before = store.getSession(session.id)!.messages;
+      expect(store.deleteSession(session.id)).toBe(true);
+      const result = store.compactSession(session.id, {
+        keep: 12,
+        cutIndex: 4,
+        expectedTailId: before[4]!.id,
+        summary: 'gone summary',
+      });
+      expect(result.compacted).toBe(false);
+      expect(result.stale).toBeUndefined();
+    });
+
     it('keeps the first message and the newest tail, storing the summary between them', () => {
       const session = store.createSession();
       const first = store.appendMessage(session.id, 'user', 'original prompt');

@@ -121,7 +121,13 @@ export async function executeSlashCommand(
           ctx.showToast(
             result.reason === 'nothing-to-drop'
               ? 'History is short; nothing to compact yet.'
-              : 'Nothing to compact.',
+              : result.reason === 'running'
+                ? 'A run claimed this session while summarizing; nothing was compacted.'
+                : result.reason === 'missing-session'
+                  ? 'That session no longer exists; nothing was compacted.'
+                  : result.reason === 'changed'
+                    ? 'History changed while summarizing; nothing was compacted. Try again.'
+                    : 'Nothing to compact.',
           );
           break;
         }

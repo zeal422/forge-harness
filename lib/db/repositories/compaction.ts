@@ -7,6 +7,8 @@ export interface CompactSessionResult {
   droppedMessages: number;
   droppedToolCalls: number;
   droppedSnapshots: number;
+  /** The summarized snapshot no longer matches the rows; write refused. */
+  stale?: boolean;
 }
 
 /**
@@ -18,40 +20,84 @@ export interface CompactSessionResult {
 export function compactSession(
   db: DatabaseSync,
   sessionId: string,
-  options: { keep: number; summary: string },
+  options: { keep: number; summary: string; cutIndex?: number; expectedTailId?: string | null },
 ): CompactSessionResult {
   db.exec('BEGIN IMMEDIATE');
   try {
+    // Revalidated inside the transaction: a run that claimed the session
+    // while summarization was pending must not lose its new messages to a
+    // compaction snapshot taken before it started.
+    const statusRow = db.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId) as
+      { status: string } | undefined;
+    if (!statusRow) {
+      // Deleted during summarization: missing, not a stale boundary.
+      // The empty row set would otherwise mismatch expectedTailId
+      // against null and misreport the refusal as changed.
+      db.exec('COMMIT');
+      return { compacted: false, droppedMessages: 0, droppedToolCalls: 0, droppedSnapshots: 0 };
+    }
+    if (statusRow.status === 'running') {
+      db.exec('COMMIT');
+      return { compacted: false, droppedMessages: 0, droppedToolCalls: 0, droppedSnapshots: 0 };
+    }
+    // Read in the same order getSession returns messages (created_at,
+    // rowid): a prior compaction's summary carries a backdated timestamp
+    // but the highest rowid, so rowid order and read order diverge after
+    // the first compaction and every later cutIndex would land one row
+    // off its summarized window.
     const rows = db
-      .prepare('SELECT rowid, created_at FROM messages WHERE session_id = ? ORDER BY rowid ASC')
-      .all(sessionId) as unknown as Array<{ rowid: number; created_at: string }>;
+      .prepare(
+        'SELECT rowid, id, created_at FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC',
+      )
+      .all(sessionId) as unknown as Array<{ rowid: number; id: string; created_at: string }>;
     // Keep the first message (the original prompt) and the newest `keep`.
     // keep: 0 keeps only the first message, so the tail may be empty.
-    const cutIndex = Math.max(1, rows.length - Math.max(0, options.keep));
+    // Callers that already summarized a window in read order pass its
+    // cutIndex so the persisted drop matches the summarized window exactly.
+    const computed = Math.max(1, rows.length - Math.max(0, options.keep));
+    const cutIndex = Math.min(rows.length, Math.max(1, options.cutIndex ?? computed));
+    // The boundary must still be the snapshot that was summarized: a
+    // concurrent compaction, rewind, or append moved it, and clamping a
+    // stale index would drop rows no summary covers. Refuse instead.
+    if (options.expectedTailId !== undefined) {
+      const actualTailId = cutIndex < rows.length ? rows[cutIndex]!.id : null;
+      if (actualTailId !== options.expectedTailId) {
+        db.exec('COMMIT');
+        return {
+          compacted: false,
+          droppedMessages: 0,
+          droppedToolCalls: 0,
+          droppedSnapshots: 0,
+          stale: true,
+        };
+      }
+    }
     if (rows.length <= 1 || cutIndex <= 1) {
       db.exec('COMMIT');
       return { compacted: false, droppedMessages: 0, droppedToolCalls: 0, droppedSnapshots: 0 };
     }
     const hasTail = cutIndex < rows.length;
-    const upperBound = hasTail ? rows[cutIndex]!.rowid : rows[rows.length - 1]!.rowid + 1;
     const lastDroppedCreatedAt = rows[cutIndex - 1]!.created_at;
-    const droppedToolCalls = db
-      .prepare(
-        `DELETE FROM tool_calls WHERE session_id = ? AND message_id IN (
-           SELECT id FROM messages WHERE session_id = ? AND rowid > ? AND rowid < ?
-         )`,
-      )
-      .run(sessionId, sessionId, rows[0]!.rowid, upperBound);
-    const droppedSnapshots = db
-      .prepare(
-        `DELETE FROM snapshots WHERE session_id = ? AND message_id IN (
-           SELECT id FROM messages WHERE session_id = ? AND rowid > ? AND rowid < ?
-         )`,
-      )
-      .run(sessionId, sessionId, rows[0]!.rowid, upperBound);
-    const droppedMessages = db
-      .prepare('DELETE FROM messages WHERE session_id = ? AND rowid > ? AND rowid < ?')
-      .run(sessionId, rows[0]!.rowid, upperBound);
+    // Delete by explicit ids from the read-order window: in rowid space
+    // that window is not contiguous once a prior summary exists (its
+    // rowid sits past the kept tail), so a rowid range would keep the old
+    // summary and drop an unsummarized tail row instead.
+    const droppedIds = rows.slice(1, cutIndex).map((row) => row.id);
+    const deleteToolCalls = db.prepare(
+      'DELETE FROM tool_calls WHERE session_id = ? AND message_id = ?',
+    );
+    const deleteSnapshots = db.prepare(
+      'DELETE FROM snapshots WHERE session_id = ? AND message_id = ?',
+    );
+    const deleteMessage = db.prepare('DELETE FROM messages WHERE id = ?');
+    let droppedToolCalls = 0;
+    let droppedSnapshots = 0;
+    let droppedMessages = 0;
+    for (const id of droppedIds) {
+      droppedToolCalls += Number(deleteToolCalls.run(sessionId, id).changes);
+      droppedSnapshots += Number(deleteSnapshots.run(sessionId, id).changes);
+      droppedMessages += Number(deleteMessage.run(id).changes);
+    }
     // Timestamp the summary inside the dropped window so its display time
     // reflects what it summarizes. Rapid appends can share a millisecond,
     // which leaves no room between the window and the kept tail; in that case
@@ -59,11 +105,9 @@ export function compactSession(
     let timestamp = lastDroppedCreatedAt;
     if (hasTail && timestamp >= rows[cutIndex]!.created_at) {
       timestamp = rows[cutIndex]!.created_at;
-      db.prepare('UPDATE messages SET created_at = ? WHERE session_id = ? AND rowid >= ?').run(
-        new Date(Date.parse(timestamp) + 1).toISOString(),
-        sessionId,
-        rows[cutIndex]!.rowid,
-      );
+      const bumped = new Date(Date.parse(timestamp) + 1).toISOString();
+      const bumpTail = db.prepare('UPDATE messages SET created_at = ? WHERE id = ?');
+      for (const row of rows.slice(cutIndex)) bumpTail.run(bumped, row.id);
     }
     db.prepare(
       'INSERT INTO messages (id, session_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -72,9 +116,9 @@ export function compactSession(
     db.exec('COMMIT');
     return {
       compacted: true,
-      droppedMessages: Number(droppedMessages.changes),
-      droppedToolCalls: Number(droppedToolCalls.changes),
-      droppedSnapshots: Number(droppedSnapshots.changes),
+      droppedMessages,
+      droppedToolCalls,
+      droppedSnapshots,
     };
   } catch (error) {
     db.exec('ROLLBACK');

@@ -9,6 +9,20 @@ import type {
 import { localId } from './hooks';
 import { IDLE_RUN, type RunState } from './types';
 import { nowIso, patchMessage, patchToolCall } from './transcript';
+import { promptPersistedInSettled } from './prompt-persistence';
+
+export {
+  allocatePersistedCopies,
+  countLocalPromptOccurrences,
+  countPromptOccurrences,
+  messageMatchesPrompt,
+  pollingErrorPersisted,
+  promptEvidenceAtSend,
+  promptEvidenceAtSteer,
+  promptFoundInTranscript,
+  promptImageData,
+  promptPersistedInSettled,
+} from './prompt-persistence';
 
 export interface RunUiState {
   messages: ChatMessage[];
@@ -43,6 +57,9 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
           status: 'running',
           errorAttempt: state.run.errorAttempt,
           pendingUserIndex: state.run.pendingUserIndex,
+          pendingAnchorId: state.run.pendingAnchorId,
+          pendingPriorOccurrences: state.run.pendingPriorOccurrences,
+          submissionId: state.run.submissionId,
         },
       };
     case 'turn_started':
@@ -222,6 +239,11 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
             status === 'error' && state.run.status !== 'error'
               ? (state.run.errorAttempt ?? 0) + 1
               : state.run.errorAttempt,
+          // Terminal: dismissal evidence (pending index, deferred verdict)
+          // belongs to this settled run only and must not mark a later
+          // stray poll active.
+          pendingUserIndex: null,
+          awaitingVerdict: false,
         },
         streamingId: null,
       };
@@ -242,39 +264,120 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
 }
 
 /**
- * Judges whether a poll-discovered error happened after the prompt
- * persisted. The pending send's optimistic index is authoritative:
- * steering text appended after the prompt sits later in the UI array, so
- * the last user message at polling time may not be the prompt at all.
- * Searching from the pending index forward also survives the assistant
- * placeholder shifting settled indices by one. When the settled transcript
- * is shorter than the UI one, trimming (compaction or rewind of earlier
- * messages) may have shifted the prompt left of its optimistic index, so
- * the whole settled transcript is searched as a fallback.
+ * Submission persistence from settled evidence: a run_started or clean
+ * completion proof wins; otherwise the settled transcript must contain
+ * this submission's own prompt at or after its base index. Transcript
+ * growth from later prompts alone never counts as this one's proof.
  */
-export function pollingErrorPersisted(
-  previousMessages: ChatMessage[],
-  settledMessages: ChatMessage[],
-  pendingUserIndex: number | null | undefined,
+export function submissionPersisted(
+  started: boolean,
+  completed: boolean,
+  settledMessages: ChatMessage[] | null,
+  baseCount: number,
+  content: string,
+  imageData: string[] = [],
+  evidence?: { priorOccurrences?: number; anchorId?: string | null },
 ): boolean {
-  if (pendingUserIndex !== null && pendingUserIndex !== undefined) {
-    const prompt = previousMessages[pendingUserIndex];
-    if (prompt?.role === 'user') {
-      const matches = (message: ChatMessage) =>
-        message.role === 'user' && message.content === prompt.content;
-      if (settledMessages.slice(pendingUserIndex).some(matches)) return true;
-      if (settledMessages.length < previousMessages.length) {
-        return settledMessages.some(matches);
-      }
-      return false;
+  if (started || completed) return true;
+  if (!settledMessages) return false;
+  return promptPersistedInSettled({
+    settledMessages,
+    content,
+    imageData,
+    baseCount,
+    priorOccurrences: evidence?.priorOccurrences,
+    anchorId: evidence?.anchorId,
+  });
+}
+
+/**
+ * Records persistence proof for a stream event against the send sequence
+ * that owns it: run_started proves the prompt persisted, a non-error
+ * run_completed proves the run settled. Keyed by sequence so an older
+ * finalizer cannot consume a newer send's proof.
+ */
+export interface RunProofMaps {
+  seqs: Map<string, number>;
+  /** Keys are `${sessionId}#${sendSeq}` so one send cannot overwrite another's proof. */
+  started: Set<string>;
+  completed: Set<string>;
+}
+
+function proofKey(sessionId: string, seq: number): string {
+  return `${sessionId}#${seq}`;
+}
+
+export function emptyRunProofMaps(): RunProofMaps {
+  return { seqs: new Map(), started: new Set(), completed: new Set() };
+}
+
+export function markRunProof(
+  event: AgentEvent,
+  proof: RunProofMaps,
+  activeSessionId: string | null,
+  expectedSeq?: number,
+): void {
+  if (event.type === 'run_started') {
+    const seq = proof.seqs.get(event.sessionId);
+    if (seq !== undefined && (expectedSeq === undefined || seq === expectedSeq)) {
+      proof.started.add(proofKey(event.sessionId, seq));
     }
   }
-  const lastUserIndex = previousMessages
-    .map((message, index) => (message.role === 'user' ? index : -1))
-    .filter((index) => index >= 0)
-    .pop();
-  if (lastUserIndex === undefined) return true;
-  const lastUser = previousMessages[lastUserIndex];
-  const settled = settledMessages[lastUserIndex];
-  return !!lastUser && settled?.role === 'user' && settled.content === lastUser.content;
+  if (event.type === 'run_completed' && event.status !== 'error' && activeSessionId) {
+    const seq = proof.seqs.get(activeSessionId);
+    if (seq !== undefined && (expectedSeq === undefined || seq === expectedSeq)) {
+      // An aborted completion proves persistence only when the prompt
+      // was appended (run_started seen): an abort during setup emits
+      // run_completed(aborted) with nothing persisted.
+      if (event.status !== 'aborted' || proof.started.has(proofKey(activeSessionId, seq))) {
+        proof.completed.add(proofKey(activeSessionId, seq));
+      }
+    }
+  }
+}
+
+export function applyStreamEvent(
+  event: AgentEvent,
+  proof: RunProofMaps,
+  activeSessionId: string | null,
+  setUi: (updater: (previous: RunUiState) => RunUiState) => void,
+  showToast: (message: string) => void,
+  expectedSeq?: number,
+): void {
+  markRunProof(event, proof, activeSessionId, expectedSeq);
+  if (event.type === 'config_warning') {
+    showToast(`forge.json: ${event.messages.join(' · ')}`);
+    return;
+  }
+  setUi((previous) => applyRunEvent(previous, event));
+}
+
+/** Reads and clears the proof entries owned by one send sequence. */
+export function takeRunProof(
+  proof: RunProofMaps,
+  sessionId: string,
+  seq: number,
+): { started: boolean; completed: boolean } {
+  const key = proofKey(sessionId, seq);
+  const started = proof.started.delete(key);
+  const completed = proof.completed.delete(key);
+  return { started, completed };
+}
+
+/**
+ * Error state for a send rejected before it could start a run. Carries no
+ * verdict: the rejection settles its submission by id at the call site, and
+ * an unkeyed false here could settle an older queued record instead.
+ */
+export function rejectedRunState(previous: RunUiState, message: string): RunUiState {
+  return {
+    ...previous,
+    run: {
+      ...previous.run,
+      status: 'error',
+      error: message,
+      errorPersisted: undefined,
+      errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
+    },
+  };
 }

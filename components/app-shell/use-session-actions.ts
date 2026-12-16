@@ -1,7 +1,7 @@
 'use client';
-
 import {
   useCallback,
+  useEffect,
   useRef,
   useState,
   type Dispatch,
@@ -12,8 +12,8 @@ import { apiFetch } from '@/lib/client/api';
 import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
 import { IDLE_RUN } from '@/lib/client/types';
 import { INITIAL_RUN_UI, type RunUiState } from '@/lib/client/run-events';
+import { useSessionRefresh } from './use-session-refresh';
 import { hydratePending, type SessionPayload } from '@/lib/client/transcript';
-
 export interface SessionActionDeps {
   sessionId: string | null;
   sessions: SessionSummary[];
@@ -31,13 +31,16 @@ export interface SessionActionDeps {
   activeSessionRef: MutableRefObject<string | null>;
   /** Confirms discarding dirty RunPanel edits; true when clean or accepted. */
   confirmLeave: () => boolean;
+  /** Clears a remembered discard confirmation (commit, failure, rejection). */
+  resetDiscardConfirmation: () => void;
+  /** Run generation from the stream hook; bumps synchronously at send start. */
+  runGenerationRef: MutableRefObject<number>;
   allowedModesRef: MutableRefObject<PermissionMode[] | null>;
   creatingRef: MutableRefObject<boolean>;
   showToast: (message: string) => void;
   startRunPolling: (id: string) => void;
   clearRunPolling: () => void;
 }
-
 /** Session lifecycle actions that do not belong to the streaming run itself. */
 export function useSessionActions({
   sessionId,
@@ -55,32 +58,39 @@ export function useSessionActions({
   setMode,
   activeSessionRef,
   confirmLeave,
+  resetDiscardConfirmation,
+  runGenerationRef,
   allowedModesRef,
   creatingRef,
   showToast,
   startRunPolling,
   clearRunPolling,
 }: SessionActionDeps) {
-  // A slow session load must never clobber a newer selection: every switch
-  // bumps this generation, and only the newest load may apply its result.
-  // Without this, "New session" clicked while an earlier load is in flight
-  // gets overwritten the moment that load lands (seen live in e2e).
   const loadGeneration = useRef(0);
-  // Latest detail-load failure, surfaced by the shell when no session
-  // detail is loaded so a failed load does not masquerade as an empty state.
+  const deletedIdsRef = useRef(new Set<string>());
+  const deletingRef = useRef(false);
+  const [deleteInFlight, setDeleteInFlight] = useState(false);
+  const pendingRewindRefreshRef = useRef<string | null>(null);
+  const loadSessionRef = useRef<((id: string) => Promise<void>) | null>(null);
+  const runningRef = useRef(running);
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
+  const switchingToRef = useRef<string | null>(null);
+  const contentRevisionRef = useRef(0);
+  const switchSeqRef = useRef(0);
   const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
-  // The session whose load actually failed. Selection only commits on a
-  // successful load, so sessionId can still point at the previous session
-  // here; Retry must target this id, not the stale selection.
   const [failedSessionId, setFailedSessionId] = useState<string | null>(null);
-  // Target of a user-initiated session switch still loading. Submits are
-  // held while a switch pends, so a send cannot race the commit that
-  // replaces the transcript underneath it. Boot, refresh, creation, and
-  // delete-replacement loads deliberately do not set this.
+  // Latest-selection mirrors: delete resolutions judge the current session.
+  const sessionsRef = useRef(sessions);
+  const failedSessionIdRef = useRef(failedSessionId);
+  useEffect(() => {
+    sessionsRef.current = sessions;
+    failedSessionIdRef.current = failedSessionId;
+  }, [sessions, failedSessionId]);
+  // Pending switch target: submits hold so a send cannot race its commit.
   const [switchingToSessionId, setSwitchingToSessionId] = useState<string | null>(null);
 
-  // A stored mode the current config no longer offers (Vercel auto-only)
-  // must not override the config sync that ran before this load.
   const restoreMode = useCallback(
     (stored: PermissionMode): PermissionMode => {
       const allowed = allowedModesRef.current;
@@ -92,15 +102,17 @@ export function useSessionActions({
   const loadSession = useCallback(
     async (id: string) => {
       const generation = ++loadGeneration.current;
+      const runGenerationAtStart = runGenerationRef.current;
+      const contentRevisionAtStart = contentRevisionRef.current;
       let payload: SessionPayload;
       try {
         payload = await apiFetch<SessionPayload>(`/api/sessions/${encodeURIComponent(id)}`);
       } catch (error) {
         if (generation === loadGeneration.current) {
+          resetDiscardConfirmation();
           const previousId = activeSessionRef.current;
-          if (previousId && previousId !== id) {
-            // Keep sidebar highlight, draft scope, header, and transcript
-            // on the session that is actually loaded.
+          if (deletedIdsRef.current.has(id)) {
+          } else if (previousId && previousId !== id) {
             setSessionId(previousId);
             setSessionLoadError(null);
             setFailedSessionId(null);
@@ -108,28 +120,45 @@ export function useSessionActions({
             setSessionLoadError(error instanceof Error ? error.message : 'Failed to load session.');
             setFailedSessionId(id);
           }
-          // Same-session refresh failure: the loaded session stays on
-          // screen and the caller toasts; recording a banner error here
-          // would surface it later against an unrelated empty workspace.
+          const pendingRewind = pendingRewindRefreshRef.current;
+          if (pendingRewind && activeSessionRef.current === pendingRewind) {
+            pendingRewindRefreshRef.current = null;
+            void loadSessionRef.current?.(pendingRewind).catch(() => undefined);
+          }
         }
         throw error;
       }
-      if (generation !== loadGeneration.current) return;
+      if (generation !== loadGeneration.current) {
+        // Superseded switch: its discard acceptance is spent with it.
+        resetDiscardConfirmation();
+        return;
+      }
+      if (deletedIdsRef.current.has(id)) {
+        resetDiscardConfirmation();
+        return;
+      }
+      if (runGenerationRef.current !== runGenerationAtStart) {
+        resetDiscardConfirmation();
+        return;
+      }
+      if (contentRevisionRef.current !== contentRevisionAtStart) {
+        resetDiscardConfirmation();
+        return;
+      }
       const previousId = activeSessionRef.current;
-      // Edits made to the loaded session while this switch was in flight
-      // were never covered by the click-time discard prompt; recheck now,
-      // before anything commits, and stay put if the user declines.
+      // Edits made while loading were never click-confirmed; recheck.
       if (previousId && previousId !== id && !confirmLeave()) {
+        resetDiscardConfirmation();
         showToast('Stayed on the current session; unsaved run settings were kept.');
         return;
       }
+      resetDiscardConfirmation();
+      pendingRewindRefreshRef.current = null;
       setSessionLoadError(null);
       setFailedSessionId(null);
       const detail = payload.session;
       activeSessionRef.current = id;
-      // Selection commits only now that the detail actually loaded, so the
-      // sidebar highlight and draft scope never point at a session whose
-      // transcript is not on screen.
+      // Commit selection only now that detail loaded (no unloaded highlight).
       setSessionId(id);
       setSession(detail);
       setProviderId(detail.providerId);
@@ -154,6 +183,8 @@ export function useSessionActions({
       clearRunPolling,
       loadGeneration,
       confirmLeave,
+      resetDiscardConfirmation,
+      runGenerationRef,
       restoreMode,
       showToast,
       setMode,
@@ -166,50 +197,105 @@ export function useSessionActions({
     ],
   );
 
+  useEffect(() => {
+    loadSessionRef.current = loadSession;
+  }, [loadSession]);
+
+  // Superseding a switch invalidates its token (no stranded flag).
+  const clearSwitching = useCallback(() => {
+    switchSeqRef.current += 1;
+    setSwitchingToSessionId(null);
+    switchingToRef.current = null;
+    pendingRewindRefreshRef.current = null;
+  }, []);
+
   const selectSession = useCallback(
-    (id: string) => {
+    (id: string): boolean => {
       if (creatingRef.current) {
         showToast('Still creating the new session.');
-        return;
+        return false;
       }
-      if (running && id !== sessionId) {
-        showToast('Stop the current run before switching sessions.');
-        return;
-      }
-      if (id === sessionId && !running) {
-        // Re-clicking the active session still refreshes pending state.
+      // Selection during a delete would race its resolution.
+      if (deletingRef.current) return false;
+      if (id === sessionId) {
+        if (running) {
+          showToast('A run is in progress in this session.');
+          return false;
+        }
+        // Re-clicking active refreshes and supersedes a pending switch.
+        clearSwitching();
         void loadSession(id).catch((error: unknown) => {
           showToast(error instanceof Error ? error.message : 'Failed to load session.');
         });
-        return;
+        return true;
       }
+      if (running) {
+        showToast('Stop the current run before switching sessions.');
+        return false;
+      }
+      if (!confirmLeave()) {
+        resetDiscardConfirmation();
+        return false;
+      }
+      const switchSeq = ++switchSeqRef.current;
       setSwitchingToSessionId(id);
+      switchingToRef.current = id;
       void loadSession(id)
         .catch((error: unknown) => {
           showToast(error instanceof Error ? error.message : 'Failed to load session.');
         })
         .finally(() => {
-          setSwitchingToSessionId((previous) => (previous === id ? null : previous));
+          if (switchSeqRef.current === switchSeq) {
+            setSwitchingToSessionId(null);
+            switchingToRef.current = null;
+          }
         });
+      return true;
     },
-    [creatingRef, loadSession, running, sessionId, showToast],
+    [
+      clearSwitching,
+      confirmLeave,
+      creatingRef,
+      loadSession,
+      resetDiscardConfirmation,
+      running,
+      sessionId,
+      showToast,
+    ],
   );
 
-  const newSession = useCallback(async () => {
+  const newSession = useCallback(async (): Promise<string | null> => {
     if (running) {
       showToast('Stop the current run before starting a new session.');
-      return;
+      return null;
+    }
+    if (deletingRef.current) {
+      showToast('Finishing the delete first.');
+      return null;
+    }
+    if (!confirmLeave()) {
+      resetDiscardConfirmation();
+      return null;
     }
     loadGeneration.current += 1;
-    // Own the creation lock here so every entry point (sidebar button,
-    // keyboard shortcut, shell wrapper) is covered; the wrapper also sets
-    // it, which is harmless because nothing in this path rejects on it.
+    // Creation supersedes any pending switch: invalidation must pair with the flag.
+    clearSwitching();
     creatingRef.current = true;
+    let createdId: string | null = null;
     try {
       const { session: created } = await apiFetch<{ session: SessionDetail }>('/api/sessions', {
         method: 'POST',
         body: JSON.stringify({ model, providerId, permissionMode: mode }),
       });
+      if (!confirmLeave()) {
+        resetDiscardConfirmation();
+        setSessions((previous) => [created, ...previous]);
+        showToast('Stayed on the current session; unsaved run settings were kept.');
+        return null;
+      }
+      createdId = created.id;
+      resetDiscardConfirmation();
+      clearSwitching();
       setSessions((previous) => [created, ...previous]);
       setSessionId(created.id);
       activeSessionRef.current = created.id;
@@ -222,14 +308,21 @@ export function useSessionActions({
         workspaceVersion: previous.workspaceVersion + 1,
       }));
     } catch (error) {
+      resetDiscardConfirmation();
+      clearSwitching();
       showToast(error instanceof Error ? error.message : 'Failed to create session.');
+      return null;
     } finally {
       creatingRef.current = false;
     }
+    return createdId;
   }, [
     activeSessionRef,
+    clearSwitching,
+    confirmLeave,
     creatingRef,
     loadGeneration,
+    resetDiscardConfirmation,
     mode,
     model,
     providerId,
@@ -243,44 +336,70 @@ export function useSessionActions({
     showToast,
   ]);
 
+  // True only on confirmed server delete; callers purge local state then.
   const deleteSession = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<boolean> => {
+      if (deletingRef.current) return false;
+      if (creatingRef.current) {
+        showToast('Still creating the new session.');
+        return false;
+      }
       if (running) {
         showToast('Stop the current run before deleting sessions.');
-        return;
+        return false;
       }
+      deletingRef.current = true;
+      setDeleteInFlight(true);
+      let serverDeleted = false;
       try {
         await apiFetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        // A load error recorded for the deleted session (or an empty
-        // workspace) must not outlive it as a stale banner; an error
-        // recorded for a different session stays untouched.
-        if (failedSessionId === id) {
+        serverDeleted = true;
+        // Tombstone: in-flight loads for this id must not resurrect it.
+        deletedIdsRef.current.add(id);
+        if (switchingToRef.current === id) clearSwitching();
+        if (failedSessionIdRef.current === id) {
           setSessionLoadError(null);
           setFailedSessionId(null);
         }
-        const remaining = sessions.filter((item) => item.id !== id);
-        setSessions(remaining);
-        if (sessionId === id) {
+        const remaining = sessionsRef.current.filter(
+          (item) => item.id !== id && !deletedIdsRef.current.has(item.id),
+        );
+        setSessions((previous) => previous.filter((item) => item.id !== id));
+        if (activeSessionRef.current === id) {
           setSessionId(null);
           activeSessionRef.current = null;
           setSession(null);
           setUi(INITIAL_RUN_UI);
           if (remaining[0]) {
+            // Replacement load supersedes any pending switch: clear its token first.
+            clearSwitching();
             setSessionId(remaining[0].id);
-            await loadSession(remaining[0].id);
+            try {
+              await loadSession(remaining[0].id);
+            } catch (loadError) {
+              showToast(
+                loadError instanceof Error
+                  ? loadError.message
+                  : 'Failed to load the replacement session.',
+              );
+            }
           }
         }
       } catch (error) {
         showToast(error instanceof Error ? error.message : 'Failed to delete session.');
+        return serverDeleted;
+      } finally {
+        deletingRef.current = false;
+        setDeleteInFlight(false);
       }
+      return true;
     },
     [
       activeSessionRef,
-      failedSessionId,
+      clearSwitching,
+      creatingRef,
       loadSession,
       running,
-      sessionId,
-      sessions,
       setSession,
       setSessionId,
       setSessions,
@@ -289,138 +408,31 @@ export function useSessionActions({
     ],
   );
 
-  const rewind = useCallback(
-    async (messageId: string, rewindMode: 'code' | 'conversation' | 'both') => {
-      if (!sessionId) return;
-      if (running) {
-        showToast('Stop the running agent before rewinding.');
-        return;
-      }
-      try {
-        const result = await apiFetch<{
-          ok: boolean;
-          restoredFiles: number;
-          removedFiles: number;
-          removedMessages: number;
-          skippedPaths: string[];
-          session: SessionDetail;
-        }>(`/api/sessions/${encodeURIComponent(sessionId)}/rewind`, {
-          method: 'POST',
-          body: JSON.stringify({ messageId, mode: rewindMode }),
-        });
-        setSession(result.session);
-        setUi((previous) => ({
-          ...previous,
-          messages: result.session.messages,
-          todos: result.session.todos,
-          streamingId: null,
-          run: IDLE_RUN,
-          approvals: {},
-          questions: {},
-          subagentLogs: {},
-          workspaceVersion: previous.workspaceVersion + 1,
-        }));
-        const parts: string[] = [];
-        if (result.restoredFiles || result.removedFiles) {
-          parts.push(
-            `${result.restoredFiles} file${result.restoredFiles === 1 ? '' : 's'} restored${
-              result.removedFiles ? `, ${result.removedFiles} removed` : ''
-            }`,
-          );
-        }
-        if (result.removedMessages) {
-          parts.push(
-            `${result.removedMessages} message${result.removedMessages === 1 ? '' : 's'} removed`,
-          );
-        }
-        if (result.skippedPaths.length) {
-          parts.push(`${result.skippedPaths.length} file(s) too large to restore`);
-        }
-        showToast(parts.length ? `Rewound: ${parts.join(', ')}` : 'Rewound. Nothing to change.');
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Rewind failed.');
-      }
-    },
-    [running, sessionId, setSession, setUi, showToast],
-  );
-
-  const approve = useCallback(
-    async (callId: string, decision: 'allow' | 'deny', always = false, comment?: string) => {
-      try {
-        await apiFetch('/api/approvals', {
-          method: 'POST',
-          body: JSON.stringify({ callId, decision, always, ...(comment ? { comment } : {}) }),
-        });
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Failed to submit approval.');
-      }
-    },
-    [showToast],
-  );
-
-  const answer = useCallback(
-    async (callId: string, text: string) => {
-      try {
-        await apiFetch('/api/questions', {
-          method: 'POST',
-          body: JSON.stringify({ callId, answer: text }),
-        });
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Failed to submit answer.');
-      }
-    },
-    [showToast],
-  );
-
-  const handleSessionChanged = useCallback(async () => {
-    if (!sessionId) return;
-    const changedId = sessionId;
-    const refreshGeneration = loadGeneration.current;
-    if (running) {
-      showToast('Wait for the run to finish before changing session settings.');
-      return;
-    }
-    try {
-      const [detail, list] = await Promise.all([
-        apiFetch<SessionPayload>(`/api/sessions/${changedId}`),
-        apiFetch<{ sessions: SessionSummary[] }>('/api/sessions'),
-      ]);
-      // A RunPanel save from the previous session resolving after a switch
-      // must not overwrite the session now on screen. The generation check
-      // also rejects an abandoned visit to this same session (A -> B -> A
-      // restores the id while a newer load owns the generation).
-      if (activeSessionRef.current !== changedId) return;
-      if (loadGeneration.current !== refreshGeneration) return;
-      setSession(detail.session);
-      setSessions(list.sessions);
-      setProviderId(detail.session.providerId);
-      setModel(detail.session.model);
-      setMode(restoreMode(detail.session.permissionMode));
-      setUi((previous) => ({
-        ...previous,
-        messages: detail.session.messages,
-        todos: detail.session.todos,
-      }));
-    } catch (error) {
-      if (activeSessionRef.current === changedId && loadGeneration.current === refreshGeneration) {
-        showToast(error instanceof Error ? error.message : 'Failed to reload the session.');
-      }
-    }
-  }, [
+  const { rewind, approve, answer, handleSessionChanged } = useSessionRefresh({
+    sessionId,
+    deletedIdsRef,
+    running,
+    runningRef,
+    runGenerationRef,
+    contentRevisionRef,
+    pendingRewindRefreshRef,
+    loadSession,
+    switchingToRef,
+    loadGeneration,
     activeSessionRef,
     restoreMode,
-    running,
-    sessionId,
-    setMode,
-    setModel,
-    setProviderId,
     setSession,
     setSessions,
     setUi,
+    setProviderId,
+    setModel,
+    setMode,
     showToast,
-  ]);
+  });
 
   return {
+    deleteInFlight,
+    deletedIdsRef,
     loadSession,
     sessionLoadError,
     failedSessionId,

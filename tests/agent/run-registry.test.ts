@@ -108,7 +108,7 @@ describe('RunRegistry', () => {
   it('handles finished runs, pre-aborted signals and unknown ids', async () => {
     const registry = new RunRegistry();
     expect(registry.get('ghost')).toBeUndefined();
-    expect(registry.finish('ghost', 'error')).toBeUndefined();
+    expect(registry.finish('ghost', 'error')).toEqual([]);
 
     registry.start('s1', 'r1');
     expect(registry.get('s1')?.runId).toBe('r1');
@@ -183,6 +183,16 @@ describe('queued steering messages', () => {
     expect(registry.drainQueuedMessages('s1')).toEqual([]);
   });
 
+  it('returns undelivered queued steering from finish so callers can persist it', () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    expect(registry.queueUserMessage('s1', 'late steer')).toBe(true);
+    expect(registry.finish('s1', 'completed')).toEqual(['late steer']);
+    // The entry is gone: nothing queued after finish can be captured.
+    expect(registry.queueUserMessage('s1', 'too late')).toBe(false);
+    expect(registry.finish('s1', 'completed')).toEqual([]);
+  });
+
   it('resolves a pending question with an empty answer when the signal aborts', async () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
@@ -191,6 +201,15 @@ describe('queued steering messages', () => {
     controller.abort();
     await expect(promise).resolves.toBe('');
     registry.finish('s1', 'completed');
+  });
+
+  it('refuses steering into an aborted run that is still unwinding', () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    expect(registry.abort('s1', 'r1')).toBe(true);
+    // The entry still exists until finish, but its loop will not turn again.
+    expect(registry.queueUserMessage('s1', 'too late')).toBe(false);
+    expect(registry.finish('s1', 'aborted')).toEqual([]);
   });
 
   it('refuses queues and drains for sessions without an active run', () => {

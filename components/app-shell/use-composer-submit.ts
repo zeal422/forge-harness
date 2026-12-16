@@ -10,7 +10,7 @@ import {
   type CompactResponse,
   type SlashCommandContext,
 } from '@/lib/client/slash-commands';
-import type { SessionDetail } from '@/lib/types';
+import type { ChatMessage, SessionDetail } from '@/lib/types';
 import type { PermissionMode } from '@/lib/types';
 import type { ComposerImage } from '../composer';
 
@@ -28,6 +28,9 @@ export function useComposerSubmit({
   model,
   providers,
   sendMessage,
+  onForeignVerdict,
+  activeSessionRef,
+  runGenerationRef,
   stop,
   setMode,
   setModel,
@@ -45,28 +48,43 @@ export function useComposerSubmit({
   running: boolean;
   model: string;
   providers: ConfigProviderSummary[];
-  sendMessage: (content: string, images: ComposerImage[]) => Promise<void>;
+  sendMessage: (content: string, images: ComposerImage[], submissionId?: string) => Promise<void>;
+  /** Settles a guard-rejected submission by id, independent of run state. */
+  onForeignVerdict?: (
+    sessionId: string | null,
+    persisted: boolean,
+    submissionId?: string,
+  ) => boolean;
+  activeSessionRef: MutableRefObject<string | null>;
+  /** Current run generation, captured before slash work for its resync. */
+  runGenerationRef: MutableRefObject<number>;
   stop: () => Promise<void>;
   setMode: Dispatch<SetStateAction<PermissionMode>>;
   setModel: Dispatch<SetStateAction<string>>;
   setProviderId: Dispatch<SetStateAction<string>>;
-  resyncAfterRun: (id: string) => Promise<number | null>;
+  resyncAfterRun: (
+    id: string,
+    runGeneration?: number,
+    apply?: boolean,
+  ) => Promise<{ messages: ChatMessage[]; status: string } | null>;
   setUi: Dispatch<SetStateAction<RunUiState>>;
   showToast: (message: string) => void;
 }) {
   return useCallback(
-    async (content: string, images: ComposerImage[]) => {
+    async (content: string, images: ComposerImage[], submissionId?: string) => {
       // Creation and load failures reject through the same error state the
       // composer restore listens to, so the draft comes back instead of
       // being cleared into a void. Slash commands included: none of them
       // may mutate state against the old session mid-flight.
       const rejection = creatingRef.current
         ? 'Still creating the new session.'
-        : selectionPending
-          ? 'Session switch in progress. Wait for it to finish, then send again.'
-          : sessionLoadError && !session
-            ? 'Failed to load session. Retry before sending.'
-            : null;
+        : sessionId !== null && !session
+          ? 'Session is still loading. Wait for it to finish, then send again.'
+          : selectionPending
+            ? 'Session switch in progress. Wait for it to finish, then send again.'
+            : sessionLoadError && !session
+              ? 'Failed to load session. Retry before sending.'
+              : null;
       if (rejection) {
         setUi((previous) => ({
           ...previous,
@@ -74,23 +92,36 @@ export function useComposerSubmit({
             ...previous.run,
             status: 'error',
             error: rejection,
-            errorPersisted: false,
+            errorPersisted: undefined,
             errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
           },
         }));
+        // Settle by id now: a load committing in the same batch would
+        // reset the error state before the restore effect could consume
+        // the run-state verdict.
+        if (submissionId) onForeignVerdict?.(sessionId, false, submissionId);
         return;
       }
       const parsed = parseSlashCommand(content);
       if (!parsed) {
-        await sendMessage(content, images);
+        await sendMessage(content, images, submissionId);
         return;
       }
+      const slashGeneration = runGenerationRef.current;
+      // /init delegates settlement to the stream path, which settles by
+      // submission id synchronously or through its deferred verdict
+      // watch. This flag keeps the finally below from preempting a watch
+      // verdict that has not landed yet.
+      let delegatedToStream = false;
       const context: SlashCommandContext = {
         sessionId,
         running,
         model,
         providers: providers,
-        sendMessage: (text) => sendMessage(text, []),
+        sendMessage: (text) => {
+          delegatedToStream = true;
+          return sendMessage(text, [], submissionId);
+        },
         stop,
         setMode,
         setModel,
@@ -99,13 +130,22 @@ export function useComposerSubmit({
           setModel(nextModel);
         },
         resync: async () => {
-          await resyncAfterRun(sessionId ?? '');
+          await resyncAfterRun(sessionId ?? '', slashGeneration);
         },
-        refreshWorkspace: () =>
+        refreshWorkspace: () => {
+          // The bump targets the visible session: a switch or new send
+          // while compaction ran makes this result someone else's.
+          if (
+            activeSessionRef.current !== sessionId ||
+            runGenerationRef.current !== slashGeneration
+          ) {
+            return;
+          }
           setUi((previous) => ({
             ...previous,
             workspaceVersion: previous.workspaceVersion + 1,
-          })),
+          }));
+        },
         showToast,
         compactSession: (id) =>
           apiFetch<CompactResponse>(`/api/sessions/${id}/compact`, {
@@ -113,13 +153,28 @@ export function useComposerSubmit({
             body: '{}',
           }),
       };
-      await executeSlashCommand(parsed, context);
+      try {
+        await executeSlashCommand(parsed, context);
+      } finally {
+        // Local slash paths settle their own record here silently, so
+        // nothing stale stays queued for a later error to resurrect.
+        // A delegated /init send is owned by the stream path instead:
+        // settling true here would discard the record before a deferred
+        // verdict watch can restore it, and the synchronous stream
+        // verdicts have already removed it when they apply.
+        if (submissionId && !delegatedToStream) {
+          onForeignVerdict?.(sessionId, true, submissionId);
+        }
+      }
     },
     [
+      activeSessionRef,
       creatingRef,
       model,
+      onForeignVerdict,
       providers,
       resyncAfterRun,
+      runGenerationRef,
       running,
       sendMessage,
       selectionPending,

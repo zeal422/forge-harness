@@ -27,6 +27,8 @@ export interface StartRunOptions {
   providerId?: string;
   permissionMode?: PermissionMode;
   emit: (event: AgentEvent) => void;
+  /** Called with the run id once this run has claimed the session. */
+  onRunClaimed?: (runId: string) => void;
   /** Test seam: build the LLM client for a provider instead of the real factory. */
   llmFactory?: (providerId: string) => Promise<LLMClient>;
   /** Test seam: use an isolated store instead of the process singleton. */
@@ -138,6 +140,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     registry.finish(options.sessionId, 'error');
     throw new Error('A run is already active for this session.');
   }
+  options.onRunClaimed?.(runId);
   const signal = run.controller.signal;
   const emit = options.emit;
 
@@ -146,17 +149,50 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
   // each other and a throw mid-setup can never leave the session locked.
   let mcp: McpToolset | null = null;
   const finishRun = (status: 'completed' | 'error' | 'aborted') => {
-    registry.finish(options.sessionId, status);
+    const leftover = registry.finish(options.sessionId, status);
+    // Steering queued after the loop's final drain persists to the
+    // transcript here, before the claim release below lets a new run in.
+    for (const content of leftover) {
+      try {
+        store.appendMessage(options.sessionId, 'user', content);
+      } catch (error) {
+        // Reporting the outcome matters more than persisting leftovers,
+        // but a failed insert must not vanish silently: the client was
+        // told this steering was accepted, so log loudly for the
+        // operator while the remaining leftovers still attempt.
+        console.error(
+          `Failed to persist queued steering message for session ${options.sessionId}:`,
+          error,
+        );
+      }
+    }
     try {
       // Conditional on claim ownership: the loop already persisted the
       // final status on its normal path; this covers exits before the loop
       // ran and can never overwrite a newer run's claim.
       store.releaseSessionRun(options.sessionId, runId, status === 'error' ? 'error' : 'idle');
-    } catch {
+    } catch (error) {
       // Reporting the outcome matters more than persisting it here.
+      console.error(`Failed to release session run claim for session ${options.sessionId}:`, error);
     }
     mcp?.dispose();
   };
+
+  // A signal aborted before/during the claim must not run setup or the
+  // loop: the prompt would persist as an orphan with no response.
+  if (signal.aborted) {
+    finishRun('aborted');
+    return {
+      runId,
+      status: 'aborted',
+      finalText: '',
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      toolCalls: 0,
+      turns: 0,
+      durationMs: 0,
+      costUsd: 0,
+    };
+  }
 
   try {
     // Refreshed on a short TTL instead of once per run: credential decryption
@@ -354,8 +390,8 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
   }
 }
 
-export function abortSessionRun(sessionId: string): boolean {
-  return getRunRegistry().abort(sessionId);
+export function abortSessionRun(sessionId: string, runId?: string): boolean {
+  return getRunRegistry().abort(sessionId, runId);
 }
 
 export function formatLateSubagentResult(task: FinishedSubagent): string {
@@ -379,6 +415,10 @@ const STALE_RUN_MS = 300_000;
  */
 export function reconcileStaleSessionRun(session: SessionDetail): boolean {
   if (session.status !== 'running') return false;
+  // A locally active run is credible by definition: never mark its
+  // session failed from a read path (detail GETs during the run would
+  // otherwise flip it mid-flight and clear its claim ownership).
+  if (getRunRegistry().isRunning(session.id)) return true;
   if (isVercelDeployment() && Date.now() - Date.parse(session.updatedAt) <= STALE_RUN_MS) {
     return true;
   }

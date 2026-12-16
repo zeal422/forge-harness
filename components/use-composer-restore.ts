@@ -1,180 +1,242 @@
 'use client';
 
-import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { fitsImageBudget, MAX_MESSAGE_BODY_BYTES } from '@/lib/agent/images';
 import { MAX_IMAGES, type ComposerImage } from './composer-images';
 
 /**
- * Restores a failed send's payload into the composer when the run stream
- * reports the message was never persisted. Persistence decides: the
- * explicit stream verdict wins, with the settled transcript count as
- * fallback for error paths that never settle one.
+ * Restores failed sends' payloads into the composer when their persistence
+ * verdict lands. Stream verdicts settle the matching submission by id
+ * (even after a switch, into its own scope); run-state verdicts settle
+ * the record stamped on the run state, never merely the newest queued
+ * one, so a by-id callback landing first cannot expose an older record
+ * to the passive effect.
  */
 export function useComposerRestore({
-  value,
   onChange,
   sessionId,
   runStatus,
   sendError,
-  messageCount,
   errorPersisted,
   errorAttempt,
+  verdictSubmissionId,
   messageBodyLimitBytes,
-  images,
   setImages,
   setImageError,
+  restoreToSessionScope,
 }: {
-  value: string;
-  onChange: (value: string) => void;
+  onChange: Dispatch<SetStateAction<string>>;
   /** Session the composer currently belongs to; pending payloads are scoped to it. */
   sessionId: string | null;
-  images: ComposerImage[];
   runStatus: string;
   sendError?: string | null;
-  messageCount?: number;
   errorPersisted?: boolean;
   errorAttempt?: number;
+  /** Submission owning the current run state; its verdict settles that record. */
+  verdictSubmissionId?: string | null;
   messageBodyLimitBytes?: number;
   setImages: Dispatch<SetStateAction<ComposerImage[]>>;
   setImageError: Dispatch<SetStateAction<string | null>>;
+  /**
+   * Writes a failed payload into another session's draft/image scope when
+   * its verdict arrives after the user switched away. Owned by the shell,
+   * which holds the per-session draft records.
+   */
+  restoreToSessionScope?: (sessionId: string, content: string, images: ComposerImage[]) => number;
 }) {
-  // Last submitted payload. Persistence decides restoration: the explicit
-  // stream verdict wins, with the settled transcript count as fallback.
-  const pendingSubmitRef = useRef<{
+  type PendingSubmit = {
+    submissionId: string;
+    steering: boolean;
     content: string;
     images: ComposerImage[];
-    baseCount: number;
-    countAtError: number | null;
     attemptAtSubmit: number | undefined;
-    // Session the send ran on. A verdict arriving after a switch must not
-    // restore this payload into another session's composer.
     sessionId: string | null;
-  } | null>(null);
+  };
+  // Per-session queues: a rapid resend must not overwrite the earlier
+  // failed send's record before its verdict arrives.
+  const pendingBySessionRef = useRef(new Map<string | null, PendingSubmit[]>());
   const prevRunStatusRef = useRef(runStatus);
+  const prevSessionIdRef = useRef(sessionId);
 
-  useEffect(() => {
-    const previousStatus = prevRunStatusRef.current;
-    prevRunStatusRef.current = runStatus;
-    const pending = pendingSubmitRef.current;
-    if (!pending) return;
-    if (pending.sessionId !== null && pending.sessionId !== sessionId) {
-      // The composer now belongs to a different session than the failed
-      // send: drop the stale record instead of restoring across sessions.
-      pendingSubmitRef.current = null;
-      return;
-    }
-    if (pending.sessionId === null && sessionId !== null) {
-      // First-message send created its session mid-flight; adopt it.
-      pending.sessionId = sessionId;
-    }
-    if (
-      (runStatus === 'idle' || runStatus === 'completed' || runStatus === 'aborted') &&
-      previousStatus !== runStatus
-    ) {
-      pendingSubmitRef.current = null;
-      return;
-    }
-    const attemptChanged = errorAttempt !== pending.attemptAtSubmit;
-    // Record once per pending send: re-recording on every effect run while
-    // attemptChanged stays true would keep chasing the latest count and
-    // the count-change fallback below could never fire.
-    if (
-      runStatus === 'error' &&
-      pending.countAtError === null &&
-      (previousStatus !== 'error' || attemptChanged)
-    ) {
-      pending.countAtError = messageCount ?? pending.baseCount;
-    }
-    const restorePending = () => {
-      if (value === '') {
-        onChange(pending.content);
-      } else if (pending.content) {
-        // Keep both texts: the new draft stays first, the failed one is
-        // appended below it instead of silently disappearing.
-        onChange(`${value}\n\n${pending.content}`);
+  const removePending = useCallback((key: string | null, target: PendingSubmit) => {
+    const queue = pendingBySessionRef.current.get(key);
+    if (!queue) return;
+    const index = queue.indexOf(target);
+    if (index >= 0) queue.splice(index, 1);
+    if (queue.length === 0) pendingBySessionRef.current.delete(key);
+  }, []);
+
+  // Local (current-scope) restore: text appends through a functional draft
+  // update against the latest value, and images merge against the latest
+  // attachment list inside the updater (Composer's setter evaluates it
+  // synchronously against its ref, so the omission count is exact).
+  const restorePayloadLocally = useCallback(
+    (pending: PendingSubmit) => {
+      if (pending.content) {
+        onChange((previous) => (previous ? `${previous}\n\n${pending.content}` : pending.content));
       }
-      // Images always merge ahead of silently replacing attachments the
-      // user made while the failed send was settling.
       if (pending.images.length > 0) {
-        // Judge the merge against the attachments at decision time and
-        // keep the state updater pure; the append re-checks the count.
-        const room = MAX_IMAGES - images.length;
-        const kept: ComposerImage[] = [];
-        for (const image of pending.images) {
-          if (kept.length >= room) break;
-          if (
-            messageBodyLimitBytes !== undefined &&
-            messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES &&
-            !fitsImageBudget([...images, ...kept, image], messageBodyLimitBytes)
-          ) {
-            break;
+        let omitted = 0;
+        setImages((previous) => {
+          const kept: ComposerImage[] = [];
+          for (const image of pending.images) {
+            if (previous.length + kept.length >= MAX_IMAGES) break;
+            if (
+              messageBodyLimitBytes !== undefined &&
+              messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES &&
+              !fitsImageBudget([...previous, ...kept, image], messageBodyLimitBytes)
+            ) {
+              break;
+            }
+            kept.push(image);
           }
-          kept.push(image);
-        }
-        if (kept.length < pending.images.length) {
+          omitted = pending.images.length - kept.length;
+          return [...previous, ...kept];
+        });
+        if (omitted > 0) {
           setImageError(
             'Some restored images were dropped because the attachment limit was reached.',
           );
         }
-        if (kept.length > 0) {
-          setImages((previous) => [
-            ...previous,
-            ...kept.slice(0, Math.max(0, MAX_IMAGES - previous.length)),
-          ]);
-        }
       }
-    };
-    if (runStatus === 'error' && pending.countAtError !== null && attemptChanged) {
-      // The run stream settles persistence explicitly after its resync;
-      // that verdict also covers a resync that itself failed.
+    },
+    [messageBodyLimitBytes, onChange, setImageError, setImages],
+  );
+
+  useEffect(() => {
+    const previousStatus = prevRunStatusRef.current;
+    prevRunStatusRef.current = runStatus;
+    // A load on a newly entered session resets run state to idle; that is
+    // not this pending send concluding, so it must not clear the record
+    // (its verdict may still be in flight and route back by session id).
+    const sessionChanged = prevSessionIdRef.current !== sessionId;
+    prevSessionIdRef.current = sessionId;
+    // Adopt pre-creation records once the created session id lands.
+    if (sessionId !== null && pendingBySessionRef.current.has(null)) {
+      const adopted = pendingBySessionRef.current.get(null)!;
+      pendingBySessionRef.current.delete(null);
+      for (const record of adopted) record.sessionId = sessionId;
+      const existing = pendingBySessionRef.current.get(sessionId);
+      pendingBySessionRef.current.set(sessionId, [...adopted, ...(existing ?? [])]);
+    }
+    // Run-state verdicts belong to the send stamped on the run state;
+    // stream verdicts settle by submission id through the callback below.
+    // An unstamped transition (load reset, poll-after-reload) is not a
+    // verdict for any queued record and must settle nothing.
+    const queue = pendingBySessionRef.current.get(sessionId);
+    const pending = verdictSubmissionId
+      ? queue?.find((record) => record.submissionId === verdictSubmissionId)
+      : undefined;
+    if (!pending) return;
+    if (!sessionChanged && previousStatus !== runStatus) {
+      if (runStatus === 'idle' || runStatus === 'completed') {
+        // Only the concluding send's record settles here; older queued
+        // records keep their payloads until their own verdicts arrive.
+        removePending(sessionId, pending);
+        return;
+      }
+      // Aborted settles only with persisted evidence in hand: Stop can
+      // land before the server appends the prompt, and the stream
+      // finalizer (or verdict watch) owns the real verdict then.
+      if (runStatus === 'aborted' && errorPersisted === true) {
+        removePending(sessionId, pending);
+        return;
+      }
+    }
+    const attemptChanged = errorAttempt !== pending.attemptAtSubmit;
+    if (runStatus === 'error' && attemptChanged) {
       if (errorPersisted === false) {
-        pendingSubmitRef.current = null;
-        restorePending();
+        removePending(sessionId, pending);
+        restorePayloadLocally(pending);
         return;
       }
       if (errorPersisted === true) {
-        pendingSubmitRef.current = null;
-        return;
-      }
-    }
-    if (
-      runStatus === 'error' &&
-      pending.countAtError !== null &&
-      messageCount !== undefined &&
-      messageCount !== pending.countAtError
-    ) {
-      pendingSubmitRef.current = null;
-      if (messageCount <= pending.baseCount) {
-        restorePending();
+        removePending(sessionId, pending);
       }
     }
   }, [
-    runStatus,
-    sessionId,
-    sendError,
-    value,
-    onChange,
-    messageCount,
-    errorPersisted,
     errorAttempt,
-    messageBodyLimitBytes,
-    images,
-    setImages,
-    setImageError,
+    errorPersisted,
+    removePending,
+    restorePayloadLocally,
+    runStatus,
+    sendError,
+    sessionId,
+    verdictSubmissionId,
   ]);
 
-  const recordSubmit = (content: string, images: ComposerImage[], steering: boolean) => {
-    // A steer must not clobber the main prompt's pending restore record.
-    if (steering && pendingSubmitRef.current !== null) return;
-    pendingSubmitRef.current = {
+  const recordSubmit = (
+    content: string,
+    images: ComposerImage[],
+    steering: boolean,
+  ): string | null => {
+    // Steering always records: an escalated steer whose main record
+    // exists still needs its own verdict path, and the stamped-owner
+    // effect above keeps the two records from settling each other.
+    const submissionId =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `sub-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const record: PendingSubmit = {
+      submissionId,
+      steering,
       content,
       images,
-      baseCount: messageCount ?? 0,
-      countAtError: null,
       attemptAtSubmit: errorAttempt,
       sessionId,
     };
+    const queue = pendingBySessionRef.current.get(sessionId);
+    if (queue) queue.push(record);
+    else pendingBySessionRef.current.set(sessionId, [record]);
+    return submissionId;
   };
 
-  return { recordSubmit };
+  // Verdict for a send whose session was switched away from mid-flight:
+  // restore into that session's own draft scope, never the current one.
+  // An id-less verdict settles nothing: guessing would remove the wrong
+  // queued record (e.g. a steer's settlement consuming the main prompt).
+  const applyForeignVerdict = useCallback(
+    (targetSessionId: string | null, persisted: boolean, submissionId?: string) => {
+      if (submissionId === undefined) return false;
+      // A first send's verdict can beat the passive adoption effect: move
+      // the null-keyed queue to the created id on demand so it settles.
+      // Only when the queue actually holds this submission: a late verdict
+      // from a deleted session must not kidnap the next creation's record.
+      if (
+        targetSessionId !== null &&
+        (pendingBySessionRef.current.get(null)?.some((r) => r.submissionId === submissionId) ??
+          false) &&
+        !pendingBySessionRef.current.has(targetSessionId)
+      ) {
+        const adopted = pendingBySessionRef.current.get(null)!;
+        pendingBySessionRef.current.delete(null);
+        for (const record of adopted) record.sessionId = targetSessionId;
+        pendingBySessionRef.current.set(targetSessionId, adopted);
+      }
+      const queue = pendingBySessionRef.current.get(targetSessionId);
+      if (!queue || queue.length === 0) return false;
+      const index = queue.findIndex((record) => record.submissionId === submissionId);
+      if (index < 0) return false;
+      const [pending] = queue.splice(index, 1);
+      if (!pending) return false;
+      if (queue.length === 0) pendingBySessionRef.current.delete(targetSessionId);
+      if (!persisted) {
+        if (targetSessionId === sessionId) {
+          restorePayloadLocally(pending);
+        } else {
+          restoreToSessionScope?.(targetSessionId ?? 'new', pending.content, pending.images);
+        }
+      }
+      return true;
+    },
+    [restorePayloadLocally, restoreToSessionScope, sessionId],
+  );
+
+  // Confirmed server delete: drop the session's queued payloads so late
+  // verdicts find nothing to resurrect into the deleted scope.
+  const purgeSession = useCallback((targetId: string) => {
+    pendingBySessionRef.current.delete(targetId);
+  }, []);
+
+  return { recordSubmit, applyForeignVerdict, purgeSession };
 }

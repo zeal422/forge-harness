@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -13,21 +14,13 @@ import {
 import { ArrowUp, CornerDownRight, ImagePlus, Square, X } from 'lucide-react';
 import type { PermissionMode } from '@/lib/types';
 import type { ConfigProviderSummary } from '@/lib/client/types';
+import { parseSlashCommand } from '@/lib/client/slash';
 import { cx } from '@/lib/utils';
-import {
-  fitsImageBudget,
-  IMAGE_BODY_OVERHEAD_RESERVE,
-  MAX_MESSAGE_BODY_BYTES,
-} from '@/lib/agent/images';
 import { Select } from './ui/select';
 import { ContextMeter } from './context-meter';
 import { useComposerRestore } from './use-composer-restore';
-import {
-  ALLOWED_IMAGE_TYPES,
-  fileToImage,
-  MAX_IMAGES,
-  type ComposerImage,
-} from './composer-images';
+import { useComposerImages } from './use-composer-images';
+import { ALLOWED_IMAGE_TYPES, MAX_IMAGES, type ComposerImage } from './composer-images';
 
 export type { ComposerImage } from './composer-images';
 import { Kbd } from './ui';
@@ -40,19 +33,31 @@ const MODE_HINTS: Record<PermissionMode, string> = {
 
 export interface ComposerProps {
   value: string;
-  onChange: (value: string) => void;
+  onChange: Dispatch<SetStateAction<string>>;
   /** Session this composer belongs to; scopes drafts and attachments. */
   sessionId?: string | null;
   /** Attachments for the current session scope, owned by the shell. */
   images: ComposerImage[];
   onImagesChange: Dispatch<SetStateAction<ComposerImage[]>>;
+  /** Writes a failed payload into its originating session's scope. */
+  restoreToSessionScope?: (sessionId: string, content: string, images: ComposerImage[]) => number;
+  /** Receives persistence verdicts for sends switched away from mid-flight. */
+  restoreVerdictRef?: {
+    current: ((sessionId: string, persisted: boolean, submissionId?: string) => boolean) | null;
+  };
+  /** Drops a deleted session's pending restore records. */
+  purgeRestoreRef?: { current: ((sessionId: string) => void) | null };
+  /** Submission owning the current run state, for verdict settlement. */
+  verdictSubmissionId?: string | null;
+  /** Dropped-image warning recorded for this scope by a foreign restore. */
+  scopeImageWarning?: string | null;
+  onClearScopeImageWarning?: () => void;
   running: boolean;
   /** Run lifecycle status, used to restore the draft after a failed send. */
   runStatus?: string;
   /** Current run error, used to restore the draft after a failed send. */
   sendError?: string | null;
   /** Transcript length, used to tell a persisted send from a failed one. */
-  messageCount?: number;
   /** Whether the failed send had already persisted its user message. */
   errorPersisted?: boolean;
   /** Monotonic failure counter used to spot repeat failures. */
@@ -74,7 +79,7 @@ export interface ComposerProps {
    * applies only below the local default; absent means local behavior.
    */
   messageBodyLimitBytes?: number;
-  onSend: (content: string, images: ComposerImage[]) => void;
+  onSend: (content: string, images: ComposerImage[], submissionId?: string) => void;
   onStop: () => void;
 }
 
@@ -84,10 +89,15 @@ export function Composer({
   sessionId = null,
   images,
   onImagesChange,
+  restoreToSessionScope,
+  restoreVerdictRef,
+  purgeRestoreRef,
+  verdictSubmissionId,
+  scopeImageWarning,
+  onClearScopeImageWarning,
   running,
   runStatus = 'idle',
   sendError = null,
-  messageCount,
   errorPersisted,
   errorAttempt,
   providerId,
@@ -106,34 +116,58 @@ export function Composer({
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  // Latest attachments, updated synchronously by every composer mutation
-  // below so post-await budget math never reads a stale render snapshot.
-  const imagesRef = useRef(images);
-  // Scope the current attachments belong to; kept in step with the prop so
-  // a read started under one session can tell the composer has moved on.
-  const sessionIdRef = useRef(sessionId);
-  useEffect(() => {
-    sessionIdRef.current = sessionId;
-  }, [sessionId]);
-  useEffect(() => {
-    imagesRef.current = images;
-  }, [images]);
-  const [imageError, setImageError] = useState<string | null>(null);
+  const [imageErrorState, setImageErrorState] = useState<{
+    message: string | null;
+    sessionId: string | null;
+  }>({ message: null, sessionId: null });
+  const setImageError = useCallback(
+    (value: SetStateAction<string | null>) => {
+      setImageErrorState((previous) => ({
+        message:
+          typeof value === 'function'
+            ? value(previous.sessionId === sessionId ? previous.message : null)
+            : value,
+        sessionId,
+      }));
+    },
+    [sessionId],
+  );
+  const imageError = imageErrorState.sessionId === sessionId ? imageErrorState.message : null;
   const [dragging, setDragging] = useState(false);
-  const { recordSubmit } = useComposerRestore({
-    value,
+  const { addImages, removeImage, setImagesCentral, clearImages } = useComposerImages({
+    images,
+    onImagesChange,
+    sessionId,
+    messageBodyLimitBytes,
+    setImageError,
+  });
+  const { recordSubmit, applyForeignVerdict, purgeSession } = useComposerRestore({
     onChange,
     sessionId,
     runStatus,
     sendError,
-    messageCount,
     errorPersisted,
     errorAttempt,
+    verdictSubmissionId,
     messageBodyLimitBytes,
-    images,
-    setImages: onImagesChange,
+    setImages: setImagesCentral,
     setImageError,
+    restoreToSessionScope,
   });
+  useEffect(() => {
+    if (!restoreVerdictRef) return;
+    restoreVerdictRef.current = applyForeignVerdict;
+    return () => {
+      if (restoreVerdictRef.current === applyForeignVerdict) restoreVerdictRef.current = null;
+    };
+  }, [restoreVerdictRef, applyForeignVerdict]);
+  useEffect(() => {
+    if (!purgeRestoreRef) return;
+    purgeRestoreRef.current = purgeSession;
+    return () => {
+      if (purgeRestoreRef.current === purgeSession) purgeRestoreRef.current = null;
+    };
+  }, [purgeRestoreRef, purgeSession]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -142,87 +176,6 @@ export function Composer({
     element.style.height = `${Math.min(element.scrollHeight, 240)}px`;
   }, [value]);
 
-  const addImages = async (files: Array<File | null>): Promise<void> => {
-    const originSessionId = sessionId;
-    const candidates = files.filter((file): file is File => !!file);
-    if (candidates.length === 0) return;
-    // Cap before reading: decoding files that would be discarded anyway
-    // wastes memory on large drops or multi-selects.
-    const slots = MAX_IMAGES - imagesRef.current.length;
-    if (slots <= 0) {
-      setImageError(`At most ${MAX_IMAGES} images per message.`);
-      return;
-    }
-    if (candidates.length > slots) {
-      setImageError(`Only ${slots} more image${slots === 1 ? '' : 's'} allowed per message.`);
-    }
-    // Validate in batches sized to the remaining slots, continuing past
-    // invalid files until the slots fill, so an unsupported entry cannot
-    // consume a slot a later valid file needed.
-    const errors: string[] = [];
-    const accepted: ComposerImage[] = [];
-    let index = 0;
-    while (index < candidates.length && accepted.length < slots) {
-      const batch = candidates.slice(index, index + (slots - accepted.length));
-      index += batch.length;
-      const results = await Promise.all(batch.map(fileToImage));
-      for (const result of results) {
-        if (typeof result === 'string') errors.push(result);
-        else if (accepted.length < slots) accepted.push(result);
-      }
-    }
-    // The reads awaited: if the user switched sessions meanwhile, these
-    // results belong to the old scope. Drop them instead of combining
-    // them with the new session's attachments or writing to its scope.
-    if (sessionIdRef.current !== originSessionId) return;
-    if (errors.length > 0) {
-      setImageError(errors[0] ?? null);
-    } else if (candidates.length <= slots) {
-      setImageError(null);
-    }
-    if (accepted.length === 0) return;
-    // Budget and count selection run synchronously against the ref, which
-    // every composer mutation keeps current: reads above awaited, and a
-    // concurrent add or remove may have changed attachments meanwhile.
-    // (Reading the outcome back from a state updater would race React
-    // deferring or re-invoking that updater.)
-    const current = imagesRef.current;
-    const budgetApplies =
-      messageBodyLimitBytes !== undefined && messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES;
-    const room = Math.max(0, MAX_IMAGES - current.length);
-    const kept: ComposerImage[] = [];
-    let outcomeError: string | null = null;
-    for (const image of accepted) {
-      if (kept.length >= room) {
-        outcomeError =
-          room === 0
-            ? `At most ${MAX_IMAGES} images per message.`
-            : `Only ${room} more image${room === 1 ? '' : 's'} allowed per message.`;
-        break;
-      }
-      if (budgetApplies && !fitsImageBudget([...current, ...kept, image], messageBodyLimitBytes)) {
-        const used = [...current, ...kept].reduce((sum, item) => sum + item.data.length, 0);
-        const remaining = Math.max(0, messageBodyLimitBytes - IMAGE_BODY_OVERHEAD_RESERVE - used);
-        outcomeError = `This image would exceed the message size limit. About ${(remaining / 1_000_000).toFixed(1)} MB remains.`;
-        break;
-      }
-      kept.push(image);
-    }
-    if (kept.length > 0) {
-      const next = [...current, ...kept];
-      imagesRef.current = next;
-      onImagesChange(next);
-    }
-    if (outcomeError !== null) setImageError(outcomeError);
-  };
-
-  const removeImage = (index: number) => {
-    const next = imagesRef.current.filter((_, i) => i !== index);
-    imagesRef.current = next;
-    onImagesChange(next);
-    setImageError(null);
-  };
-
   const submit = () => {
     const content = value.trim();
     // While a run is active the message still goes through: the server queues
@@ -230,19 +183,42 @@ export function Composer({
     // Steering is text-only, so attached images stay attached for the next
     // fresh message instead of being silently dropped with the steer.
     if (!content && images.length === 0) return;
-    const steering = running && content.length > 0;
-    recordSubmit(content, steering ? [] : images, steering);
-    onSend(content, steering ? [] : images);
-    onChange('');
-    if (steering) {
+    // Image-only Enter during a run would post an empty steer (the server
+    // 400s it) and clear the attachments into a request that never lands.
+    // Block it here and keep the attachments for the next fresh message.
+    if (running && !content) {
       if (images.length > 0) {
-        setImageError('Images stay attached for your next message; steering is text-only.');
+        setImageError('Add text to steer the run; images stay attached for your next message.');
+      }
+      return;
+    }
+    const steering = running && content.length > 0;
+    // Slash commands never consume attachments either: local commands
+    // are pure UI actions and /init sends text only, so clearing here
+    // would discard images into a record that settles silently or
+    // persists without them. Keep them attached like steering does;
+    // the record then carries no images, so a failed /init restores
+    // its text without duplicating attachments that never left.
+    const slashCommand = !steering && parseSlashCommand(content) !== null;
+    const keepImages = steering || slashCommand;
+    const submissionId = recordSubmit(content, keepImages ? [] : images, steering);
+    // Clear before onSend: a guard rejection settles the submission
+    // synchronously and restores into the cleared draft.
+    onChange('');
+    if (keepImages) {
+      if (images.length > 0) {
+        setImageError(
+          steering
+            ? 'Images stay attached for your next message; steering is text-only.'
+            : 'Images stay attached for your next message; slash commands are text-only.',
+        );
       }
     } else {
-      imagesRef.current = [];
-      onImagesChange([]);
+      clearImages();
+      onClearScopeImageWarning?.();
       setImageError(null);
     }
+    onSend(content, keepImages ? [] : images, submissionId ?? undefined);
     if (textareaRef.current) textareaRef.current.style.height = '0px';
   };
 
@@ -293,7 +269,10 @@ export function Composer({
                   <img src={image.preview} alt={image.name} className="h-14 w-14 object-cover" />
                   <button
                     type="button"
-                    onClick={() => removeImage(index)}
+                    onClick={() => {
+                      removeImage(index);
+                      onClearScopeImageWarning?.();
+                    }}
                     aria-label={`Remove ${image.name}`}
                     className="absolute top-0.5 right-0.5 rounded bg-black/70 p-0.5 text-white hover:bg-black"
                   >
@@ -303,8 +282,10 @@ export function Composer({
               ))}
             </div>
           ) : null}
-          {imageError ? (
-            <p className="text-warn px-4 pt-2 font-mono text-[10px]">{imageError}</p>
+          {imageError || scopeImageWarning ? (
+            <p className="text-warn px-4 pt-2 font-mono text-[10px]">
+              {imageError ?? scopeImageWarning}
+            </p>
           ) : null}
           <textarea
             data-testid="composer-input"

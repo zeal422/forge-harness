@@ -80,7 +80,9 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   refreshSystemSlot(history, promptContext);
 
   try {
-    if (persist && deps.store) {
+    // An abort landing before the first turn must not persist an orphan
+    // prompt, flip the session to running, or emit run_started.
+    if (persist && deps.store && !deps.signal.aborted) {
       const session = deps.store.getSession(deps.sessionId);
       if (!session) throw new Error(`Session not found: ${deps.sessionId}`);
       todos = session.todos;
@@ -99,13 +101,15 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       history.push(buildPromptMessage(promptContext));
       deps.store.updateSession(deps.sessionId, { status: 'running' });
     }
-    safeEmit(deps.emit, {
-      type: 'run_started',
-      runId,
-      sessionId: deps.sessionId,
-      model: deps.model,
-      permissionMode: deps.permissionMode,
-    });
+    if (!deps.signal.aborted) {
+      safeEmit(deps.emit, {
+        type: 'run_started',
+        runId,
+        sessionId: deps.sessionId,
+        model: deps.model,
+        permissionMode: deps.permissionMode,
+      });
+    }
 
     for (let turn = 1; turn <= maxTurns; turn += 1) {
       if (deps.signal.aborted) {
@@ -218,6 +222,14 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       });
 
       if (normalizedCalls.length === 0) {
+        // Steering queued during this final turn delivers as the next
+        // turn instead of vanishing when the run finishes. The drain is
+        // destructive (registry-backed), so this continuation terminates.
+        const injected = await collectTurnInputs(deps, persist);
+        if (injected.length > 0) {
+          history.push(...injected);
+          continue;
+        }
         finalText = text;
         status = 'completed';
         break;

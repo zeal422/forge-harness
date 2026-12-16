@@ -47,10 +47,13 @@ function heldFailedSend(page: Page, sessionId: string, resyncFails = false) {
   const resyncHeld = new Promise<void>((resolve) => {
     releaseResync = resolve;
   });
+  let markResyncInFlight!: () => void;
+  const resyncInFlight = new Promise<void>((resolve) => {
+    markResyncInFlight = resolve;
+  });
   let postHeldOnce = false;
   let resyncArmed = false;
   let resyncHeldOnce = false;
-
   void page.route(`**/api/sessions/${sessionId}/messages`, async (route) => {
     if (!postHeldOnce) {
       postHeldOnce = true;
@@ -62,6 +65,7 @@ function heldFailedSend(page: Page, sessionId: string, resyncFails = false) {
   void page.route(`**/api/sessions/${sessionId}`, async (route) => {
     if (route.request().method() === 'GET' && resyncArmed && !resyncHeldOnce) {
       resyncHeldOnce = true;
+      markResyncInFlight();
       await resyncHeld;
       if (resyncFails) {
         return route.fulfill({ status: 500, json: { error: 'boom resync' } });
@@ -69,9 +73,9 @@ function heldFailedSend(page: Page, sessionId: string, resyncFails = false) {
     }
     return route.fallback();
   });
-
   return {
     postInFlight,
+    resyncInFlight,
     armResync: () => {
       resyncArmed = true;
     },
@@ -79,7 +83,6 @@ function heldFailedSend(page: Page, sessionId: string, resyncFails = false) {
     releaseResync: () => releaseResync(),
   };
 }
-
 test('a hidden right panel does not refetch the workspace tree', async ({ page, request }) => {
   const session = await createViaApi(request, `Hidden fetch ${Date.now()}`);
   const workspaceRequests: string[] = [];
@@ -90,14 +93,15 @@ test('a hidden right panel does not refetch the workspace tree', async ({ page, 
     }
   });
   const countForSession = () => workspaceRequests.filter((id) => id === session.id).length;
-
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await selectSessionByTitle(page, session.title);
   await expect(page.locator('header p').first()).toHaveText(session.title);
   await expect.poll(countForSession).toBeGreaterThan(0);
+  // Let the mount plus load-bump fetches settle before snapshotting, so a
+  // late initial fetch cannot masquerade as a hidden-panel refetch.
+  await page.waitForTimeout(300);
   const beforeHide = countForSession();
-
   await page.getByRole('button', { name: 'Hide side panel' }).click();
   // A failed send bumps the workspace version during its resync; the hidden
   // panel must not refetch on that bump.
@@ -109,11 +113,9 @@ test('a hidden right panel does not refetch the workspace tree', async ({ page, 
   await composer.press('Enter');
   await expect(composer).toHaveValue('trigger resync bump', { timeout: 15_000 });
   expect(countForSession()).toBe(beforeHide);
-
   await page.getByRole('button', { name: 'Show side panel' }).click();
   await expect.poll(countForSession).toBeGreaterThan(beforeHide);
 });
-
 test('deleting the failed session clears its load error banner', async ({ page }) => {
   const fake = {
     id: 'fake-load-fail-session',
@@ -237,6 +239,7 @@ test('a pending failed send does not restore into the next session', async ({ pa
 
   // Switch while A's resync (and therefore its verdict) is still held. B
   // loads as a running session; A's pending payload must stay in A.
+  await held.resyncInFlight;
   bArmed = true;
   await selectSessionByTitle(page, b.title);
   await expect(page.locator('header p').first()).toHaveText(b.title);
@@ -250,6 +253,12 @@ test('a pending failed send does not restore into the next session', async ({ pa
   );
   await page.waitForTimeout(500);
   await expect(composer).toHaveValue('');
+
+  // The verdict landed while B was on screen: A's draft is preserved in
+  // A's own scope, visible again on return, never leaked into B.
+  await selectSessionByTitle(page, a.title);
+  await expect(page.locator('header p').first()).toHaveText(a.title);
+  await expect(composer).toHaveValue('prompt A');
 });
 
 test('a stale resync failure does not error the newly selected running session', async ({
@@ -289,6 +298,7 @@ test('a stale resync failure does not error the newly selected running session',
     timeout: 15_000,
   });
 
+  await held.resyncInFlight;
   bArmed = true;
   await selectSessionByTitle(page, b.title);
   await expect(page.locator('header p').first()).toHaveText(b.title);
@@ -436,10 +446,15 @@ test('a late resync from a failed send cannot overwrite a newer run', async ({ p
   const resyncHeld = new Promise<void>((resolve) => {
     releaseResync = resolve;
   });
+  let markResyncInFlight!: () => void;
+  const resyncInFlight = new Promise<void>((resolve) => {
+    markResyncInFlight = resolve;
+  });
   let resyncHeldOnce = false;
   await page.route(`**/api/sessions/${a.id}`, async (route) => {
     if (route.request().method() === 'GET' && armResync && !resyncHeldOnce) {
       resyncHeldOnce = true;
+      markResyncInFlight();
       await resyncHeld;
     }
     return route.fallback();
@@ -460,20 +475,23 @@ test('a late resync from a failed send cannot overwrite a newer run', async ({ p
 
   // Second send starts optimistically while the first send's resync is
   // still held in its finally.
+  await resyncInFlight;
   await composer.fill('second prompt');
   await composer.press('Enter');
   await post2InFlight;
   await expect(page.getByText('second prompt')).toBeVisible();
 
-  releaseResync();
-  await page.waitForTimeout(1_000);
   await expect(page.getByText('second prompt')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Steer', exact: true })).toBeVisible();
 
+  // B completes while A's resync is still held: completion settles only
+  // B's record, leaving A's payload for its later verdict.
   releasePost2();
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible({
     timeout: 15_000,
   });
+  releaseResync();
+  await expect(composer).toHaveValue('first prompt', { timeout: 15_000 });
 });
 
 test('steering does not invalidate the main prompt persistence verdict', async ({
@@ -507,10 +525,8 @@ test('steering does not invalidate the main prompt persistence verdict', async (
     },
   ];
   let phase: 'load' | 'steer' | 'final' = 'load';
-  let detailGets = 0;
   await page.route(`**/api/sessions/${a.id}`, async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
-    detailGets += 1;
     return route.fulfill({
       status: 200,
       json: {
@@ -545,7 +561,6 @@ test('steering does not invalidate the main prompt persistence verdict', async (
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await selectSessionByTitle(page, a.title);
   await expect(page.locator('header p').first()).toHaveText(a.title);
-  const detailBaseline = detailGets;
 
   const composer = page.locator('[data-testid="composer-input"]');
   await composer.fill('main prompt');
@@ -559,10 +574,6 @@ test('steering does not invalidate the main prompt persistence verdict', async (
   await composer.fill('steer text');
   await page.getByRole('button', { name: 'Steer', exact: true }).click();
   await expect(composer).toHaveValue('steer text', { timeout: 15_000 });
-  // The steering catch resyncs with a still-running detail; wait for it to
-  // land so the optimistic main message is the count baseline at failure.
-  await expect.poll(() => detailGets).toBeGreaterThan(detailBaseline);
-  await page.waitForTimeout(300);
 
   phase = 'final';
   releasePost1();
@@ -621,13 +632,160 @@ test('a failed resync after a steering failure still restores the main prompt', 
     timeout: 15_000,
   });
 
-  // Steering fails, its catch resync fails too: the resync error transition
-  // must publish the verdict so both texts restore instead of waiting on
-  // an unchanged message count forever.
+  // Steering fails and its read-only resync fails too: the live main run
+  // is undisturbed (no error flip), and the main verdict lands when the
+  // main stream itself settles, restoring both texts exactly once.
   failDetail = true;
   await composer.fill('steer text');
   await page.getByRole('button', { name: 'Steer', exact: true }).click();
-  await expect(composer).toHaveValue('steer text\n\nmain prompt', { timeout: 15_000 });
+  await expect(composer).toHaveValue('steer text', { timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Steer', exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
 
   releasePost1();
+  await expect(page.locator('[role="alert"]:has-text("boom main")')).toBeVisible({
+    timeout: 15_000,
+  });
+  failDetail = false;
+  await expect(composer).toHaveValue('steer text\n\nmain prompt', { timeout: 15_000 });
+  await expect(page.getByText('steer text', { exact: true })).toHaveCount(0);
+});
+
+test('an accepted discard is not remembered after the switch load fails', async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000);
+  const stamp = Date.now();
+  const a = await createViaApi(request, `Reprompt A ${stamp}`);
+  const b = await createViaApi(request, `Reprompt B ${stamp}`);
+
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await selectSessionByTitle(page, a.title);
+  await expect(page.locator('header p').first()).toHaveText(a.title);
+  await page.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(page.getByText('session settings')).toBeVisible();
+  const prompt = page.locator('label:has-text("System prompt override") textarea');
+  await prompt.fill('dirty once');
+
+  await page.route(`**/api/sessions/${b.id}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ status: 500, json: { error: 'boom b load' } });
+    }
+    return route.fallback();
+  });
+  const dialogs: string[] = [];
+  page.on('dialog', (dialog) => {
+    dialogs.push(dialog.message());
+    void dialog.accept();
+  });
+
+  await selectSessionByTitle(page, b.title);
+  await expect(page.getByText('boom b load')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('header p').first()).toHaveText(a.title);
+  await expect(prompt).toHaveValue('dirty once');
+
+  // The failed switch spent the confirmation: leaving again must ask again.
+  await selectSessionByTitle(page, b.title);
+  await expect.poll(() => dialogs.length).toBe(2);
+  await expect(page.locator('header p').first()).toHaveText(a.title);
+  await expect(prompt).toHaveValue('dirty once');
+});
+
+test('sending during a delete-replacement load is rejected and restored', async ({ page }) => {
+  test.setTimeout(90_000);
+  // Mocked backend: the replacement after deleting A is deterministically B,
+  // regardless of sessions other parallel tests create.
+  const fakeStats = {
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    toolCalls: 0,
+    turns: 0,
+    durationMs: 0,
+    costUsd: 0,
+  };
+  const fakeA = {
+    id: 'fake-del-a',
+    title: 'Fake Del A',
+    status: 'idle',
+    providerId: 'zai',
+    model: 'glm-4-plus',
+    permissionMode: 'default',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    messageCount: 0,
+    systemPrompt: null,
+    todos: [],
+    messages: [],
+    stats: fakeStats,
+  };
+  const fakeB = { ...fakeA, id: 'fake-del-b', title: 'Fake Del B' };
+  let deletedA = false;
+  await page.route('**/api/sessions', async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        json: { sessions: deletedA ? [fakeB] : [fakeA, fakeB] },
+      });
+    }
+    return route.fallback();
+  });
+  await page.route(`**/api/sessions/${fakeA.id}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({ status: 200, json: { session: fakeA } });
+    }
+    if (route.request().method() === 'DELETE') {
+      deletedA = true;
+      return route.fulfill({ status: 200, json: { ok: true } });
+    }
+    return route.fallback();
+  });
+  let releaseB!: () => void;
+  const bHeld = new Promise<void>((resolve) => {
+    releaseB = resolve;
+  });
+  let markBInFlight!: () => void;
+  const bInFlight = new Promise<void>((resolve) => {
+    markBInFlight = resolve;
+  });
+  await page.route(`**/api/sessions/${fakeB.id}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      markBInFlight();
+      await bHeld;
+      return route.fulfill({ status: 200, json: { session: fakeB } });
+    }
+    return route.fallback();
+  });
+
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await expect(page.locator('header p').first()).toHaveText(fakeA.title);
+
+  page.once('dialog', (dialog) => void dialog.accept());
+  await page.getByRole('button', { name: `Delete ${fakeA.title}` }).click();
+  await bInFlight;
+
+  const composer = page.locator('[data-testid="composer-input"]');
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'during-load.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 9]),
+  });
+  await expect(page.locator('img[alt="during-load.png"]')).toBeVisible();
+  await composer.fill('during delete load');
+  await composer.press('Enter');
+  await expect(page.locator('[role="alert"]:has-text("Session is still loading")')).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(composer).toHaveValue('during delete load');
+  await expect(page.locator('img[alt="during-load.png"]')).toBeVisible();
+
+  releaseB();
+  await expect(page.locator('header p').first()).toHaveText(fakeB.title);
+  // The draft was typed under the preset replacement id, so it survives
+  // into that session's composer scope once the load lands.
+  await expect(composer).toHaveValue('during delete load');
 });

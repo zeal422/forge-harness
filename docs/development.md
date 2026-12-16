@@ -69,7 +69,7 @@ coverage: {
 
 - `bun run test` runs with `--coverage`, so every verify fails below 98%. Merging code that lowers coverage means touching the config deliberately.
 - Type-only modules (`types.ts`) and declarations are excluded from the measurement.
-- Last full verification measured about 99.3% statements / 99.22% branches / 99.0% functions / 99.5% lines across `lib/`, with 1086 tests passing. Every metric clears the 98% gates with headroom (branches by more than 30 covered branches, functions by 6), so treat a small coverage dip as a real failure to fix, not noise to wave through.
+- Last full verification measured about 98.82% statements / 98.64% branches / 98.35% functions / 99.12% lines across `lib/`, with 1112 tests passing. Every metric clears the 98% gates with headroom (branches by more than 15 covered branches, functions by 2), so treat a small coverage dip as a real failure to fix, not noise to wave through.
 - When adding a feature, add tests for it in the same change; if a new branch is genuinely unreachable, prefer refactoring over weakening the threshold.
 - `tests/setup.ts` points `HARNESS_DATA` at a throwaway per-worker directory, so a stray `getStore()` default never opens the real on-disk database under `data/` and parallel workers cannot fight each other for one file. Tests that need a specific location set `HARNESS_DATA` (or `HARNESS_DB`) themselves; `resetStoreForTests()` closes the store it drops, so leaked connections and their OAuth sweepers do not pile up inside a worker.
 

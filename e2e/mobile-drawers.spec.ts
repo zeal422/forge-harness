@@ -41,6 +41,49 @@ test.describe('mobile sessions drawer', () => {
       .toBe(true);
   });
 
+  test('declining a dirty discard keeps the sessions drawer open', async ({ page, request }) => {
+    const stamp = Date.now();
+    const a = await createViaApi(request, `Drawerdec A ${stamp}`);
+    const b = await createViaApi(request, `Drawerdec B ${stamp}`);
+    await page.reload();
+    await expect(page.getByText('FORGE').first()).toBeVisible();
+    const openSessions = async () => {
+      await page.locator('button[title="Sessions"]').click();
+      await expect(page.locator('div.fixed.inset-0')).toBeVisible();
+    };
+    const pickFromDrawer = async (title: string) => {
+      await page
+        .locator('div.fixed.inset-0')
+        .locator(`button:has-text("${title}")`)
+        .first()
+        .click();
+    };
+
+    await openSessions();
+    await pickFromDrawer(a.title);
+    await expect(page.locator('header p').first()).toHaveText(a.title);
+    await page.locator('button[title="Workspace and run details"]').click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    const prompt = page
+      .locator('div.fixed.inset-0')
+      .locator('label:has-text("System prompt override") textarea');
+    await expect(prompt).toBeVisible();
+    await prompt.fill('dirty mobile edits');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('div.fixed.inset-0')).toHaveCount(0);
+
+    await openSessions();
+    page.once('dialog', (dialog) => void dialog.dismiss());
+    await pickFromDrawer(b.title);
+    await expect(page.locator('div.fixed.inset-0')).toBeVisible();
+    await expect(page.locator('header p').first()).toHaveText(a.title);
+
+    page.once('dialog', (dialog) => void dialog.accept());
+    await pickFromDrawer(b.title);
+    await expect(page.locator('header p').first()).toHaveText(b.title);
+    await expect(page.locator('div.fixed.inset-0')).toHaveCount(0);
+  });
+
   test('running composer actions stay inside a narrow viewport', async ({ page, request }) => {
     test.setTimeout(90_000);
     const session = await createViaApi(request, `Narrow run ${Date.now()}`);

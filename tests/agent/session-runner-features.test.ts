@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -377,6 +377,42 @@ describe('forge.json integration in startSessionRun', () => {
     const detail = store.getSession(sessionId)!;
     expect(detail.messages.some((message) => message.content === 'switch to plan mode')).toBe(true);
     expect(registry.get(sessionId)?.queuedMessages ?? []).toHaveLength(0);
+  });
+
+  it('logs a leftover steer whose persistence insert fails instead of swallowing it', async () => {
+    const realAppend = store.appendMessage.bind(store);
+    store.appendMessage = ((sid: string, role: never, content: string, meta: never) => {
+      if (content === 'leftover steer') throw new Error('simulated SQLITE_FULL');
+      return realAppend(sid, role, content, meta);
+    }) as typeof store.appendMessage;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let queued = false;
+    try {
+      const result = await startSessionRun(
+        runOptions({
+          llmFactory: async () => new RoutingLLM([{ text: 'done' }], []),
+          emit: (event: AgentEvent) => {
+            events.push(event);
+            // Queue after the loop's final drain has already run: the
+            // steer lands in the finish sweep's leftover set.
+            if (event.type === 'run_completed' && !queued) {
+              queued = true;
+              expect(queueSessionMessage(sessionId, 'leftover steer')).toBe(true);
+            }
+          },
+        }),
+      );
+      expect(result.status).toBe('completed');
+      expect(queued).toBe(true);
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to persist queued steering message'),
+        expect.any(Error),
+      );
+      const detail = store.getSession(sessionId)!;
+      expect(detail.messages.map((message) => message.content)).toEqual(['go', 'done']);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

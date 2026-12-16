@@ -4,6 +4,7 @@ import type { AgentMessage } from './types';
 import type { FinishedSubagent } from './background';
 import { truncate } from '../utils';
 import { safeEmit } from './history';
+import { redactText } from '../security/redact';
 import type { RunDeps } from './run-types';
 
 export interface PromptContext {
@@ -58,11 +59,15 @@ export async function collectTurnInputs(deps: RunDeps, persist: boolean): Promis
   const finished: FinishedSubagent[] = deps.backgroundSubagents
     ? await deps.backgroundSubagents.drainFinished()
     : [];
+  const secrets = typeof deps.secrets === 'function' ? deps.secrets() : deps.secrets;
   for (const task of finished) {
     const body = task.ok
       ? `[Background subagent completed] ${task.description}\n\n${truncate(task.result, 20_000)}`
       : `[Background subagent failed] ${task.description}\n\n${truncate(task.result, 4_000)}`;
-    injected.push({ role: 'user', content: body });
+    // Background results are tool-shaped output: same redaction contract
+    // as the late-result path in the session runner, whichever turn
+    // boundary (or completion drain) delivers them.
+    injected.push({ role: 'user', content: redactText(body, { secrets: secrets ?? [] }) });
   }
   for (const content of deps.drainQueuedMessages?.() ?? []) {
     injected.push({ role: 'user', content });

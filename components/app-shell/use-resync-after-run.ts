@@ -8,9 +8,13 @@ import {
   type SetStateAction,
 } from 'react';
 import { apiFetch } from '@/lib/client/api';
-import type { SessionDetail, SessionSummary } from '@/lib/types';
+import type { ChatMessage, SessionDetail, SessionSummary } from '@/lib/types';
 import { hydratePending, type SessionPayload } from '@/lib/client/transcript';
-import type { RunUiState } from '@/lib/client/run-events';
+import {
+  promptImageData,
+  promptPersistedInSettled,
+  type RunUiState,
+} from '@/lib/client/run-events';
 
 /**
  * Re-syncs the transcript and list from the server after a stream ends.
@@ -19,39 +23,65 @@ import type { RunUiState } from '@/lib/client/run-events';
 export function useResyncAfterRun({
   activeSessionRef,
   sendSeqRef,
-  runStartedRef,
+  runStartedFor,
   setSession,
   setSessions,
   setUi,
   startRunPolling,
+  deletedIdsRef,
 }: {
   activeSessionRef: MutableRefObject<string | null>;
   /** Run generation from the stream hook; a newer send invalidates this resync. */
   sendSeqRef: MutableRefObject<number>;
-  /** Whether the current stream already proved the prompt persisted. */
-  runStartedRef: MutableRefObject<boolean>;
+  /** Whether a stream already proved this session's prompt persisted. */
+  runStartedFor: (sessionId: string) => boolean;
   setSession: Dispatch<SetStateAction<SessionDetail | null>>;
   setSessions: (updater: (previous: SessionSummary[]) => SessionSummary[]) => void;
   setUi: Dispatch<SetStateAction<RunUiState>>;
   startRunPolling: (id: string) => void;
+  /** Tombstoned ids a stale list response must never reinsert. */
+  deletedIdsRef?: MutableRefObject<Set<string>>;
 }) {
   // Every resync bumps this; only the newest resync may apply its result,
   // so a slow earlier resync cannot overwrite a newer run's state.
   const resyncSeqRef = useRef(0);
   return useCallback(
-    async (id: string) => {
+    // generationAtStart defaults to the run generation at call time; stream
+    // callers pass the generation captured when their send began, so a
+    // takeover or newer send in between invalidates this snapshot.
+    async (
+      id: string,
+      runGeneration = sendSeqRef.current,
+      apply = true,
+    ): Promise<{ messages: ChatMessage[]; status: string } | null> => {
+      // Ownership first: a stale finalizer, a read-only caller (failed
+      // steer), or a switched-away session must not bump the resync
+      // sequence or clear streamingId. It may still fetch read-only so a
+      // foreign verdict can count the result.
+      if (!apply || runGeneration !== sendSeqRef.current || activeSessionRef.current !== id) {
+        try {
+          const detail = await apiFetch<SessionPayload>(`/api/sessions/${encodeURIComponent(id)}`);
+          return { messages: detail.session.messages, status: detail.session.status };
+        } catch {
+          return null;
+        }
+      }
       const resyncSeq = ++resyncSeqRef.current;
-      const runGeneration = sendSeqRef.current;
       setUi((previous) => ({
         ...previous,
         streamingId: null,
         workspaceVersion: previous.workspaceVersion + 1,
       }));
       try {
-        const [detail, list] = await Promise.all([
+        // The detail is load-bearing (verdict evidence); a list failure
+        // must not discard it and resurrect an already-stored prompt.
+        const [detailResult, listResult] = await Promise.allSettled([
           apiFetch<SessionPayload>(`/api/sessions/${encodeURIComponent(id)}`),
           apiFetch<{ sessions: SessionSummary[] }>('/api/sessions'),
         ]);
+        if (detailResult.status === 'rejected') throw detailResult.reason;
+        const detail = detailResult.value;
+        const list = listResult.status === 'fulfilled' ? listResult.value : null;
         if (
           activeSessionRef.current !== id ||
           resyncSeqRef.current !== resyncSeq ||
@@ -60,20 +90,105 @@ export function useResyncAfterRun({
           // The user switched sessions, a newer resync superseded this
           // one, or a newer run started while it was in flight; applying
           // it would overwrite the newer state.
-          return detail.session.messages.length;
+          return { messages: detail.session.messages, status: detail.session.status };
         }
-        setSessions(() => list.sessions);
+        if (list) {
+          setSessions(() => list.sessions.filter((item) => !deletedIdsRef?.current.has(item.id)));
+        }
         setSession(detail.session);
         // The run may still be waiting on an approval server-side (stream
         // ended without run_completed): rehydrate from the registry when the
         // server reports it, and never clear blindly when the field is absent.
         setUi((previous) => {
+          if (detail.session.status === 'running') {
+            // The server run is alive: a UI flipped to error by the lost
+            // stream rejoins it (deferred verdict stays armed for
+            // polling/watch settlement) instead of staying failed. The
+            // claim can precede the prompt append, so a still-local
+            // optimistic prompt the snapshot lacks stays in place at its
+            // index instead of desynchronizing pendingUserIndex.
+            const pendingIndex = previous.run.pendingUserIndex;
+            const pendingMessage =
+              pendingIndex != null ? previous.messages[pendingIndex] : undefined;
+            const preserveOptimistic =
+              pendingIndex != null &&
+              pendingMessage?.role === 'user' &&
+              pendingMessage.id.startsWith('local-') &&
+              !promptPersistedInSettled({
+                settledMessages: detail.session.messages,
+                content: pendingMessage.content,
+                imageData: promptImageData(pendingMessage),
+                baseCount: pendingIndex,
+                priorOccurrences: previous.run.pendingPriorOccurrences,
+                anchorId: previous.run.pendingAnchorId,
+              });
+            const messages = preserveOptimistic
+              ? [
+                  ...detail.session.messages.slice(0, pendingIndex),
+                  pendingMessage,
+                  ...detail.session.messages.slice(pendingIndex),
+                ]
+              : detail.session.messages;
+            return {
+              ...previous,
+              messages,
+              todos: detail.session.todos,
+              ...(detail.pending ? hydratePending(detail.pending) : {}),
+              run:
+                previous.run.status === 'running' || previous.run.errorDefinitive
+                  ? previous.run
+                  : { ...previous.run, status: 'running', error: undefined, awaitingVerdict: true },
+            };
+          }
           if (previous.run.status !== 'running') {
+            // A terminal snapshot also settles a UI left in error by the
+            // lost stream: converged transcript, cleared dismissal state.
+            // An ambiguous error (transport failure before any response,
+            // lost stream) keeps its reason unless this snapshot proves
+            // the prompt persisted; only proven persistence completes.
+            const settleErrorUi = previous.run.status === 'error';
+            const pendingIndex = previous.run.pendingUserIndex;
+            const prompt = pendingIndex != null ? previous.messages[pendingIndex] : undefined;
+            const promptMessage =
+              prompt?.role === 'user'
+                ? prompt
+                : previous.messages.filter((m) => m.role === 'user').at(-1);
+            const reflected = promptMessage
+              ? promptPersistedInSettled({
+                  settledMessages: detail.session.messages,
+                  content: promptMessage.content,
+                  imageData: promptImageData(promptMessage),
+                  baseCount: pendingIndex ?? 0,
+                  priorOccurrences: previous.run.pendingPriorOccurrences,
+                  anchorId: previous.run.pendingAnchorId,
+                })
+              : false;
             return {
               ...previous,
               messages: detail.session.messages,
               todos: detail.session.todos,
               ...(detail.pending ? hydratePending(detail.pending) : {}),
+              ...(settleErrorUi && !previous.run.errorDefinitive
+                ? {
+                    run:
+                      detail.session.status === 'error' || !reflected
+                        ? {
+                            ...previous.run,
+                            status: 'error',
+                            error: previous.run.error ?? 'The run ended with an error.',
+                            errorPersisted: reflected,
+                            pendingUserIndex: null,
+                            awaitingVerdict: false,
+                          }
+                        : {
+                            ...previous.run,
+                            status: 'completed',
+                            error: undefined,
+                            pendingUserIndex: null,
+                            awaitingVerdict: false,
+                          },
+                  }
+                : {}),
             };
           }
           if (detail.session.status === 'error') {
@@ -86,23 +201,28 @@ export function useResyncAfterRun({
                 status: 'error',
                 error: 'The run ended with an error.',
                 errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
+                pendingUserIndex: null,
+                awaitingVerdict: false,
               },
             };
           }
-          if (detail.session.status !== 'running') {
-            return {
-              ...previous,
-              messages: detail.session.messages,
-              todos: detail.session.todos,
-              run: { ...previous.run, status: 'completed' },
-            };
-          }
-          // The run is still going server-side (e.g. steering raced the end);
-          // keep polling instead of freezing the UI.
-          startRunPolling(id);
-          return previous;
+          return {
+            ...previous,
+            messages: detail.session.messages,
+            todos: detail.session.todos,
+            run: {
+              ...previous.run,
+              status: 'completed',
+              error: undefined,
+              pendingUserIndex: null,
+              awaitingVerdict: false,
+            },
+          };
         });
-        return detail.session.messages.length;
+        // Polling starts outside the updater: timer side effects must not
+        // run during state evaluation (double-invoked or discarded).
+        if (detail.session.status === 'running') startRunPolling(id);
+        return { messages: detail.session.messages, status: detail.session.status };
       } catch {
         if (
           activeSessionRef.current !== id ||
@@ -111,6 +231,13 @@ export function useResyncAfterRun({
         ) {
           return null;
         }
+        // Capture proof now: the updater runs later and may double-invoke
+        // after the settling finalizer consumed its proof entry.
+        const persistedProof = runStartedFor(id);
+        // Without proof the server run may still be alive (early stream
+        // loss): stay silent and let polling settle the verdict instead
+        // of flipping to error and restoring a draft the run will persist.
+        if (!persistedProof) return null;
         setUi((previous) =>
           previous.run.status === 'running'
             ? {
@@ -119,20 +246,28 @@ export function useResyncAfterRun({
                   ...previous.run,
                   status: 'error',
                   error: 'Lost the run stream.',
-                  // Publish the verdict now: no later transition may come
-                  // (steering-catch resyncs have no finally verdict), and
-                  // an unset verdict leaves draft restore waiting forever
-                  // on an unchanged message count. A stream finally that
-                  // runs later overwrites this with its own proof.
-                  errorPersisted: runStartedRef.current,
+                  errorPersisted: true,
                   errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
+                  awaitingVerdict: true,
                 },
               }
             : previous,
         );
+        // Prompt proof is not run settlement: the server run may still
+        // be executing, so keep observing instead of freezing at error.
+        startRunPolling(id);
         return null;
       }
     },
-    [activeSessionRef, runStartedRef, sendSeqRef, setSession, setSessions, setUi, startRunPolling],
+    [
+      activeSessionRef,
+      deletedIdsRef,
+      runStartedFor,
+      sendSeqRef,
+      setSession,
+      setSessions,
+      setUi,
+      startRunPolling,
+    ],
   );
 }

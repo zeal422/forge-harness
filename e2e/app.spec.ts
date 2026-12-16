@@ -65,12 +65,10 @@ function mockSessionList(page: Page, sessions: Array<Record<string, unknown>>): 
     return route.fulfill({ status: 200, json: { sessions } });
   });
 }
-
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText('FORGE').first()).toBeVisible();
 });
-
 test.afterAll(async ({ request }) => {
   // The suite can run against a shared dev server (reuseExistingServer), so it
   // removes the sessions it created instead of leaving debris behind.
@@ -78,7 +76,6 @@ test.afterAll(async ({ request }) => {
     await request.delete(`/api/sessions/${id}`).catch(() => undefined);
   }
 });
-
 test('renders a streamed agent run', async ({ page }) => {
   const session = await createSessionViaUi(page);
   mockSessionDetail(page, session.id, {
@@ -128,13 +125,11 @@ test('renders a streamed agent run', async ({ page }) => {
     },
     RUN_DONE,
   ]);
-
   await page.locator('[data-testid=\"composer-input\"]').fill('Say hello');
   await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Hello from the mock stream.')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Say hello').last()).toBeVisible();
 });
-
 test('shows workspace and run panels', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Files' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Todos' })).toBeVisible();
@@ -145,7 +140,6 @@ test('shows workspace and run panels', async ({ page }) => {
   await page.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(page.getByText('session settings')).toBeVisible({ timeout: 15_000 });
 });
-
 test('renders tool cards with diffs', async ({ page }) => {
   const session = await createSessionViaUi(page);
   const messageId = 'assistant-1';
@@ -230,7 +224,6 @@ test('renders tool cards with diffs', async ({ page }) => {
     },
     RUN_DONE,
   ]);
-
   await page.locator('[data-testid=\"composer-input\"]').fill('create forge.txt');
   await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await page.locator('button:has-text("Write file")').click();
@@ -238,7 +231,6 @@ test('renders tool cards with diffs', async ({ page }) => {
   await expect(page.getByText('+hello forge')).toBeVisible();
   await expect(page.getByText('Arguments', { exact: true })).toBeVisible();
 });
-
 test('collects user answers for questions', async ({ page }) => {
   const session = await createSessionViaUi(page);
   const messageId = 'assistant-q';
@@ -307,7 +299,6 @@ test('collects user answers for questions', async ({ page }) => {
     (response) =>
       response.url().includes('/api/questions') && response.request().method() === 'POST',
   );
-
   await page.locator('[data-testid=\"composer-input\"]').fill('ask me');
   await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Question for you')).toBeVisible({ timeout: 15_000 });
@@ -319,7 +310,6 @@ test('collects user answers for questions', async ({ page }) => {
     answer: 'red',
   });
 });
-
 test('collects approvals for tool calls', async ({ page }) => {
   const session = await createSessionViaUi(page);
   const messageId = 'assistant-a';
@@ -400,7 +390,6 @@ test('collects approvals for tool calls', async ({ page }) => {
     (response) =>
       response.url().includes('/api/approvals') && response.request().method() === 'POST',
   );
-
   await page.locator('[data-testid=\"composer-input\"]').fill('run the tests');
   await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Approval required')).toBeVisible({ timeout: 15_000 });
@@ -414,7 +403,6 @@ test('collects approvals for tool calls', async ({ page }) => {
     always: true,
   });
 });
-
 test('shows the todo list from todo_update events', async ({ page }) => {
   const session = await createSessionViaUi(page);
   const messageId = 'assistant-todo';
@@ -473,7 +461,6 @@ test('shows the todo list from todo_update events', async ({ page }) => {
     },
     RUN_DONE,
   ]);
-
   await page.locator('[data-testid=\"composer-input\"]').fill('plan the work');
   await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await page.getByRole('button', { name: 'Todos' }).click();
@@ -482,7 +469,6 @@ test('shows the todo list from todo_update events', async ({ page }) => {
   await expect(panel.getByText('write code')).toBeVisible();
   await expect(panel.getByText('1/3')).toBeVisible();
 });
-
 test('aborts a run from the composer', async ({ page }) => {
   const session = await createSessionViaUi(page);
   const messageId = 'assistant-abort';
@@ -538,7 +524,6 @@ test('aborts a run from the composer', async ({ page }) => {
   await page.route('**/api/sessions/*/abort', (route: Route) =>
     route.fulfill({ status: 200, json: { ok: true } }),
   );
-
   await page.locator('[data-testid=\"composer-input\"]').fill('long running');
   await page.locator('[data-testid=\"composer-input\"]').press('Enter');
   await expect(page.getByText('Working slowly…')).toBeVisible({ timeout: 15_000 });
@@ -547,7 +532,6 @@ test('aborts a run from the composer', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Stop' })).toBeHidden({ timeout: 15_000 });
   await expect(page.locator('button[title="Send message"]')).toBeVisible();
 });
-
 test('switches sessions from the sidebar', async ({ page }) => {
   const first = await createSessionViaUi(page);
   const secondResponse = page.waitForResponse(
@@ -557,7 +541,6 @@ test('switches sessions from the sidebar', async ({ page }) => {
   await page.locator('button:has-text("New session")').first().click();
   const second = ((await (await secondResponse).json()) as { session: CreatedSession }).session;
   createdSessionIds.push(second.id);
-
   mockSessionDetail(page, first.id, {
     ...first,
     title: 'First session',
@@ -596,13 +579,11 @@ test('switches sessions from the sidebar', async ({ page }) => {
   ]);
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
-
   await page.locator('button:has-text("First session")').first().click();
   await expect(page.locator('header').getByText('First session')).toBeVisible({ timeout: 15_000 });
   await page.locator('button:has-text("Second session")').first().click();
   await expect(page.locator('header').getByText('Second session')).toBeVisible({ timeout: 15_000 });
 });
-
 test('deletes sessions after confirmation', async ({ page }) => {
   const session = await createSessionViaUi(page);
   mockSessionDetail(page, session.id, {
@@ -631,7 +612,6 @@ test('deletes sessions after confirmation', async ({ page }) => {
     }
     return route.fallback();
   });
-
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await page.locator('button:has-text("Doomed session")').first().click();
@@ -640,7 +620,6 @@ test('deletes sessions after confirmation', async ({ page }) => {
   await page.locator(`button[aria-label="Delete Doomed session"]`).click();
   await expect(page.locator('header').getByText('Doomed session')).toBeHidden({ timeout: 15_000 });
 });
-
 test('exports the transcript', async ({ page }) => {
   const session = await createSessionViaUi(page);
   mockSessionDetail(page, session.id, {
@@ -671,7 +650,6 @@ test('exports the transcript', async ({ page }) => {
   const href = await exportLink.getAttribute('href');
   expect(href).toBe(`/api/sessions/${session.id}/export`);
 });
-
 test('opens the providers modal with the preset catalog', async ({ page }) => {
   await page.route('**/api/providers', (route: Route) =>
     route.fulfill({
@@ -722,7 +700,6 @@ test('opens the providers modal with the preset catalog', async ({ page }) => {
       },
     }),
   );
-
   await page.locator('button:has-text("Providers")').first().click();
   await expect(page.getByText('byok api keys · oauth · local runtimes')).toBeVisible({
     timeout: 15_000,
@@ -738,7 +715,6 @@ test('opens the providers modal with the preset catalog', async ({ page }) => {
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByText('byok api keys · oauth · local runtimes')).toBeHidden();
 });
-
 test('uses the accent colour for dropdown selections', async ({ page }) => {
   await createSessionViaUi(page);
   await page.locator('button[aria-label$="Provider"]:visible').click();
@@ -753,4 +729,69 @@ test('uses the accent colour for dropdown selections', async ({ page }) => {
   // and intermittently saw the pre-paint background.
   await expect(selected).toHaveCSS('background-color', 'rgb(198, 242, 78)');
   await page.keyboard.press('Escape');
+});
+
+test('a stream lost after run_started rejoins the live run instead of freezing in error', async ({
+  page,
+}) => {
+  const session = await createSessionViaUi(page);
+  const base = {
+    sessionId: session.id,
+    meta: {},
+    createdAt: new Date().toISOString(),
+    toolCalls: [],
+  };
+  const userMessage = { id: 'user-1', role: 'user', content: 'keep going', ...base };
+  const assistantMessage = {
+    id: 'message-1',
+    role: 'assistant',
+    content: 'Done from the recovered run.',
+    ...base,
+  };
+  let serverRunning = true;
+  let detailCalls = 0;
+  await page.route(`**/api/sessions/${session.id}`, (route: Route) => {
+    detailCalls += 1;
+    return route.fulfill({
+      status: 200,
+      json: {
+        session: {
+          ...session,
+          title: 'Recovered run',
+          status: serverRunning ? 'running' : 'idle',
+          messageCount: serverRunning ? 1 : 2,
+          messages: serverRunning ? [userMessage] : [userMessage, assistantMessage],
+        },
+      },
+    });
+  });
+  mockMessagesStream(page, session.id, [
+    {
+      type: 'run_started',
+      runId: 'run-1',
+      sessionId: session.id,
+      model: 'glm-4-plus',
+      permissionMode: 'auto',
+    },
+    { type: 'error', message: 'stream lost', fatal: true },
+  ]);
+
+  const composer = page.locator('[data-testid="composer-input"]');
+  await composer.fill('keep going');
+  await composer.press('Enter');
+  // The resync observes the still-running server run first; only then
+  // does the server finish, and polling/watch must converge the UI.
+  await expect.poll(() => detailCalls).toBeGreaterThanOrEqual(1);
+  serverRunning = false;
+  await expect(page.getByText('Done from the recovered run.')).toBeVisible({ timeout: 15_000 });
+  // No non-empty alert remains (the hidden route announcer is exempt).
+  await expect
+    .poll(async () => {
+      const texts = await page
+        .locator('[role="alert"]')
+        .evaluateAll((els) => els.map((el) => el.textContent?.trim() ?? ''));
+      return texts.filter(Boolean);
+    })
+    .toEqual([]);
+  await expect(composer).toHaveValue('');
 });

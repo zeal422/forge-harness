@@ -213,12 +213,13 @@ export class HarnessStore {
 
   compactSession(
     sessionId: string,
-    options: { keep: number; summary: string },
+    options: { keep: number; summary: string; cutIndex?: number; expectedTailId?: string | null },
   ): {
     compacted: boolean;
     droppedMessages: number;
     droppedToolCalls: number;
     droppedSnapshots: number;
+    stale?: boolean;
   } {
     return compactSession(this.db, sessionId, options);
   }

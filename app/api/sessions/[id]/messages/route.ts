@@ -83,6 +83,7 @@ export async function POST(req: Request, context: RouteContext) {
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   let closed = false;
 
+  let claimedRunId: string | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start(streamController) {
       controller = streamController;
@@ -90,7 +91,11 @@ export async function POST(req: Request, context: RouteContext) {
     },
     cancel() {
       closed = true;
-      abortSessionRun(id);
+      // Scoped to this request's run: before onRunClaimed fires this
+      // request owns nothing, and an unscoped abort could kill an
+      // unrelated active run. A stale disconnect must not abort a
+      // newer run that has since claimed the session either.
+      if (claimedRunId) abortSessionRun(id, claimedRunId);
     },
   });
 
@@ -112,6 +117,14 @@ export async function POST(req: Request, context: RouteContext) {
     }
   }, 15_000);
 
+  // Listener first: an abort landing while the run starts (or before it
+  // claims) must not be missed. Pre-claim aborts are no-ops here; the
+  // already-aborted check in onRunClaimed covers that window.
+  const onDisconnect = () => {
+    if (!closed && claimedRunId) abortSessionRun(id, claimedRunId);
+  };
+  req.signal.addEventListener('abort', onDisconnect, { once: true });
+
   void startSessionRun({
     sessionId: id,
     prompt: content,
@@ -120,6 +133,10 @@ export async function POST(req: Request, context: RouteContext) {
     providerId,
     permissionMode,
     emit,
+    onRunClaimed: (runId) => {
+      claimedRunId = runId;
+      if (req.signal.aborted) abortSessionRun(id, runId);
+    },
   })
     .catch((error) => {
       emit({
@@ -139,11 +156,6 @@ export async function POST(req: Request, context: RouteContext) {
         }
       }
     });
-
-  const onDisconnect = () => {
-    if (!closed) abortSessionRun(id);
-  };
-  req.signal.addEventListener('abort', onDisconnect, { once: true });
 
   return new Response(stream, {
     headers: {

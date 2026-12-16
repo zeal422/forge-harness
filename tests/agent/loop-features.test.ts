@@ -175,9 +175,56 @@ describe('mid-run steering (gap 7)', () => {
     );
   });
 
+  it('persists no prompt when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    llm = new ScriptedLLM([{ text: 'should not run' }]);
+    const result = await runAgentLoop(deps({ signal: controller.signal }));
+    expect(result.status).toBe('aborted');
+    expect(events.some((event) => event.type === 'run_started')).toBe(false);
+    const contents = store.getSession(sessionId)!.messages.map((message) => message.content);
+    expect(contents).not.toContain('do the thing');
+  });
+
+  it('delivers steering queued during the final text turn as another turn', async () => {
+    llm = new ScriptedLLM([{ text: 'first answer' }, { text: 'second answer' }]);
+    let drains = 0;
+    const result = await runAgentLoop(
+      deps({
+        drainQueuedMessages: () => {
+          drains += 1;
+          return drains === 2 ? ['steer during final turn'] : [];
+        },
+      }),
+    );
+    expect(result.status).toBe('completed');
+    expect(result.finalText).toBe('second answer');
+    expect(llm.requests).toHaveLength(2);
+    expect(
+      llm.requests[1]!.messages.some(
+        (message) => message.role === 'user' && message.content === 'steer during final turn',
+      ),
+    ).toBe(true);
+    const detail = store.getSession(sessionId)!;
+    expect(detail.messages).toContainEqual(
+      expect.objectContaining({ role: 'user', content: 'steer during final turn' }),
+    );
+  });
+
   it('emits unpersisted user_message events for non-persist runs', async () => {
     llm = new ScriptedLLM([{ text: 'ok' }]);
-    await runAgentLoop(deps({ persist: false, drainQueuedMessages: () => ['note'] }));
+    // The production drain is destructive (registry-backed): one delivery.
+    let drained = false;
+    await runAgentLoop(
+      deps({
+        persist: false,
+        drainQueuedMessages: () => {
+          if (drained) return [];
+          drained = true;
+          return ['note'];
+        },
+      }),
+    );
     const userMessages = events.filter((event) => event.type === 'user_message');
     expect(userMessages).toHaveLength(1);
     expect(userMessages[0]).toMatchObject({ content: 'note', messageId: null });

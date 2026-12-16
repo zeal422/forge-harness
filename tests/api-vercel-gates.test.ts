@@ -20,6 +20,7 @@ import { POST as importSession } from '@/app/api/sessions/import/route';
 import { PATCH as patchSession } from '@/app/api/sessions/[id]/route';
 import { POST as compactSession } from '@/app/api/sessions/[id]/compact/route';
 import { reconcileStaleSessionRun } from '@/lib/agent/session-runner';
+import { getRunRegistry } from '@/lib/agent/run-registry';
 import { getStore, resetStoreForTests } from '@/lib/db';
 import type { SessionDetail } from '@/lib/types';
 
@@ -170,6 +171,23 @@ describe('Vercel steering conflict', () => {
     };
     expect(reconcileStaleSessionRun(observed)).toBe(true);
     expect(getStore().getSession(session.id)!.status).toBe('running');
+  });
+
+  it('never reconciles a session with an active local run', () => {
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
+    const session = getStore().createSession({ permissionMode: 'auto' });
+    const registry = getRunRegistry();
+    registry.start(session.id, 'local-run');
+    expect(getStore().claimSessionRun(session.id, {}, 'local-run')).toBe(true);
+    try {
+      const observed = getStore().getSession(session.id)!;
+      expect(observed.status).toBe('running');
+      expect(reconcileStaleSessionRun(observed)).toBe(true);
+      expect(getStore().getSession(session.id)!.status).toBe('running');
+    } finally {
+      registry.finish(session.id, 'aborted');
+      getStore().releaseSessionRun(session.id, 'local-run', 'idle');
+    }
   });
 
   it('proceeds when the stored session is no longer running', async () => {

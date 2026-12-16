@@ -119,6 +119,194 @@ describe('compactSessionHistory', () => {
     expect(messages.slice(-3).map((message) => message.id)).toEqual(tailIds);
   });
 
+  it('compacts the same session twice in a row', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'z'.repeat(500)}`);
+    }
+    let summaryText = 'first condensed';
+    let transcript = '';
+    const capture = async function* (request: LLMRequest): AsyncGenerator<LLMChunk> {
+      transcript = String(request.messages[1]?.content ?? '');
+      yield { type: 'text', delta: summaryText };
+    };
+    const llmFactory = async () => ({ stream: capture }) as never;
+
+    const first = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory,
+    });
+    expect(first.ok).toBe(true);
+    expect(first.droppedMessages).toBe(3);
+    expect(store.getSession(session.id)!.messages).toHaveLength(14);
+
+    // The inserted summary sorts second by created_at but last by rowid;
+    // the second compaction must judge its boundary in the same order
+    // getSession returns, or it refuses as stale and can never re-run.
+    summaryText = 'second condensed';
+    const second = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory,
+    });
+    expect(second.ok).toBe(true);
+    expect(second.reason).toBe('compacted');
+    expect(second.droppedMessages).toBe(1);
+    const afterSecond = store.getSession(session.id)!.messages;
+    expect(afterSecond).toHaveLength(14);
+    expect(afterSecond[1]!.content).toContain('second condensed');
+    expect(afterSecond[2]!.content).toContain('old-3');
+
+    // After enough appends the cut passes the old summary's rowid slot:
+    // the summarized window and the dropped rows must still be one set.
+    for (let index = 0; index < 12; index += 1) {
+      store.appendMessage(session.id, 'user', `new-${index} ${'y'.repeat(200)}`);
+    }
+    summaryText = 'third condensed';
+    const third = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory,
+    });
+    expect(third.ok).toBe(true);
+    expect(third.droppedMessages).toBe(13);
+    expect(transcript).toContain('old-14');
+    expect(transcript).toContain('second condensed');
+    expect(transcript).not.toContain('new-0');
+    const afterThird = store.getSession(session.id)!.messages;
+    expect(afterThird).toHaveLength(14);
+    expect(afterThird[2]!.content).toContain('new-0');
+    expect(afterThird.some((message) => message.content.startsWith('old-'))).toBe(false);
+  });
+
+  it('reports running with zero savings when a run claims during summarization', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'z'.repeat(400)}`);
+    }
+    const claimDuringSummary = async function* (): AsyncGenerator<LLMChunk> {
+      // A run claims the session while the summary is being produced:
+      // the write transaction must refuse and say so.
+      store.claimSessionRun(
+        session.id,
+        {
+          model: session.model,
+          providerId: session.providerId,
+          permissionMode: session.permissionMode,
+        },
+        'race-run',
+      );
+      yield { type: 'text', delta: 'condensed' };
+    };
+    try {
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace,
+        llmFactory: async () => ({ stream: claimDuringSummary }) as never,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toBe('running');
+      expect(result.droppedMessages).toBe(0);
+      expect(result.droppedToolCalls).toBe(0);
+      expect(result.charsAfter).toBe(result.charsBefore);
+      expect(result.summary).toBeNull();
+      // Nothing was dropped: the original history is intact.
+      expect(store.getSession(session.id)!.messages).toHaveLength(16);
+    } finally {
+      store.releaseSessionRun(session.id, 'race-run', 'idle');
+    }
+  });
+
+  it('reports missing-session when the session is deleted during summarization', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'z'.repeat(400)}`);
+    }
+    const deleteDuringSummary = async function* (): AsyncGenerator<LLMChunk> {
+      // The session vanishes while the summary is being produced: the
+      // refusal is a missing session, not a changed boundary.
+      store.deleteSession(session.id);
+      yield { type: 'text', delta: 'condensed' };
+    };
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => ({ stream: deleteDuringSummary }) as never,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'missing-session' });
+    expect(result.droppedMessages).toBe(0);
+    expect(result.charsAfter).toBe(result.charsBefore);
+    expect(result.summary).toBeNull();
+    expect(store.getSession(session.id)).toBeNull();
+  });
+
+  it('summarizes exactly the raw rows it drops when tool calls expand history', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    const dropA = store.appendMessage(session.id, 'assistant', `drop-a ${'z'.repeat(400)}`);
+    store.addToolCall({
+      sessionId: session.id,
+      messageId: dropA.id,
+      id: 'call-a1',
+      tool: 'bash',
+      args: { command: 'a' },
+    });
+    store.addToolCall({
+      sessionId: session.id,
+      messageId: dropA.id,
+      id: 'call-a2',
+      tool: 'bash',
+      args: { command: 'b' },
+    });
+    store.appendMessage(session.id, 'user', `drop-b ${'z'.repeat(400)}`);
+    const dropC = store.appendMessage(session.id, 'assistant', `drop-c ${'z'.repeat(400)}`);
+    store.addToolCall({
+      sessionId: session.id,
+      messageId: dropC.id,
+      id: 'call-c1',
+      tool: 'bash',
+      args: { command: 'c' },
+    });
+    for (let index = 4; index < 16; index += 1) {
+      store.appendMessage(session.id, 'user', `keepme-${index}`);
+    }
+    let transcript = '';
+    const capture = async function* (request: LLMRequest): AsyncGenerator<LLMChunk> {
+      transcript = String(request.messages[1]?.content ?? '');
+      yield { type: 'text', delta: 'window summary' };
+    };
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => ({ stream: capture }) as never,
+    });
+    expect(result.ok).toBe(true);
+    // Raw window: 16 rows, keep first + newest 12, drop the middle 3.
+    expect(result.droppedMessages).toBe(3);
+    expect(result.droppedToolCalls).toBe(3);
+    expect(transcript).toContain('drop-a');
+    expect(transcript).toContain('drop-b');
+    expect(transcript).toContain('drop-c');
+    expect(transcript).not.toContain('keepme-4');
+    expect(transcript).not.toContain('original prompt');
+    const messages = store.getSession(session.id)!.messages;
+    expect(messages).toHaveLength(14);
+    expect(messages[0]!.content).toBe('original prompt');
+    expect(messages[1]!.content).toContain('window summary');
+    expect(messages[2]!.content).toBe('keepme-4');
+    expect(result.charsAfter).toBeLessThan(result.charsBefore);
+  });
+
   it('reports an error result when the LLM factory throws', async () => {
     const session = store.createSession();
     store.appendMessage(session.id, 'user', 'original prompt');

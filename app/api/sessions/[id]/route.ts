@@ -6,6 +6,7 @@ import {
   abortSessionRun,
   getPendingInteractions,
   isSessionRunning,
+  reconcileStaleSessionRun,
 } from '@/lib/agent/session-runner';
 import { getProviderPreset } from '@/lib/providers/registry';
 import { resolveWorkspacesRoot } from '@/lib/workspace';
@@ -27,10 +28,15 @@ export async function GET(req: Request, context: RouteContext) {
   const { id } = await context.params;
   const session = getStore().getSession(id);
   if (!session) return apiError('Session not found', 404);
+  // Reconcile a persisted `running` no local run owns (e.g. the process
+  // that claimed it died): polling clients must converge, not wait forever.
+  const current = reconcileStaleSessionRun(session)
+    ? session
+    : (getStore().getSession(id) ?? session);
   // Pending approvals/questions survive page reloads in the registry; expose
-  // them here so a client that re-opens a running session can still act.
+  // them here so a client that re-opened a running session can still act.
   const pending = getPendingInteractions(id);
-  return json(fitSessionResponse(session, pending));
+  return json(fitSessionResponse(current, pending));
 }
 
 export async function PATCH(req: Request, context: RouteContext) {

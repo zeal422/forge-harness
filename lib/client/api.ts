@@ -14,7 +14,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     } catch {
       // Keep the status message.
     }
-    throw new Error(message);
+    const failure = new Error(message) as Error & { status: number };
+    failure.status = response.status;
+    throw failure;
   }
   return (await response.json()) as T;
 }

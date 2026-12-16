@@ -11,17 +11,26 @@ import {
 import { apiFetch } from '@/lib/client/api';
 import { consumeSse } from '@/lib/client/sse';
 import { localId } from '@/lib/client/hooks';
-import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
+import type { ChatMessage, PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
 import { IDLE_RUN } from '@/lib/client/types';
-import { applyRunEvent, type RunUiState } from '@/lib/client/run-events';
-import { composerImagesToMeta, nowIso, type SessionPayload } from '@/lib/client/transcript';
+import { promptEvidenceAtSend } from '@/lib/client/prompt-persistence';
+import {
+  rejectedRunState,
+  submissionPersisted,
+  takeRunProof,
+  type RunUiState,
+} from '@/lib/client/run-events';
+import { composerImagesToMeta, nowIso } from '@/lib/client/transcript';
 import { useResyncAfterRun } from './use-resync-after-run';
-import type { AgentEvent } from '@/lib/agent/types';
+import { useRunSteering } from './use-run-steering';
+import { useRunStop } from './use-run-stop';
+import { useStreamEvents } from './use-stream-events';
 import type { ComposerImage } from '../composer';
 
 export interface RunStreamDeps {
   sessionId: string | null;
   running: boolean;
+  runGenerationRef: MutableRefObject<number>;
   messageCount: number;
   creatingRef: MutableRefObject<boolean>;
   model: string;
@@ -36,10 +45,32 @@ export interface RunStreamDeps {
   runStreamController: MutableRefObject<AbortController | null>;
   showToast: (message: string) => void;
   onSteerFailed: (sessionId: string, content: string) => void;
+  /** Verdict for a send; true when a pending restore record consumed it. */
+  onForeignVerdict?: (
+    sessionId: string | null,
+    persisted: boolean,
+    submissionId?: string,
+  ) => boolean;
   startRunPolling: (id: string) => void;
   clearRunPolling: () => void;
+  watchDeferredVerdict: (
+    id: string,
+    submissionId: string,
+    content: string,
+    imageData: string[],
+    settle: (persisted: boolean) => void,
+    evidence?: { baseCount: number; priorOccurrences?: number; anchorId?: string | null },
+    options?: { dormant?: boolean; streamGeneration?: number },
+  ) => void;
+  activateDeferredVerdicts: (id: string, streamGeneration?: number) => void;
+  deliverDetailToWatches: (
+    id: string,
+    detail: SessionDetail,
+    generations?: ReadonlySet<number>,
+  ) => void;
+  messagesRef: MutableRefObject<ChatMessage[]>;
+  deletedIdsRef?: MutableRefObject<Set<string>>;
 }
-
 /** Owns the SSE lifecycle: event application, send, steering, stop and resync. */
 export function useRunStream({
   sessionId,
@@ -58,138 +89,95 @@ export function useRunStream({
   runStreamController,
   showToast,
   onSteerFailed,
+  onForeignVerdict,
   startRunPolling,
   clearRunPolling,
+  watchDeferredVerdict,
+  activateDeferredVerdicts,
+  deliverDetailToWatches,
+  messagesRef,
+  deletedIdsRef,
+  runGenerationRef: sendSeqRef,
 }: RunStreamDeps) {
   const messageCountRef = useRef(messageCount);
   useEffect(() => {
     messageCountRef.current = messageCount;
   }, [messageCount]);
-  // The loop persists the user message before emitting run_started, so
-  // having seen that event proves a later error happened after persistence.
-  const sawRunStartedRef = useRef(false);
-  const sendSeqRef = useRef(0);
-  // Main sends only: steering bumps sendSeqRef (run generation for resync
-  // invalidation) but must not invalidate the main send's own verdict.
-  const mainSendSeqRef = useRef(0);
-
-  const handleEvent = useCallback(
-    (raw: unknown) => {
-      const event = raw as AgentEvent;
-      if (event.type === 'run_started') sawRunStartedRef.current = true;
-      if (event.type === 'config_warning') {
-        showToast(`forge.json: ${event.messages.join(' · ')}`);
-        return;
-      }
-      setUi((previous) => applyRunEvent(previous, event));
+  const abortStream = useCallback(() => {
+    runStreamController.current?.abort();
+    runStreamController.current = null;
+  }, [runStreamController]);
+  const replaceStreamController = useCallback(
+    (controller: AbortController) => {
+      runStreamController.current?.abort();
+      runStreamController.current = controller;
     },
-    [setUi, showToast],
+    [runStreamController],
   );
-
+  const clearStreamController = useCallback(
+    (controller: AbortController) => {
+      if (runStreamController.current === controller) runStreamController.current = null;
+    },
+    [runStreamController],
+  );
+  const { runProofRef, handleEvent, runStartedFor } = useStreamEvents({
+    sessionId,
+    activeSessionRef,
+    abortStream,
+    setUi,
+    showToast,
+  });
   const resyncAfterRun = useResyncAfterRun({
     activeSessionRef,
     sendSeqRef,
-    runStartedRef: sawRunStartedRef,
+    runStartedFor,
     setSession,
     setSessions,
     setUi,
     startRunPolling,
+    deletedIdsRef,
   });
-
+  const { steer, abortSteer } = useRunSteering({
+    sessionId,
+    activeSessionRef,
+    sendSeqRef,
+    messageCountRef,
+    runProofRef,
+    handleEvent,
+    replaceStreamController,
+    clearStreamController,
+    clearRunPolling,
+    startRunPolling,
+    watchDeferredVerdict,
+    activateDeferredVerdicts,
+    messagesRef,
+    resyncAfterRun,
+    onForeignVerdict,
+    onSteerFailed,
+    setUi,
+    showToast,
+  });
   const sendMessage = useCallback(
-    async (content: string, images: ComposerImage[] = []) => {
-      ++sendSeqRef.current;
+    async (content: string, images: ComposerImage[] = [], submissionId?: string) => {
       if (creatingRef.current) {
-        // A sidebar New session (or this hook's own create for a previous
-        // submit) is still landing; starting a run now would either run on
-        // the old session under a UI that is about to reset, or create a
-        // second session in parallel. Surface it as a failed send so the
-        // draft restores instead of vanishing into the wrong session.
-        setUi((previous) => ({
-          ...previous,
-          run: {
-            ...previous.run,
-            status: 'error',
-            error: 'Still creating the new session.',
-            errorPersisted: false,
-            errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
-          },
-        }));
+        // Creation still landing: fail the send so the draft restores.
+        setUi((previous) => rejectedRunState(previous, 'Still creating the new session.'));
+        if (submissionId) onForeignVerdict?.(sessionId, false, submissionId);
         return;
       }
-      // Mid-run steering: while a run is active the message is queued
-      // server-side and delivered at the next turn boundary. Images only ride
-      // along on a fresh run; steering stays text-only.
+      // Mid-run steering: queued server-side for the next turn; text-only.
       if (running) {
-        if (!sessionId) return;
-        const optimisticId = localId();
-        setUi((previous) => ({
-          ...previous,
-          messages: [
-            ...previous.messages,
-            {
-              id: optimisticId,
-              sessionId,
-              role: 'user',
-              content,
-              meta: {},
-              createdAt: nowIso(),
-              toolCalls: [],
-            },
-          ],
-        }));
-        let steerStreamStarted = false;
-        try {
-          const response = await fetch(`/api/sessions/${sessionId}/messages`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ content }),
-          });
-          const contentType = response.headers.get('content-type') ?? '';
-          if (!response.ok) {
-            const body = (await response.json().catch(() => null)) as { error?: string } | null;
-            throw new Error(body?.error ?? `Request failed with status ${response.status}`);
-          }
-          if (contentType.includes('text/event-stream')) {
-            // The server-side run ended between render and click: the "steer"
-            // POST actually started a fresh run and answered with an SSE
-            // stream. Consume it exactly like the main path instead of
-            // failing to parse it as JSON.
-            setUi((previous) => ({
-              ...previous,
-              run: {
-                ...IDLE_RUN,
-                status: 'running',
-                errorAttempt: previous.run.errorAttempt,
-                pendingUserIndex: Math.max(0, previous.messages.length - 1),
-              },
-            }));
-            const controller = new AbortController();
-            runStreamController.current?.abort();
-            runStreamController.current = controller;
-            steerStreamStarted = true;
-            try {
-              await consumeSse(response, handleEvent, controller.signal);
-            } finally {
-              if (runStreamController.current === controller) {
-                runStreamController.current = null;
-              }
-            }
-          }
-        } catch (error) {
-          showToast(error instanceof Error ? error.message : 'Failed to send the message.');
-          // The steer text was cleared from the composer on send; a POST
-          // that never started a run must give it back instead of losing
-          // it. Once a stream started, the message may have persisted.
-          if (!steerStreamStarted && activeSessionRef.current === sessionId) {
-            onSteerFailed(sessionId, content);
-          }
-          await resyncAfterRun(sessionId).catch(() => undefined);
-        }
+        await steer(content, submissionId);
         return;
       }
-      sawRunStartedRef.current = false;
-      const mainSendSeq = ++mainSendSeqRef.current;
+      const sendSeq = ++sendSeqRef.current;
+      // Send-time evidence (anchor + prior identical count) from the
+      // pre-append transcript; a just-created session starts empty.
+      let sendEvidence = promptEvidenceAtSend(
+        messagesRef.current,
+        content,
+        images.map((image) => image.data),
+      );
       let activeId = sessionId;
       let effectiveMode = mode;
       let baseCount = messageCountRef.current;
@@ -209,6 +197,7 @@ export function useRunStream({
           setSession(created);
           setUi((previous) => ({ ...previous, messages: [], todos: [] }));
           baseCount = 0;
+          sendEvidence = { priorOccurrences: 0, anchorId: null };
         } catch (error) {
           showToast(error instanceof Error ? error.message : 'Failed to create session.');
           setUi((previous) => ({
@@ -221,12 +210,17 @@ export function useRunStream({
               errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
             },
           }));
+          // Creation never landed: settle the submission by id so the
+          // cleared draft restores into its own (null) scope.
+          if (submissionId) onForeignVerdict?.(sessionId, false, submissionId);
           return;
         } finally {
           creatingRef.current = false;
         }
       }
       const runSessionId = activeId;
+      const mainSendSeq = (runProofRef.current.seqs.get(runSessionId) ?? 0) + 1;
+      runProofRef.current.seqs.set(runSessionId, mainSendSeq);
       const timestamp = nowIso();
       const optimisticId = localId();
       setUi((previous) => ({
@@ -248,6 +242,9 @@ export function useRunStream({
           status: 'running',
           errorAttempt: previous.run.errorAttempt,
           pendingUserIndex: previous.messages.length,
+          pendingAnchorId: sendEvidence.anchorId,
+          pendingPriorOccurrences: sendEvidence.priorOccurrences,
+          submissionId: submissionId ?? null,
         },
         approvals: {},
         questions: {},
@@ -278,11 +275,13 @@ export function useRunStream({
         ),
       );
       clearRunPolling();
-
       const controller = new AbortController();
       runStreamController.current?.abort();
       runStreamController.current = controller;
-
+      // A non-2xx response is a definitive refusal by the server before
+      // any stream started. It must not be treated like a lost stream:
+      // resync/polling preserve the rejection instead of rejoining.
+      let definitiveRejection = false;
       try {
         const response = await fetch(`/api/sessions/${runSessionId}/messages`, {
           method: 'POST',
@@ -297,12 +296,21 @@ export function useRunStream({
           signal: controller.signal,
         });
         if (!response.ok) {
+          definitiveRejection = true;
           const body = (await response.json().catch(() => null)) as { error?: string } | null;
           throw new Error(body?.error ?? `Request failed with status ${response.status}`);
         }
-        await consumeSse(response, handleEvent, controller.signal);
+        await consumeSse(
+          response,
+          (raw: unknown) => handleEvent(raw, mainSendSeq, runSessionId),
+          controller.signal,
+        );
       } catch (error) {
-        if ((error as Error).name !== 'AbortError') {
+        if (
+          (error as Error).name !== 'AbortError' &&
+          activeSessionRef.current === runSessionId &&
+          sendSeqRef.current === sendSeq
+        ) {
           setUi((previous) => ({
             ...previous,
             run: {
@@ -310,41 +318,95 @@ export function useRunStream({
               status: 'error',
               error: error instanceof Error ? error.message : 'The run failed.',
               errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
+              // Definitive refusals carry their verdict with them: the
+              // submission settles by id in the finally below, and
+              // resync must not rejoin a still-running snapshot or
+              // rewrite this to completed. errorPersisted deliberately
+              // stays unset here so the restore effect does not restore
+              // before queued-record sequencing in the finally.
+              ...(definitiveRejection
+                ? {
+                    errorDefinitive: true,
+                    pendingUserIndex: null,
+                    awaitingVerdict: false,
+                  }
+                : {}),
             },
           }));
         }
       } finally {
-        // Only clear the slot this send owns: an older aborted stream
-        // settling late must not strand a newer send's controller.
+        // Clear only the slot this send owns (late old finalizers).
         if (runStreamController.current === controller) {
           runStreamController.current = null;
         }
-        const settledCount = await resyncAfterRun(runSessionId);
-        // run_started is proof the loop already persisted the user message,
-        // whatever the settled count says; the count only decides when no
-        // run ever started. A newer send owns the state by now: skip.
+        const settled = await resyncAfterRun(runSessionId, sendSeq);
+        // This stream is over: dormant queued-steer watches on the run
+        // may now fetch terminal evidence instead of polling beside a
+        // healthy stream that could not settle them yet.
+        activateDeferredVerdicts(runSessionId, sendSeq);
+        const settledMessages = settled?.messages ?? null;
+        // run_started proof wins; delivered by submission callback.
+        const { started, completed } = takeRunProof(runProofRef.current, runSessionId, mainSendSeq);
         const persisted =
-          sawRunStartedRef.current || (settledCount !== null && settledCount > baseCount);
-        if (mainSendSeqRef.current === mainSendSeq && activeSessionRef.current === runSessionId) {
-          setUi((previous) =>
-            previous.run.status === 'error'
-              ? { ...previous, run: { ...previous.run, errorPersisted: persisted } }
-              : previous,
+          !definitiveRejection &&
+          submissionPersisted(
+            started,
+            completed,
+            settledMessages,
+            baseCount,
+            content,
+            images.map((image) => image.data),
+            sendEvidence,
           );
+        // Prompt proof (run_started) is not run settlement: only a clean
+        // completion proof or a terminal snapshot settles the run. While
+        // unsettled, a detached verdict watch owns the record even if
+        // ownership moves on; polling rejoins the UI while still owned.
+        const owned = activeSessionRef.current === runSessionId && sendSeqRef.current === sendSeq;
+        const unsettled =
+          !definitiveRejection && !completed && (settled === null || settled.status === 'running');
+        if (unsettled) {
+          if (submissionId) {
+            watchDeferredVerdict(
+              runSessionId,
+              submissionId,
+              content,
+              images.map((image) => image.data),
+              (settledPersisted) =>
+                onForeignVerdict?.(runSessionId, settledPersisted, submissionId),
+              { baseCount, ...sendEvidence },
+            );
+          }
+          if (owned) {
+            setUi((previous) => ({
+              ...previous,
+              run: { ...previous.run, awaitingVerdict: true },
+            }));
+            startRunPolling(runSessionId);
+          }
+        } else {
+          onForeignVerdict?.(runSessionId, persisted, submissionId);
         }
       }
     },
     [
+      activateDeferredVerdicts,
       activeSessionRef,
       clearRunPolling,
       creatingRef,
       handleEvent,
       mode,
       model,
-      onSteerFailed,
+      onForeignVerdict,
       providerId,
       resyncAfterRun,
+      runProofRef,
+      sendSeqRef,
       running,
+      messagesRef,
+      startRunPolling,
+      watchDeferredVerdict,
+      steer,
       sessionId,
       setSession,
       setMode,
@@ -355,37 +417,21 @@ export function useRunStream({
       runStreamController,
     ],
   );
-
-  const stop = useCallback(async () => {
-    if (!sessionId) return;
-    const stoppedId = sessionId;
-    runStreamController.current?.abort();
-    runStreamController.current = null;
-    clearRunPolling();
-    try {
-      await apiFetch(`/api/sessions/${sessionId}/abort`, { method: 'POST', body: '{}' });
-      setUi((previous) => ({
-        ...previous,
-        run:
-          previous.run.status === 'running' ? { ...previous.run, status: 'aborted' } : previous.run,
-      }));
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      const { session: detail } = await apiFetch<SessionPayload>(
-        `/api/sessions/${encodeURIComponent(stoppedId)}`,
-      );
-      if (activeSessionRef.current !== stoppedId) return;
-      setSession(detail);
-      setUi((previous) => ({
-        ...previous,
-        messages: detail.messages,
-        todos: detail.todos,
-        approvals: {},
-        questions: {},
-      }));
-    } catch {
-      // The run may have finished between the render and the click.
-    }
-  }, [activeSessionRef, clearRunPolling, runStreamController, sessionId, setSession, setUi]);
-
+  const stop = useRunStop({
+    sessionId,
+    activeSessionRef,
+    sendSeqRef,
+    clearRunPolling,
+    startRunPolling,
+    activateDeferredVerdicts,
+    deliverDetailToWatches,
+    abortStream: () => {
+      runStreamController.current?.abort();
+      runStreamController.current = null;
+      abortSteer();
+    },
+    setSession,
+    setUi,
+  });
   return { handleEvent, resyncAfterRun, sendMessage, stop };
 }

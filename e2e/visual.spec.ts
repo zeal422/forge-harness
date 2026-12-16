@@ -33,12 +33,11 @@ test.describe('visual and accessibility coverage', () => {
         // Narrow layout: the create button lives in the sessions drawer.
         await page.locator('button[title="Sessions"]').click();
         await newSession.click();
-        const closeDrawer = page.locator('button[aria-label="Close sessions"]');
-        if (await closeDrawer.isVisible().catch(() => false)) {
-          await closeDrawer.click();
-        }
       }
       await page.getByPlaceholder('Describe a coding task').waitFor();
+      // The drawer closes only after creation is accepted; wait for it so
+      // the single-aside assertion below does not race the close.
+      await expect(page.locator('div.fixed.inset-0')).toHaveCount(0);
       // The Sessions sidebar must render real content: a blank or solid-fill
       // aside (the "pink bar" incident — a Playwright mask leaking into an
       // evidence screenshot looked exactly like broken app chrome) has to

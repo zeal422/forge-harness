@@ -193,6 +193,36 @@ describe('startSessionRun', () => {
     expect(isSessionRunning(sessionId)).toBe(false);
   });
 
+  it('scopes abort to the owning run id', async () => {
+    const first = startSessionRun({
+      sessionId,
+      prompt: 'first',
+      emit,
+      store,
+      workspace,
+      llmFactory: async () => new SlowLLM(),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(abortSessionRun(sessionId, 'not-the-run')).toBe(false);
+    expect(isSessionRunning(sessionId)).toBe(true);
+    expect(abortSessionRun(sessionId)).toBe(true);
+    expect((await first).status).toBe('aborted');
+
+    const second = startSessionRun({
+      sessionId,
+      prompt: 'second',
+      emit,
+      store,
+      workspace,
+      llmFactory: async () => new SlowLLM(),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(abortSessionRun(sessionId, 'stale-run-id')).toBe(false);
+    expect(isSessionRunning(sessionId)).toBe(true);
+    expect(abortSessionRun(sessionId)).toBe(true);
+    expect((await second).status).toBe('aborted');
+  });
+
   it('rejects unknown sessions', async () => {
     await expect(
       startSessionRun({

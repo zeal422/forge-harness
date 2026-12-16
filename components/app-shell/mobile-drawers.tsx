@@ -24,6 +24,14 @@ export function MobileDrawers({
     onCloseRef.current = onClose;
   }, [onClose]);
 
+  // Crossing to desktop hides both drawers (lg:hidden) while the aside
+  // takes over; reset the panel state so the right panel is not stranded
+  // in a hidden drawer after a resize.
+  const lgUp = useLgUp();
+  useEffect(() => {
+    if (lgUp && mobilePanel !== 'none') onCloseRef.current();
+  }, [lgUp, mobilePanel]);
+
   useEffect(() => {
     if (mobilePanel === 'none') return;
     const previouslyFocused =
@@ -112,7 +120,9 @@ export function MobileDrawers({
  * fetch gating follows the same visibility rules as the layout classes.
  */
 export function useLgUp(): boolean {
-  const [lgUp, setLgUp] = useState(false);
+  const [lgUp, setLgUp] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches,
+  );
   useEffect(() => {
     const query = window.matchMedia('(min-width: 1024px)');
     const sync = () => setLgUp(query.matches);

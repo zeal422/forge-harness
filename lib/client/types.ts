@@ -36,6 +36,12 @@ export interface RunState {
   compaction?: string;
   /** Whether an errored send had already persisted its user message. */
   errorPersisted?: boolean;
+  /**
+   * The server definitively refused this send (non-2xx before any
+   * stream): resync and polling must preserve the rejection instead
+   * of rejoining a still-running snapshot or settling it completed.
+   */
+  errorDefinitive?: boolean;
   /** Monotonic counter bumped on each failure so repeat failures are visible. */
   errorAttempt?: number;
   /**
@@ -44,6 +50,22 @@ export interface RunState {
    * appended later cannot masquerade as the original prompt.
    */
   pendingUserIndex?: number | null;
+  /**
+   * Submission that owns this run state. Terminal transitions preserve it,
+   * so a run-status verdict settles that record instead of guessing the
+   * newest queued one after a by-id callback already removed its own.
+   */
+  submissionId?: string | null;
+  /** A finalizer deferred this send's verdict to polling; clears on settle. */
+  awaitingVerdict?: boolean;
+  /**
+   * Server id of the message preceding this send's optimistic copy, and
+   * how many identical prompts preceded it. Together they let deferred
+   * judgement find this submission's own copy after index shifts without
+   * mistaking an older identical prompt for it.
+   */
+  pendingAnchorId?: string | null;
+  pendingPriorOccurrences?: number;
 }
 
 export const IDLE_RUN: RunState = {

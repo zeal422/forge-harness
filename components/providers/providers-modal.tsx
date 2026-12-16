@@ -1,12 +1,10 @@
 'use client';
-
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Cable, KeyRound, PlugZap, Trash2, X } from 'lucide-react';
 import { apiFetch } from '@/lib/client/api';
 import type { ProviderCredentialSummary } from '@/lib/providers/types';
 import { cx } from '@/lib/utils';
 import { Badge, Button, Spinner } from '../ui';
-
 interface ProviderRow {
   id: string;
   label: string;
@@ -20,7 +18,6 @@ interface ProviderRow {
   oauthNotes?: string;
   credential: ProviderCredentialSummary;
 }
-
 interface TestResult {
   ok: boolean;
   detail: string;
@@ -49,18 +46,21 @@ export function ProvidersModal({
   const [note, setNote] = useState<string | null>(null);
   const [oauthPending, setOauthPending] = useState<string | null>(null);
   const oauthCleanupRef = useRef<(() => void) | null>(null);
+  const oauthPendingRef = useRef<string | null>(null);
+  const oauthGenerationRef = useRef(0);
+  const updateOauthPending = useCallback((id: string | null) => {
+    oauthPendingRef.current = id;
+    setOauthPending(id);
+  }, []);
   const onCloseRef = useRef<() => void>(onClose);
   const panelRef = useRef<HTMLDivElement>(null);
-
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
-
-  // Escape closes the modal; a pending OAuth flow must not leak its listener.
-  // Focus moves into the panel on open, Tab stays inside it, and closing
-  // returns focus to the trigger that opened it.
+  // Escape closes; focus enters the panel, Tab stays inside, close restores it.
   useEffect(() => {
     if (!open) return;
+    oauthGenerationRef.current += 1;
     const panel = panelRef.current;
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -91,45 +91,49 @@ export function ProvidersModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      oauthGenerationRef.current += 1;
       window.removeEventListener('keydown', onKeyDown);
       oauthCleanupRef.current?.();
       oauthCleanupRef.current = null;
       previouslyFocused?.focus();
     };
   }, [open]);
-
+  // Monotonic refresh sequence: stale GETs must not overwrite fresher state.
+  const refreshSeqRef = useRef(0);
   const refresh = useCallback(async () => {
+    const mySeq = ++refreshSeqRef.current;
     try {
       const result = await apiFetch<{ providers: ProviderRow[] }>('/api/providers');
+      if (refreshSeqRef.current !== mySeq) return;
       setProviders(result.providers);
       setError(null);
     } catch (caught) {
+      if (refreshSeqRef.current !== mySeq) return;
       setError(caught instanceof Error ? caught.message : 'Failed to load providers.');
     }
   }, []);
-
   useEffect(() => {
     if (!open) return;
+    const mySeq = ++refreshSeqRef.current;
     let cancelled = false;
     apiFetch<{ providers: ProviderRow[] }>('/api/providers')
       .then((result) => {
-        if (cancelled) return;
+        if (cancelled || refreshSeqRef.current !== mySeq) return;
         setProviders(result.providers);
         setError(null);
       })
       .catch((caught: unknown) => {
-        if (cancelled) return;
+        if (cancelled || refreshSeqRef.current !== mySeq) return;
         setError(caught instanceof Error ? caught.message : 'Failed to load providers.');
       });
     return () => {
       cancelled = true;
     };
   }, [open]);
-
   const setBusyFor = (id: string, value: boolean) =>
     setBusy((previous) => ({ ...previous, [id]: value }));
-
   const saveKey = async (id: string) => {
+    if (oauthPendingRef.current) return;
     const apiKey = (keyDrafts[id] ?? '').trim();
     if (!apiKey) return;
     setBusyFor(id, true);
@@ -148,7 +152,6 @@ export function ProvidersModal({
       setBusyFor(id, false);
     }
   };
-
   const disconnect = async (id: string) => {
     setBusyFor(id, true);
     try {
@@ -162,8 +165,8 @@ export function ProvidersModal({
       setBusyFor(id, false);
     }
   };
-
   const test = async (id: string) => {
+    if (oauthPendingRef.current) return;
     setBusyFor(id, true);
     try {
       const result = await apiFetch<TestResult>(`/api/providers/${id}/test`, { method: 'POST' });
@@ -175,23 +178,40 @@ export function ProvidersModal({
       setBusyFor(id, false);
     }
   };
-
   const connectOAuth = async (id: string) => {
+    if (oauthPendingRef.current) return;
     setBusyFor(id, true);
-    setOauthPending(id);
+    updateOauthPending(id);
+    const generation = oauthGenerationRef.current;
     try {
       const { authorizeUrl } = await apiFetch<{ authorizeUrl: string }>(
         `/api/providers/${id}/oauth/start`,
       );
+      if (oauthGenerationRef.current !== generation) {
+        updateOauthPending(null);
+        setBusyFor(id, false);
+        return;
+      }
       const popup = window.open(authorizeUrl, 'forge-oauth', 'width=640,height=720');
+      if (!popup) {
+        setError(
+          'The OAuth popup was blocked by the browser. Allow popups for this site, then try again.',
+        );
+        updateOauthPending(null);
+        setBusyFor(id, false);
+        return;
+      }
       const release = () => {
         oauthCleanupRef.current = null;
-        setOauthPending(null);
+        updateOauthPending(null);
       };
       const finish = () => {
         oauthCleanupRef.current = null;
         window.removeEventListener('message', handler);
         clearInterval(popupTimer);
+        try {
+          popup.close();
+        } catch {}
         release();
       };
       const handler = (event: MessageEvent) => {
@@ -206,9 +226,7 @@ export function ProvidersModal({
         setBusyFor(id, false);
       };
       window.addEventListener('message', handler);
-      // If the popup is closed without completing the flow, release the spinner
-      // and drop the listener. Poll the original handle: re-opening by name
-      // would navigate the popup away from the provider.
+      // Popup closed without completing: release spinner and listener.
       const popupTimer = setInterval(() => {
         if (!popup || popup.closed) {
           finish();
@@ -219,12 +237,10 @@ export function ProvidersModal({
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Failed to start the OAuth flow.');
       setBusyFor(id, false);
-      setOauthPending(null);
+      updateOauthPending(null);
     }
   };
-
   if (!open) return null;
-
   return (
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
       <button
@@ -253,7 +269,6 @@ export function ProvidersModal({
             <X className="h-4 w-4" />
           </Button>
         </div>
-
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
           {error ? (
             <p
@@ -271,7 +286,6 @@ export function ProvidersModal({
               {note}
             </p>
           ) : null}
-
           {!providers ? (
             <div className="text-muted flex items-center gap-2 p-6 text-xs">
               <Spinner /> Loading providers…
@@ -308,8 +322,10 @@ export function ProvidersModal({
                         <Button
                           size="sm"
                           variant="ghost"
-                          loading={busy[provider.id] === true && oauthPending !== provider.id}
+                          loading={busy[provider.id] === true}
+                          disabled={oauthPending !== null}
                           onClick={() => void test(provider.id)}
+                          aria-label={`Test ${provider.label} connection`}
                           title="Test connection"
                         >
                           <Cable className="h-3 w-3" /> Test
@@ -319,6 +335,7 @@ export function ProvidersModal({
                             size="sm"
                             variant="danger"
                             loading={busy[provider.id] === true}
+                            disabled={oauthPending !== null}
                             onClick={() => void disconnect(provider.id)}
                             aria-label={`Remove saved ${provider.label} credential`}
                             title={`Remove saved ${provider.label} credential`}
@@ -328,7 +345,6 @@ export function ProvidersModal({
                         ) : null}
                       </div>
                     </div>
-
                     {tests[provider.id] ? (
                       <p
                         role="status"
@@ -378,7 +394,10 @@ export function ProvidersModal({
                             variant="primary"
                             type="submit"
                             loading={busy[provider.id] === true}
-                            disabled={!(keyDrafts[provider.id] ?? '').trim()}
+                            disabled={
+                              !(keyDrafts[provider.id] ?? '').trim() || oauthPending !== null
+                            }
+                            aria-label={`Save ${provider.label} API key`}
                           >
                             Save
                           </Button>
@@ -389,7 +408,9 @@ export function ProvidersModal({
                           size="sm"
                           variant="outline"
                           loading={busy[provider.id] === true}
+                          disabled={oauthPending !== null}
                           onClick={() => void connectOAuth(provider.id)}
+                          aria-label={`Connect ${provider.label} with OAuth`}
                           title={provider.oauthNotes}
                         >
                           Connect with OAuth

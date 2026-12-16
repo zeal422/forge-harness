@@ -82,7 +82,10 @@ export class RunRegistry {
    */
   queueUserMessage(sessionId: string, content: string): boolean {
     const run = this.runs.get(sessionId);
-    if (!run || run.status !== 'running') return false;
+    // An aborted run still unwinding is not a delivery target: its loop
+    // will not take another turn, so queued text would strand or persist
+    // as an orphan. The caller gets a refusal and can retry as a fresh run.
+    if (!run || run.status !== 'running' || run.controller.signal.aborted) return false;
     run.queuedMessages.push(content);
     return true;
   }
@@ -96,16 +99,23 @@ export class RunRegistry {
     return drained;
   }
 
-  abort(sessionId: string): boolean {
+  abort(sessionId: string, runId?: string): boolean {
     const run = this.runs.get(sessionId);
     if (!run || run.status !== 'running' || run.controller.signal.aborted) return false;
+    if (runId !== undefined && run.runId !== runId) return false;
     run.controller.abort();
     return true;
   }
 
-  finish(sessionId: string, status: 'completed' | 'error' | 'aborted'): void {
+  /**
+   * Ends the run and returns steering queued after the loop's last drain,
+   * captured atomically with the entry removal so a concurrent queue can
+   * never slip between the check and the delete. Callers persist these
+   * so accepted steering text never vanishes with the entry.
+   */
+  finish(sessionId: string, status: 'completed' | 'error' | 'aborted'): string[] {
     const run = this.runs.get(sessionId);
-    if (!run) return;
+    if (!run) return [];
     run.status = status;
     for (const approval of run.approvals.values()) {
       approval.resolve({ decision: 'deny' });
@@ -115,9 +125,12 @@ export class RunRegistry {
     }
     run.approvals.clear();
     run.questions.clear();
+    const leftover = run.queuedMessages;
+    run.queuedMessages = [];
     // Drop the entry: finished runs are never restarted and keeping them
     // would grow the registry (and the scan surface) without bound.
     this.runs.delete(sessionId);
+    return leftover;
   }
 
   requestApproval(

@@ -52,6 +52,25 @@ describe('HarnessStore', () => {
     expect(store.listPermissionRules(session.id)).toHaveLength(1);
   });
 
+  it('deletes session-scoped permission rules with the session', () => {
+    const session = store.createSession();
+    store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'git *',
+      effect: 'allow',
+      scope: 'session',
+      sessionId: session.id,
+    });
+    store.addPermissionRule({ tool: 'bash', pattern: 'ls *', effect: 'allow', scope: 'project' });
+    // Session listing includes project rules plus this session's rules.
+    expect(store.listPermissionRules(session.id)).toHaveLength(2);
+    expect(store.deleteSession(session.id)).toBe(true);
+    // Only the project rule remains; the session-scoped one is gone.
+    expect(store.listPermissionRules(session.id)).toHaveLength(1);
+    expect(store.listPermissionRules()).toHaveLength(1);
+    expect(store.listPermissionRules()[0]!.pattern).toBe('ls *');
+  });
+
   it('sweeps expired OAuth flows on the periodic timer', () => {
     vi.useFakeTimers();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-sweep-'));
@@ -227,6 +246,82 @@ describe('HarnessStore', () => {
     expect(assistant.role).toBe('assistant');
     expect(assistant.toolCalls).toHaveLength(1);
     expect(assistant.toolCalls[0]!.tool).toBe('bash');
+  });
+
+  it('never attaches orphan tool calls to a user message', () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'only a prompt');
+    store.addToolCall({ sessionId: session.id, messageId: null, tool: 'bash', args: {} });
+    const noAssistant = store.getSession(session.id)!;
+    expect(noAssistant.messages[0]!.toolCalls).toHaveLength(0);
+    // With an earlier assistant present, orphans land there even when a
+    // later user message is the last row.
+    const second = store.createSession();
+    store.appendMessage(second.id, 'assistant', 'earlier work');
+    store.appendMessage(second.id, 'user', 'follow-up');
+    store.addToolCall({ sessionId: second.id, messageId: null, tool: 'bash', args: {} });
+    const detail = store.getSession(second.id)!;
+    expect(detail.messages[0]!.toolCalls).toHaveLength(1);
+    expect(detail.messages[1]!.toolCalls).toHaveLength(0);
+  });
+
+  it('drops orphan tool calls on rewind instead of reattaching them to the anchor', () => {
+    const session = store.createSession();
+    const anchor = store.appendMessage(session.id, 'user', 'anchor');
+    store.appendMessage(session.id, 'assistant', 'dropped work');
+    const orphan = store.addToolCall({
+      sessionId: session.id,
+      messageId: null,
+      tool: 'bash',
+      args: {},
+      status: 'success',
+    });
+    store.updateToolCall(orphan.id, { result: 'dropped output' });
+    const result = store.truncateMessagesFrom(session.id, anchor.id);
+    expect(result.toolCalls).toBe(1);
+    expect(store.getToolCall(orphan.id)).toBeNull();
+    const detail = store.getSession(session.id)!;
+    expect(detail.messages.map((message) => message.content)).toEqual(['anchor']);
+    expect(detail.messages[0]!.toolCalls).toHaveLength(0);
+  });
+
+  it('gives duplicate provider tool-call ids their own rows', () => {
+    const session = store.createSession();
+    const message = store.appendMessage(session.id, 'assistant', 'working');
+    const first = store.addToolCall({
+      sessionId: session.id,
+      messageId: message.id,
+      id: 'dup-call',
+      tool: 'bash',
+      args: { command: 'one' },
+    });
+    const second = store.addToolCall({
+      sessionId: session.id,
+      messageId: message.id,
+      id: 'dup-call',
+      tool: 'bash',
+      args: { command: 'two' },
+    });
+    expect(first.id).toBe('dup-call');
+    expect(second.id).not.toBe(first.id);
+    store.updateToolCall(second.id, { status: 'success', result: 'second result' });
+    expect(store.getToolCall(first.id)).toMatchObject({
+      args: { command: 'one' },
+      result: null,
+    });
+    expect(store.getToolCall(second.id)).toMatchObject({
+      args: { command: 'two' },
+      result: 'second result',
+    });
+  });
+
+  it('clamps invalid listSessions limits instead of returning unlimited rows', () => {
+    store.createSession({ title: 'one' });
+    store.createSession({ title: 'two' });
+    store.createSession({ title: 'three' });
+    expect(store.listSessions(2)).toHaveLength(2);
+    expect(store.listSessions(-1)).toHaveLength(3);
+    expect(store.listSessions(Number.NaN)).toHaveLength(3);
   });
 
   it('updates message rows and tool call linkage', () => {
@@ -469,6 +564,39 @@ describe('HarnessStore permission rules', () => {
       expect(result.compacted).toBe(false);
       expect(result.droppedMessages).toBe(0);
       expect(store.getSession(session.id)!.messages).toHaveLength(2);
+    });
+
+    it('drops orphan tool calls with the summarized window', () => {
+      const session = store.createSession();
+      store.appendMessage(session.id, 'user', 'original prompt');
+      store.appendMessage(session.id, 'assistant', 'dropped work');
+      store.appendMessage(session.id, 'user', 'still dropped');
+      store.appendMessage(session.id, 'assistant', 'kept tail');
+      const orphan = store.addToolCall({
+        sessionId: session.id,
+        messageId: null,
+        tool: 'bash',
+        args: {},
+        status: 'success',
+      });
+      store.updateToolCall(orphan.id, { result: 'orphan output' });
+      const result = store.compactSession(session.id, { keep: 1, summary: 'summary' });
+      expect(result.compacted).toBe(true);
+      expect(store.getToolCall(orphan.id)).toBeNull();
+      const detail = store.getSession(session.id)!;
+      for (const message of detail.messages) {
+        expect(message.toolCalls.map((call) => call.id)).not.toContain(orphan.id);
+      }
+    });
+
+    it('refuses non-finite compaction windows without throwing', () => {
+      const session = store.createSession();
+      store.appendMessage(session.id, 'user', 'prompt');
+      store.appendMessage(session.id, 'assistant', 'answer');
+      store.appendMessage(session.id, 'user', 'next');
+      const result = store.compactSession(session.id, { keep: Number.NaN, summary: 'unused' });
+      expect(result.compacted).toBe(false);
+      expect(store.getSession(session.id)!.messages).toHaveLength(3);
     });
 
     it('handles keep: 0 by keeping only the first message', () => {

@@ -51,6 +51,7 @@ describe('redactText', () => {
   it('classifies credential-shaped paths for the read exemption', () => {
     for (const candidate of [
       '.env',
+      '.envrc',
       'config/.env.local',
       'keys/id_rsa',
       'certs/server.pem',
@@ -258,6 +259,13 @@ describe('collectConfiguredSecrets', () => {
     const secrets = collectConfiguredSecrets();
     expect(secrets).toContain('sk-env-fallback-abcdef123456');
     expect(secrets).toContain('gate-token-value-123456');
+  });
+
+  it('collects the Anthropic OAuth client secret from registry metadata', () => {
+    // The raw preset carries no oauth field; only the registry-applied
+    // preset names FORGE_ANTHROPIC_OAUTH_CLIENT_SECRET.
+    process.env.FORGE_ANTHROPIC_OAUTH_CLIENT_SECRET = 'oauth-client-secret-123456';
+    expect(collectConfiguredSecrets()).toContain('oauth-client-secret-123456');
   });
 
   it('collects stored credential fields through the store', () => {

@@ -129,6 +129,25 @@ export function abortableSignal(signal: AbortSignal): {
   return { controller, cleanup: () => signal.removeEventListener('abort', onAbort) };
 }
 
+/** Backoff sleep that rejects promptly on abort instead of after the delay. */
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('Aborted'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
  * Parses an SSE HTTP body and yields each `data:` payload. Frames are
  * delimited by a blank line and may carry several `data:` lines (joined with

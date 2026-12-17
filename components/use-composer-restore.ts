@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
-import { fitsImageBudget, MAX_MESSAGE_BODY_BYTES } from '@/lib/agent/images';
+import { fitsImageBudget } from '@/lib/agent/images';
 import { MAX_IMAGES, type ComposerImage } from './composer-images';
 
 /**
@@ -83,7 +83,6 @@ export function useComposerRestore({
             if (previous.length + kept.length >= MAX_IMAGES) break;
             if (
               messageBodyLimitBytes !== undefined &&
-              messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES &&
               !fitsImageBudget([...previous, ...kept, image], messageBodyLimitBytes)
             ) {
               break;

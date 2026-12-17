@@ -100,13 +100,17 @@ describe('session provider column', () => {
 describe('path resolution helpers', () => {
   it('resolves the data dir and db path from the environment', () => {
     const previous = process.env.HARNESS_DATA;
-    process.env.HARNESS_DATA = '/tmp/forge-custom-data';
-    expect(resolveDataDir()).toBe('/tmp/forge-custom-data');
-    expect(resolveDbPath()).toBe('/tmp/forge-custom-data/harness.db');
-    delete process.env.HARNESS_DATA;
-    expect(resolveDataDir()).toBe(path.join(process.cwd(), 'data'));
-    expect(resolveDbPath()).toBe(path.join(process.cwd(), 'data', 'harness.db'));
-    if (previous !== undefined) process.env.HARNESS_DATA = previous;
+    try {
+      process.env.HARNESS_DATA = '/tmp/forge-custom-data';
+      expect(resolveDataDir()).toBe('/tmp/forge-custom-data');
+      expect(resolveDbPath()).toBe('/tmp/forge-custom-data/harness.db');
+      delete process.env.HARNESS_DATA;
+      expect(resolveDataDir()).toBe(path.join(process.cwd(), 'data'));
+      expect(resolveDbPath()).toBe(path.join(process.cwd(), 'data', 'harness.db'));
+    } finally {
+      if (previous !== undefined) process.env.HARNESS_DATA = previous;
+      else delete process.env.HARNESS_DATA;
+    }
   });
 });
 

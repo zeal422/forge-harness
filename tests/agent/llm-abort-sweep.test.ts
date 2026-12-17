@@ -95,6 +95,49 @@ describe('mid-stream aborts and remaining fallbacks', () => {
       /sdk hard fail/,
     );
   });
+
+  it('aborts retry backoffs promptly without another attempt', async () => {
+    const rateLimited = () =>
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: { message: 'rate limited' } }), { status: 429 }),
+      );
+    const run = async (client: LLMClient, fetchMock: ReturnType<typeof rateLimited>) => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const promise = collect(client, {
+          ...requestWith(userOnly),
+          signal: controller.signal,
+        });
+        const rejection = expect(promise).rejects.toThrow('Aborted');
+        // Land inside the 400ms first backoff (fake time, no wall clock),
+        // then abort: settlement must follow the abort without advancing
+        // the remaining backoff.
+        await vi.advanceTimersByTimeAsync(60);
+        controller.abort();
+        await rejection;
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    const anthropicFetch = rateLimited();
+    await run(
+      new AnthropicClient(
+        anthropic,
+        { kind: 'api-key', apiKey: 'k' },
+        anthropicFetch as unknown as typeof fetch,
+      ),
+      anthropicFetch,
+    );
+    const zaiFetch = rateLimited();
+    await run(
+      new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'k' }, zaiFetch as unknown as typeof fetch),
+      zaiFetch,
+    );
+  });
 });
 
 function emptyStream(): Response {

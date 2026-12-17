@@ -174,6 +174,21 @@ test('new-session then send carries the adopted auto mode', async ({ page, reque
   await expect(page.getByText('Auto', { exact: true }).first()).toBeVisible();
 });
 
+test('enforces the cumulative byte budget at the local limit too', async ({ page, request }) => {
+  await mockConfig(page, request, 12_000_000);
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await createSessionViaUi(page);
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles([maxImage('a.png'), maxImage('b.png'), maxImage('c.png'), maxImage('d.png')]);
+  await expect(page.getByText(/remains/)).toBeVisible();
+  await expect(page.locator('img[alt="a.png"]')).toHaveCount(1);
+  await expect(page.locator('img[alt="b.png"]')).toHaveCount(1);
+  await expect(page.locator('img[alt="c.png"]')).toHaveCount(1);
+  await expect(page.locator('img[alt="d.png"]')).toHaveCount(0);
+});
+
 test('keeps the legacy per-image rules at the local limit', async ({ page, request }) => {
   await mockConfig(page, request, 12_000_000);
   await page.reload();

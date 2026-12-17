@@ -11,7 +11,7 @@ import {
   type SetStateAction,
 } from 'react';
 import type { ComposerImage } from '../composer';
-import { fitsImageBudget, MAX_MESSAGE_BODY_BYTES } from '@/lib/agent/images';
+import { fitsImageBudget } from '@/lib/agent/images';
 import { MAX_IMAGES } from '../composer-images';
 
 /**
@@ -98,7 +98,6 @@ export function useScopedImages(
         if (current.length + kept.length >= MAX_IMAGES) break;
         if (
           messageBodyLimitBytes !== undefined &&
-          messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES &&
           !fitsImageBudget([...current, ...kept, image], messageBodyLimitBytes)
         ) {
           break;
@@ -127,7 +126,6 @@ export function useScopedImages(
         if (current.length + kept.length >= MAX_IMAGES) break;
         if (
           messageBodyLimitBytes !== undefined &&
-          messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES &&
           !fitsImageBudget([...current, ...kept, image], messageBodyLimitBytes)
         ) {
           break;

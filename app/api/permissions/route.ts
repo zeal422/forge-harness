@@ -38,13 +38,35 @@ export async function POST(req: Request) {
   if (!parsed.success) return apiError(parsed.error);
   const ruleCheck = validateRuleInput(parsed.data.tool, parsed.data.pattern);
   if (!ruleCheck.ok) return apiError(ruleCheck.error, 400);
-  const record = getStore().addPermissionRule({
-    tool: parsed.data.tool,
-    pattern: parsed.data.pattern,
-    effect: parsed.data.effect,
-    scope: parsed.data.scope,
-    sessionId: parsed.data.sessionId ?? null,
-  });
+  const store = getStore();
+  // Validate the referenced session here so behavior is uniform on every
+  // database shape: fresh schemas enforce it with a foreign key, while
+  // upgraded pre-FK tables would otherwise silently store an orphan rule.
+  if (parsed.data.scope === 'session') {
+    if (!parsed.data.sessionId) {
+      return apiError('sessionId is required for session-scoped rules.', 400);
+    }
+    if (!store.getSession(parsed.data.sessionId)) {
+      return apiError('Session not found.', 404);
+    }
+  }
+  let record;
+  try {
+    record = store.addPermissionRule({
+      tool: parsed.data.tool,
+      pattern: parsed.data.pattern,
+      effect: parsed.data.effect,
+      scope: parsed.data.scope,
+      sessionId: parsed.data.sessionId ?? null,
+    });
+  } catch (error) {
+    // A session deleted between the check above and the insert trips the
+    // fresh-schema foreign key: that is a validation answer, not a 500.
+    if (error instanceof Error && /FOREIGN KEY/i.test(error.message)) {
+      return apiError('Session not found.', 404);
+    }
+    throw error;
+  }
   return json({ rule: record }, { status: 201 });
 }
 

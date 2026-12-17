@@ -164,4 +164,77 @@ describe('pre-migration database backup', () => {
     store.close();
     expect(fs.existsSync(path.join(freshDir, 'backups'))).toBe(false);
   });
+
+  it('rebuilds a version-2 permission_rules table with the session foreign key', () => {
+    const v2Dir = path.join(dir, 'v2rules');
+    fs.mkdirSync(v2Dir, { recursive: true });
+    const dbPath = path.join(v2Dir, 'harness.db');
+    const old = new DatabaseSync(dbPath);
+    old.exec(`CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      model TEXT NOT NULL DEFAULT 'glm-4-plus',
+      provider_id TEXT NOT NULL DEFAULT 'zai',
+      permission_mode TEXT NOT NULL DEFAULT 'default',
+      system_prompt TEXT,
+      todos_json TEXT NOT NULL DEFAULT '[]',
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      run_owner TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO sessions (id, title, status, created_at, updated_at)
+      VALUES ('keep-session', 'keep', 'idle', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    CREATE TABLE permission_rules (
+      id TEXT PRIMARY KEY,
+      tool TEXT NOT NULL,
+      pattern TEXT NOT NULL DEFAULT '',
+      effect TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'project',
+      session_id TEXT,
+      created_at TEXT NOT NULL
+    );
+    INSERT INTO permission_rules VALUES
+      ('r-project-stale', 'bash', 'proj-stale*', 'allow', 'project', 'ghost-session', '2026-01-01T00:00:00.000Z'),
+      ('r-project-null', 'bash', 'proj-null*', 'allow', 'project', NULL, '2026-01-01T00:00:00.000Z'),
+      ('r-session-valid', 'bash', 'sess-valid*', 'allow', 'session', 'keep-session', '2026-01-01T00:00:00.000Z'),
+      ('r-session-orphan', 'bash', 'sess-orphan*', 'allow', 'session', 'ghost-session', '2026-01-01T00:00:00.000Z'),
+      ('r-session-null', 'bash', 'sess-null*', 'allow', 'session', NULL, '2026-01-01T00:00:00.000Z');
+    PRAGMA user_version = 2;`);
+    old.close();
+
+    const upgraded = new HarnessStore(dbPath);
+    try {
+      // Project rules survive with session_id normalized to NULL; the
+      // valid session rule keeps its reference; orphans are dropped.
+      const rules = upgraded.listPermissionRules('keep-session');
+      expect(rules.map((rule) => rule.pattern).sort()).toEqual([
+        'proj-null*',
+        'proj-stale*',
+        'sess-valid*',
+      ]);
+      expect(rules.find((rule) => rule.pattern === 'proj-stale*')!.sessionId).toBeNull();
+      // The rebuilt table enforces the foreign key like a fresh schema.
+      expect(() =>
+        upgraded.addPermissionRule({
+          tool: 'bash',
+          pattern: 'nope*',
+          effect: 'allow',
+          scope: 'session',
+          sessionId: 'ghost-session',
+        }),
+      ).toThrow(/FOREIGN KEY/);
+      // Cascade now applies on the upgraded database too.
+      upgraded.deleteSession('keep-session');
+      expect(
+        upgraded
+          .listPermissionRules()
+          .map((rule) => rule.pattern)
+          .sort(),
+      ).toEqual(['proj-null*', 'proj-stale*']);
+    } finally {
+      upgraded.close();
+    }
+  });
 });

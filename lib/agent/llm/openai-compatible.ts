@@ -3,6 +3,7 @@ import type { AgentMessage, LLMChunk, LLMClient, LLMRequest } from '../types';
 import type { ProviderPreset } from '../../providers/types';
 import {
   abortableSignal,
+  abortableSleep,
   type ChatChunk,
   estimatePromptTokens,
   isRetryable,
@@ -154,7 +155,7 @@ export class OpenAICompatibleClient implements LLMClient {
         if (!isRetryable(message) || attempt >= maxAttempts || yielded) {
           throw new Error(`LLM request failed: ${message}`);
         }
-        await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** (attempt - 1)));
+        await abortableSleep(400 * 2 ** (attempt - 1), request.signal);
       } finally {
         cleanup();
       }

@@ -1,11 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
-import {
-  fitsImageBudget,
-  IMAGE_BODY_OVERHEAD_RESERVE,
-  MAX_MESSAGE_BODY_BYTES,
-} from '@/lib/agent/images';
+import { fitsImageBudget, IMAGE_BODY_OVERHEAD_RESERVE } from '@/lib/agent/images';
 import { fileToImage, MAX_IMAGES, type ComposerImage } from './composer-images';
 
 /**
@@ -98,8 +94,10 @@ export function useComposerImages({
     // restore may have landed on this scope while reads were pending.
     // The shell setter evaluates synchronously, so the omission outcome
     // captured here is exact before the next line runs.
-    const budgetApplies =
-      messageBodyLimitBytes !== undefined && messageBodyLimitBytes < MAX_MESSAGE_BODY_BYTES;
+    // The budget applies at every configured limit, including the local
+    // default where the limit equals MAX_MESSAGE_BODY_BYTES exactly:
+    // per-image caps alone allow totals over the body limit.
+    const budgetApplies = messageBodyLimitBytes !== undefined;
     let outcomeError: string | null = null;
     let merged: ComposerImage[] = imagesRef.current;
     onImagesChange((previous) => {

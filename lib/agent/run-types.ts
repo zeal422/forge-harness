@@ -72,6 +72,12 @@ export interface RunDeps {
   drainQueuedMessages?: () => string[];
   /** Finished background subagent results injected at turn boundaries. */
   backgroundSubagents?: BackgroundTaskQueue;
+  /**
+   * When false the loop does not emit `run_completed` in its finally; the
+   * caller owns the terminal event (the session runner emits it after
+   * delivering late background results, so completion stays last).
+   */
+  emitRunCompleted?: boolean;
 }
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 20 * 60 * 1000;

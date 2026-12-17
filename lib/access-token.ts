@@ -23,10 +23,11 @@ export function timingSafeEqual(a: string, b: string): boolean {
 
 /**
  * Whether client-supplied forwarding headers may be trusted. Off by default:
- * on a direct bind X-Forwarded-For is fully attacker-controlled, so it must
- * not segment the login failure budget — every caller shares one bucket.
- * Enable only behind a reverse proxy that overwrites the header, where it is
- * the only per-client signal available.
+ * on a direct bind they are fully attacker-controlled, so X-Forwarded-For
+ * must not segment the login failure budget (every caller shares one
+ * bucket) and forwarded host/proto must not widen the same-origin check or
+ * shape an OAuth redirect_uri. Enable only behind a reverse proxy that
+ * overwrites the headers.
  */
 export function proxiesAreTrusted(): boolean {
   const value = process.env.FORGE_TRUST_PROXY?.trim().toLowerCase();
@@ -120,6 +121,13 @@ function recordIntoBucket(key: string, now: number): void {
         loginAttempts.delete(bucket);
       }
     }
+    // Rotated fresh keys are not expired, so the sweep alone cannot bound
+    // the map: evict oldest buckets (never the global one, which backs the
+    // per-client budgets) until the size is back under the cap.
+    for (const bucket of loginAttempts.keys()) {
+      if (loginAttempts.size <= 10_000) break;
+      if (bucket !== GLOBAL_BUCKET) loginAttempts.delete(bucket);
+    }
   }
 }
 
@@ -133,9 +141,16 @@ export function resetLoginRateLimit(): void {
   loginAttempts.clear();
 }
 
-/** Secure only makes sense over TLS; over plain HTTP the browser drops the cookie. */
+/**
+ * Secure only makes sense over TLS; over plain HTTP the browser drops the
+ * cookie. The forwarded proto only counts under proxy trust: on a direct
+ * bind a spoofed header could force Secure over plain HTTP (breaking
+ * login delivery) or mask the real scheme.
+ */
 export function cookieFlags(request: Request): string {
-  const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const forwardedProto = proxiesAreTrusted()
+    ? request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+    : undefined;
   const isHttps = request.url.startsWith('https:') || forwardedProto === 'https';
   return 'Path=/; HttpOnly; SameSite=Lax' + (isHttps ? '; Secure' : '');
 }

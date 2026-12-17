@@ -38,6 +38,13 @@ const child = spawn('next', [command, '-p', String(port), '-H', '0.0.0.0'], {
   stdio: 'inherit',
   env: process.env,
 });
+// Forward termination signals to the server child: without this, killing
+// the wrapper (service manager stop) orphans the listening next process.
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(signal, () => {
+    child.kill(signal);
+  });
+}
 child.on('error', (error) => {
   console.error(`[forge] failed to start next ${command}: ${error.message}`);
   process.exit(1);

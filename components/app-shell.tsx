@@ -73,6 +73,7 @@ export function AppShell() {
     watchDeferredVerdict,
     activateDeferredVerdicts,
     deliverDetailToWatches,
+    purgeDeferredVerdicts,
   } = useRunPolling({
     activeSessionRef,
     runGenerationRef,
@@ -211,6 +212,7 @@ export function AppShell() {
     newSession,
     purgeScope,
     purgeRestoreRef,
+    purgeDeferredVerdicts,
     adoptCreatedScope,
     draftKey,
     drafts,

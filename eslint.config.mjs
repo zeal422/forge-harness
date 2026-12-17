@@ -17,7 +17,6 @@ export default defineConfig([
       'data/**',
       'workspaces/**',
       'next-env.d.ts',
-      'scripts/**',
     ],
   },
   {
@@ -28,6 +27,15 @@ export default defineConfig([
       ],
       '@typescript-eslint/consistent-type-imports': 'error',
       'no-console': ['warn', { allow: ['warn', 'error'] }],
+    },
+  },
+  {
+    // Scripts are CLI entrypoints whose stdout is the product; console
+    // output stays allowed there while every other rule still applies.
+    // Listed last so it overrides the generic no-console rule above.
+    files: ['scripts/**/*.mjs'],
+    rules: {
+      'no-console': 'off',
     },
   },
 ]);

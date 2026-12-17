@@ -346,11 +346,13 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         // Reporting the run result matters more than persisting final stats.
       }
     }
-    safeEmit(deps.emit, {
-      type: 'run_completed',
-      status,
-      stats: { usage, toolCalls: toolCallCount, turns, durationMs, costUsd },
-    });
+    if (deps.emitRunCompleted !== false) {
+      safeEmit(deps.emit, {
+        type: 'run_completed',
+        status,
+        stats: { usage, toolCalls: toolCallCount, turns, durationMs, costUsd },
+      });
+    }
   }
 
   return {

@@ -314,9 +314,80 @@ describe('forge.json integration in startSessionRun', () => {
     expect(injected).toHaveLength(1);
     expect((injected[0] as { content: string }).content).toContain('ROOT CAUSE: off-by-one');
 
+    // Late results land before the terminal event: clients that treat
+    // run_completed as end-of-stream still receive the synthetic message.
+    const injectedIndex = events.indexOf(injected[0]!);
+    const completedIndex = events.findIndex((event) => event.type === 'run_completed');
+    expect(completedIndex).toBeGreaterThan(injectedIndex);
+    expect(events.filter((event) => event.type === 'run_completed')).toHaveLength(1);
+    // The loop run id is the claimed run id surfaced by run_started.
+    const startedEvent = events.find((event) => event.type === 'run_started') as
+      { runId?: string } | undefined;
+    expect(startedEvent?.runId).toBe(result.runId);
+
     // The result is persisted so the transcript stays complete.
     const detail = store.getSession(sessionId)!;
     expect(detail.messages.some((message) => message.content.includes('ROOT CAUSE'))).toBe(true);
+  });
+
+  it('cancels background subagents that outlive the post-run grace window', async () => {
+    const main = new RoutingLLM(
+      [
+        {
+          calls: [
+            call('s1', 'subagent', {
+              description: 'BG hang task',
+              prompt: 'never finishes',
+              background: true,
+            }),
+          ],
+        },
+        { text: 'main done' },
+      ],
+      [],
+    );
+    const hanging = {
+      async *stream(request: LLMRequest): AsyncGenerator<LLMChunk> {
+        const isSub = request.messages.some(
+          (message) => message.role === 'user' && message.content.startsWith('BG hang task'),
+        );
+        if (isSub) {
+          await new Promise<never>((_resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(new Error('Aborted')), {
+              once: true,
+            });
+          });
+          return;
+        }
+        yield* main.stream(request);
+      },
+    } satisfies LLMClient;
+    vi.useFakeTimers();
+    try {
+      const promise = startSessionRun(
+        runOptions({ permissionMode: 'auto', llmFactory: async () => hanging }),
+      );
+      // Fire the 30s post-run grace timeout: the runner cancels the task,
+      // the abort settles its loop, and a cancelled note lands instead.
+      await vi.advanceTimersByTimeAsync(31_000);
+      const result = await promise;
+      expect(result.status).toBe('completed');
+      const detail = store.getSession(sessionId)!;
+      const cancelled = detail.messages.find((message) =>
+        message.content.includes('[Background subagent failed] BG hang task'),
+      );
+      expect(cancelled).toBeDefined();
+      expect(cancelled!.content).toContain('Cancelled: still running 30 seconds');
+      const cancelledIndex = events.findIndex(
+        (event) =>
+          event.type === 'user_message' &&
+          (event as { content: string }).content.includes('BG hang task'),
+      );
+      const completedIndex = events.findIndex((event) => event.type === 'run_completed');
+      expect(completedIndex).toBeGreaterThan(cancelledIndex);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses background subagents past the concurrency limit', async () => {
@@ -430,6 +501,29 @@ describe('failure paths', () => {
     expect((error as { message: string }).message).toBe('not even an error');
     const completed = events.at(-1);
     expect(completed).toMatchObject({ type: 'run_completed', status: 'error' });
+  });
+
+  it('emits exactly one run_completed when setup throws before the loop', async () => {
+    const original = store.listPermissionRules.bind(store);
+    store.listPermissionRules = () => {
+      throw new Error('simulated rules store failure');
+    };
+    try {
+      const result = await startSessionRun(
+        runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) }),
+      );
+      expect(result.status).toBe('error');
+      const completions = events.filter((event) => event.type === 'run_completed');
+      expect(completions).toHaveLength(1);
+      expect(completions[0]).toMatchObject({ type: 'run_completed', status: 'error' });
+    } finally {
+      store.listPermissionRules = original;
+    }
+    // The claim released: a follow-up run can proceed.
+    const second = await startSessionRun(
+      runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) }),
+    );
+    expect(second.status).toBe('completed');
   });
 
   it('logs setup commands that fail instead of aborting the run', async () => {

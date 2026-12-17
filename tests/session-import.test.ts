@@ -221,7 +221,7 @@ describe('import deployment body limits and metadata slices', () => {
     expect(new TextEncoder().encode(await res.text()).length).toBeLessThanOrEqual(4_000_000);
   });
 
-  it('slices over-long metadata only under the predicate', async () => {
+  it('slices over-long metadata on both deployments', async () => {
     const payload = {
       format: 'forge-session',
       version: 1,
@@ -243,7 +243,8 @@ describe('import deployment body limits and metadata slices', () => {
       session: { model: string; providerId: string; systemPrompt: string | null };
     };
     expect(hostedBody.session.model).toHaveLength(120);
-    expect(hostedBody.session.providerId).toHaveLength(60);
+    // The sliced provider id names no preset, so it falls back to the default.
+    expect(hostedBody.session.providerId).toBe('zai');
     expect(hostedBody.session.systemPrompt).toHaveLength(20_000);
 
     setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
@@ -252,8 +253,194 @@ describe('import deployment body limits and metadata slices', () => {
     const localBody = (await local.json()) as {
       session: { model: string; providerId: string; systemPrompt: string | null };
     };
-    expect(localBody.session.model).toHaveLength(200);
-    expect(localBody.session.providerId).toHaveLength(100);
-    expect(localBody.session.systemPrompt).toHaveLength(25_000);
+    expect(localBody.session.model).toHaveLength(120);
+    expect(localBody.session.providerId).toBe('zai');
+    expect(localBody.session.systemPrompt).toHaveLength(20_000);
+  });
+
+  it('falls back to the default provider for an unknown imported providerId', async () => {
+    const payload = {
+      format: 'forge-session',
+      version: 1,
+      session: { title: 'Unknown provider', providerId: 'no-such-provider' },
+      messages: [{ role: 'user', content: 'hello' }],
+    };
+    const res = await importSession(importRequest(payload));
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as { session: { providerId: string } };
+    expect(body.session.providerId).toBe('zai');
+  });
+
+  it('rejects over-cap content, result, data, and todo fields with 413 and writes nothing', async () => {
+    const base = { format: 'forge-session', version: 1, session: { title: 'Caps' } };
+    const before = getStore().listSessions().length;
+    const over = (messages: unknown[], todos?: unknown) =>
+      importSession(importRequest({ ...base, session: { title: 'Caps', todos }, messages }));
+
+    expect((await over([{ role: 'user', content: 'x'.repeat(200_001) }])).status).toBe(413);
+    expect(
+      (
+        await over([
+          {
+            role: 'assistant',
+            content: 'ok',
+            toolCalls: [{ tool: 'bash', status: 'success', result: 'r'.repeat(200_001) }],
+          },
+        ])
+      ).status,
+    ).toBe(413);
+    expect(
+      (
+        await over([
+          {
+            role: 'assistant',
+            content: 'ok',
+            toolCalls: [{ tool: 'bash', status: 'success', data: { blob: 'd'.repeat(200_001) } }],
+          },
+        ])
+      ).status,
+    ).toBe(413);
+    expect(
+      (
+        await over(
+          [{ role: 'user', content: 'ok' }],
+          [{ id: 't1', content: 't'.repeat(4_001), status: 'pending' }],
+        )
+      ).status,
+    ).toBe(413);
+    expect(getStore().listSessions().length).toBe(before);
+  });
+
+  it('caps imported user and system content at the live 100k prompt limit', async () => {
+    const base = { format: 'forge-session', version: 1, session: { title: 'Prompt cap' } };
+    const user = await importSession(
+      importRequest({ ...base, messages: [{ role: 'user', content: 'u'.repeat(150_000) }] }),
+    );
+    expect(user.status).toBe(413);
+    const system = await importSession(
+      importRequest({ ...base, messages: [{ role: 'system', content: 's'.repeat(150_000) }] }),
+    );
+    expect(system.status).toBe(413);
+    const atLimit = await importSession(
+      importRequest({ ...base, messages: [{ role: 'user', content: 'u'.repeat(100_000) }] }),
+    );
+    expect(atLimit.status).toBe(201);
+  });
+
+  it('rejects meta image sets over the cumulative live body budget', async () => {
+    const image = { mediaType: 'image/png', data: 'A'.repeat(3_500_000) };
+    const payload = {
+      format: 'forge-session',
+      version: 1,
+      session: { title: 'Too many pixels' },
+      messages: [
+        {
+          role: 'user',
+          content: 'images',
+          meta: { images: [image, image, image, image] },
+        },
+      ],
+    };
+    const res = await importSession(importRequest(payload));
+    expect(res.status).toBe(413);
+  });
+
+  it('allows long assistant replies up to the higher assistant cap', async () => {
+    const payload = {
+      format: 'forge-session',
+      version: 1,
+      session: { title: 'Long reply' },
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: 'a'.repeat(250_000) },
+      ],
+    };
+    const ok = await importSession(importRequest(payload));
+    expect(ok.status).toBe(201);
+
+    const over = await importSession(
+      importRequest({
+        ...payload,
+        messages: [{ role: 'assistant', content: 'a'.repeat(1_000_001) }],
+      }),
+    );
+    expect(over.status).toBe(413);
+  });
+
+  it('rejects oversized tool args with 413', async () => {
+    const payload = {
+      format: 'forge-session',
+      version: 1,
+      session: { title: 'Big args' },
+      messages: [
+        {
+          role: 'assistant',
+          content: 'ok',
+          toolCalls: [
+            { tool: 'write_file', status: 'success', args: { blob: 'a'.repeat(4_000_001) } },
+          ],
+        },
+      ],
+    };
+    const res = await importSession(importRequest(payload));
+    expect(res.status).toBe(413);
+  });
+
+  it('sanitizes message meta instead of storing it verbatim', async () => {
+    const payload = {
+      format: 'forge-session',
+      version: 1,
+      session: { title: 'Meta check' },
+      messages: [
+        {
+          role: 'user',
+          content: 'with images',
+          meta: {
+            model: 'test-model',
+            durationMs: 42,
+            usage: { promptTokens: 3, completionTokens: 2, totalTokens: 5, bogus: 9 },
+            unknownBlob: 'z'.repeat(500_000),
+            images: [{ mediaType: 'image/png', data: 'aGVsbG8td29ybGQtdGVzdA==' }],
+          },
+        },
+      ],
+    };
+    const res = await importSession(importRequest(payload));
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as {
+      session: { messages: Array<{ meta: Record<string, unknown> }> };
+    };
+    const meta = body.session.messages[0]!.meta;
+    expect(meta.model).toBe('test-model');
+    expect(meta.durationMs).toBe(42);
+    expect(meta.usage).toEqual({ promptTokens: 3, completionTokens: 2, totalTokens: 5 });
+    expect(meta.unknownBlob).toBeUndefined();
+    expect(meta.images).toEqual([{ mediaType: 'image/png', data: 'aGVsbG8td29ybGQtdGVzdA==' }]);
+    expect(JSON.stringify(body).length).toBeLessThan(100_000);
+  });
+
+  it('rejects invalid meta images and over-long meta errors', async () => {
+    const base = { format: 'forge-session', version: 1, session: { title: 'Meta bad' } };
+    const badImage = await importSession(
+      importRequest({
+        ...base,
+        messages: [
+          {
+            role: 'user',
+            content: 'x',
+            meta: { images: [{ mediaType: 'application/x-msdownload', data: 'aGVsbG8=' }] },
+          },
+        ],
+      }),
+    );
+    expect(badImage.status).toBe(400);
+
+    const longError = await importSession(
+      importRequest({
+        ...base,
+        messages: [{ role: 'assistant', content: 'x', meta: { error: 'e'.repeat(200_001) } }],
+      }),
+    );
+    expect(longError.status).toBe(413);
   });
 });

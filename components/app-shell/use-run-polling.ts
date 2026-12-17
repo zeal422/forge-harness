@@ -357,11 +357,23 @@ export function useRunPolling({
     [tickSession],
   );
 
+  // Confirmed server delete: drop the session's watches and timer without
+  // settling them, mirroring the restore-record purge (a late verdict for
+  // a gone session has nothing left to restore into).
+  const purgeDeferredVerdicts = useCallback((id: string) => {
+    sessionWatchesRef.current.delete(id);
+    endedGenerationsRef.current.delete(id);
+    const timer = sessionTimersRef.current.get(id);
+    if (timer) clearInterval(timer);
+    sessionTimersRef.current.delete(id);
+  }, []);
+
   return {
     startRunPolling,
     clearRunPolling,
     watchDeferredVerdict,
     activateDeferredVerdicts,
     deliverDetailToWatches,
+    purgeDeferredVerdicts,
   };
 }

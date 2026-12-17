@@ -186,6 +186,7 @@ export function ProvidersModal({
     try {
       const { authorizeUrl } = await apiFetch<{ authorizeUrl: string }>(
         `/api/providers/${id}/oauth/start`,
+        { method: 'POST' },
       );
       if (oauthGenerationRef.current !== generation) {
         updateOauthPending(null);

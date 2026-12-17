@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /** Bump when SCHEMA_SQL or a migration step changes shape; drives pre-migration backups. */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -52,7 +52,7 @@ export const SCHEMA_SQL = `
     pattern TEXT NOT NULL DEFAULT '',
     effect TEXT NOT NULL,
     scope TEXT NOT NULL DEFAULT 'project',
-    session_id TEXT,
+    session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS snapshots (
@@ -76,6 +76,62 @@ export const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_snapshots_session ON snapshots(session_id);
 `;
 
+/**
+ * Rebuilds a pre-FK permission_rules table (created before schema v3,
+ * where CREATE TABLE IF NOT EXISTS never adds the constraint) with the
+ * cascading session foreign key. Orphan policy: session-scoped rules
+ * whose session no longer exists are dropped (they can never apply
+ * again), project-scoped rules are kept with session_id normalized to
+ * NULL, and session-scoped rules with a valid session keep their
+ * reference. Fresh tables already carry the FK and are left untouched.
+ */
+function rebuildPermissionRulesWithSessionFk(db: DatabaseSync): void {
+  const foreignKeys = db
+    .prepare('PRAGMA foreign_key_list(permission_rules)')
+    .all() as unknown as Array<{
+    table: string;
+    from: string;
+  }>;
+  if (foreignKeys.some((row) => row.table === 'sessions' && row.from === 'session_id')) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TABLE permission_rules_new (
+        id TEXT PRIMARY KEY,
+        tool TEXT NOT NULL,
+        pattern TEXT NOT NULL DEFAULT '',
+        effect TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'project',
+        session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL
+      );
+    `);
+    db.exec(`
+      INSERT INTO permission_rules_new (id, tool, pattern, effect, scope, session_id, created_at)
+      SELECT r.id, r.tool, r.pattern, r.effect, r.scope,
+        CASE WHEN r.scope = 'session' AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id)
+          THEN r.session_id ELSE NULL END,
+        r.created_at
+      FROM permission_rules r
+      WHERE r.scope = 'project'
+        OR EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id);
+    `);
+    db.exec('DROP TABLE permission_rules');
+    db.exec('ALTER TABLE permission_rules_new RENAME TO permission_rules');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_rules_tool ON permission_rules(tool)');
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Preserve the original migration error below.
+      }
+    }
+    throw error;
+  }
+}
+
 /** Creates missing tables and brings pre-provider databases up to date. */
 export function migrate(db: DatabaseSync): void {
   db.exec(SCHEMA_SQL);
@@ -89,5 +145,6 @@ export function migrate(db: DatabaseSync): void {
   if (!columns.some((column) => column.name === 'run_owner')) {
     db.exec('ALTER TABLE sessions ADD COLUMN run_owner TEXT');
   }
+  rebuildPermissionRulesWithSessionFk(db);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 }

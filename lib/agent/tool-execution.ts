@@ -62,15 +62,19 @@ export async function executeToolCall(
   const tool = ctx.toolMap.get(toolName);
   const risk = tool ? (tool.evaluateRisk ? tool.evaluateRisk(args) : tool.risk) : 'execute';
 
-  if (persist) {
-    deps.store!.addToolCall({
-      sessionId: deps.sessionId,
-      messageId: ctx.messageId,
-      id: callId,
-      tool: toolName,
-      args,
-    });
-  }
+  // Persistence updates target the row addToolCall actually wrote: a
+  // provider-duplicate call id is suffixed there, and updating by the
+  // provider id would overwrite the first call's row. Events and the
+  // model-facing history keep the provider call id untouched.
+  const persistId = persist
+    ? deps.store!.addToolCall({
+        sessionId: deps.sessionId,
+        messageId: ctx.messageId,
+        id: callId,
+        tool: toolName,
+        args,
+      }).id
+    : callId;
   safeEmit(deps.emit, {
     type: 'tool_call',
     callId,
@@ -83,7 +87,7 @@ export async function executeToolCall(
   if (!tool) {
     const output = `Tool error: unknown tool "${toolName}".`;
     if (persist) {
-      deps.store!.updateToolCall(callId, { status: 'error', result: output, durationMs: 0 });
+      deps.store!.updateToolCall(persistId, { status: 'error', result: output, durationMs: 0 });
     }
     safeEmit(deps.emit, {
       type: 'tool_result',
@@ -109,7 +113,7 @@ export async function executeToolCall(
   if (permission.decision === 'deny') {
     const output = `Permission denied: ${permission.reason}`;
     if (persist) {
-      deps.store!.updateToolCall(callId, { status: 'denied', result: output, durationMs: 0 });
+      deps.store!.updateToolCall(persistId, { status: 'denied', result: output, durationMs: 0 });
     }
     safeEmit(deps.emit, {
       type: 'tool_result',
@@ -125,7 +129,7 @@ export async function executeToolCall(
 
   if (permission.decision === 'ask') {
     if (persist) {
-      deps.store!.updateToolCall(callId, { status: 'awaiting_approval' });
+      deps.store!.updateToolCall(persistId, { status: 'awaiting_approval' });
     }
     const reason = permission.reason;
     safeEmit(deps.emit, {
@@ -152,7 +156,7 @@ export async function executeToolCall(
         ? `Permission denied by the user: ${comment}. Do not retry the same action without changing your approach or asking for clarification.`
         : 'Permission denied by the user. Do not retry the same action without changing your approach or asking for clarification.';
       if (persist) {
-        deps.store!.updateToolCall(callId, {
+        deps.store!.updateToolCall(persistId, {
           status: 'denied',
           result: output,
           durationMs: 0,
@@ -170,7 +174,7 @@ export async function executeToolCall(
       return { aborted: false, counted: false, history };
     }
     if (persist) {
-      deps.store!.updateToolCall(callId, { status: 'running' });
+      deps.store!.updateToolCall(persistId, { status: 'running' });
     }
     if (approval.comment?.trim()) {
       // An approval note arrives alongside the result, like Claude Code.
@@ -194,7 +198,7 @@ export async function executeToolCall(
     if (verdict.blocked) {
       const output = `Permission denied: ${verdict.reason}`;
       if (persist) {
-        deps.store!.updateToolCall(callId, {
+        deps.store!.updateToolCall(persistId, {
           status: 'denied',
           result: output,
           durationMs: 0,
@@ -214,7 +218,7 @@ export async function executeToolCall(
   }
 
   if (toolName === 'ask_user' && persist) {
-    deps.store!.updateToolCall(callId, { status: 'waiting' });
+    deps.store!.updateToolCall(persistId, { status: 'waiting' });
   }
 
   // Anything that can mutate the workspace triggers a snapshot capture.
@@ -295,7 +299,7 @@ export async function executeToolCall(
     exempt || result.data === undefined ? result.data : redactDeep(result.data, redactionOptions);
 
   if (persist) {
-    deps.store!.updateToolCall(callId, {
+    deps.store!.updateToolCall(persistId, {
       status: resultStatus,
       result: output,
       data: safeData ?? null,

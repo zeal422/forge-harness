@@ -1,4 +1,4 @@
-import { PROVIDER_PRESETS } from '../providers/presets';
+import { listProviderPresets } from '../providers/registry';
 
 /**
  * Secret redaction for tool output. Bash stdout/stderr, web tool results and
@@ -178,6 +178,7 @@ export function isCredentialPath(filePath: string): boolean {
   if (name === '.env.example') return false;
   return (
     name === '.env' ||
+    name === '.envrc' ||
     name.startsWith('.env.') ||
     name.endsWith('.pem') ||
     name.endsWith('.key') ||
@@ -205,7 +206,9 @@ export function collectConfiguredSecrets(store?: {
 
   // Provider BYOK variables come from the preset catalog itself, so a new
   // provider's env key is covered without a second list to maintain here.
-  for (const preset of PROVIDER_PRESETS) {
+  // The registry list (not the raw catalog) so override-added metadata such
+  // as the Anthropic OAuth client secret env is collected too.
+  for (const preset of listProviderPresets()) {
     for (const key of preset.envKeys) push(process.env[key]);
     if (preset.oauth?.clientSecretEnv) push(process.env[preset.oauth.clientSecretEnv]);
   }

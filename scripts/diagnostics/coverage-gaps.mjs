@@ -1,12 +1,17 @@
 /**
  * Lists every uncovered branch in a coverage-final.json, grouped by file,
- * with line numbers — the worklist for closing coverage gaps.
+ * with line numbers, the worklist for closing coverage gaps.
  *
- * Usage: node scripts/coverage-gaps.mjs [coverage/coverage-final.json]
+ * Usage: node scripts/diagnostics/coverage-gaps.mjs [coverage/coverage-final.json]
  */
 import fs from 'node:fs';
+import nodePath from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const file = process.argv[2] ?? 'coverage/coverage-final.json';
+// Repo root from this script's own location (scripts/diagnostics/),
+// so relativization works from any working directory.
+const repoRoot = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '../..');
 const cov = JSON.parse(fs.readFileSync(file, 'utf8'));
 
 const rows = [];
@@ -17,7 +22,8 @@ for (const [path, data] of Object.entries(cov)) {
       if (count > 0) return;
       const loc = meta.locations?.[index];
       rows.push({
-        file: path.replace(/^.*\/my-project\//, ''),
+        // Coverage keys are absolute paths; show them repo-relative.
+        file: path.startsWith(repoRoot) ? nodePath.relative(repoRoot, path) : path,
         line: loc?.start?.line ?? '?',
         type: meta.type,
         id: `${id}[${index}]`,

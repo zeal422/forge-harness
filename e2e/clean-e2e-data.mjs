@@ -42,7 +42,7 @@ if (immediate) {
     if (
       entry.isDirectory() &&
       !entry.isSymbolicLink() &&
-      entry.name.startsWith('.tmp-e2e-') &&
+      DIR_PATTERN.test(entry.name) &&
       !dirs.includes(entry.name)
     ) {
       fs.rmSync(entry.name, { recursive: true, force: true });

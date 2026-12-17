@@ -6,8 +6,6 @@
  *
  * Usage: node scripts/repro-db-lock.mjs [workers] [rounds]
  */
-import { DatabaseSync } from 'node:sqlite';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';

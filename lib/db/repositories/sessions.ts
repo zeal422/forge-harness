@@ -29,11 +29,15 @@ export function createSession(db: DatabaseSync, input: CreateSessionInput = {}):
 }
 
 export function listSessions(db: DatabaseSync, limit = 200): SessionSummary[] {
+  // SQLite treats a negative LIMIT as unlimited and binds NaN as no
+  // limit, so invalid caller values clamp to the default instead of
+  // silently returning the whole table.
+  const safeLimit = Number.isFinite(limit) && limit >= 0 ? Math.floor(limit) : 200;
   const rows = db
     .prepare(
       `${SESSION_WITH_COUNT} FROM sessions s ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?`,
     )
-    .all(limit) as unknown as SessionRow[];
+    .all(safeLimit) as unknown as SessionRow[];
   return rows.map(mapSession);
 }
 
@@ -71,9 +75,14 @@ export function getSession(db: DatabaseSync, id: string): SessionDetail | null {
   );
   // Tool calls recorded before their assistant message row was created (rare
   // crash window) attach to the last assistant message so history stays readable.
-  if (orphanTools.length > 0 && messages.length > 0) {
-    const last = messages[messages.length - 1]!;
-    last.toolCalls = [...last.toolCalls, ...orphanTools];
+  // Orphans never attach to a user or system message: with no assistant
+  // message to own them they stay unattached instead of resurfacing on
+  // whatever message happens to be last.
+  if (orphanTools.length > 0) {
+    const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
+    if (lastAssistant) {
+      lastAssistant.toolCalls = [...lastAssistant.toolCalls, ...orphanTools];
+    }
   }
 
   return {
@@ -178,8 +187,25 @@ export function markSessionErrorIfUnchanged(
 }
 
 export function deleteSession(db: DatabaseSync, id: string): boolean {
-  const result = db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
-  return Number(result.changes) > 0;
+  // permission_rules predates the session foreign key on existing
+  // databases, so session-scoped rules are removed explicitly in the
+  // same transaction instead of orphaning them on the session row.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM permission_rules WHERE session_id = ?').run(id);
+    const result = db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    db.exec('COMMIT');
+    return Number(result.changes) > 0;
+  } catch (error) {
+    if (db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Preserve the original error below.
+      }
+    }
+    throw error;
+  }
 }
 
 export function setTodos(db: DatabaseSync, sessionId: string, todos: TodoItem[]): void {

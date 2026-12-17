@@ -3,21 +3,79 @@ import path from 'node:path';
 import { apiError, json } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { languageForPath } from '@/lib/utils';
-import { getWorkspacePath, isBinaryFile, resolveInsideWorkspace } from '@/lib/workspace';
+import { getWorkspacePath, resolveInsideWorkspace } from '@/lib/workspace';
 export const maxDuration = 300;
 
-/** Re-resolves through symlinks and refuses escapes at read time. */
-function assertStillInsideWorkspace(workspace: string, target: string): void {
-  let real: string;
-  try {
-    real = fs.realpathSync(target);
-  } catch {
-    throw new Error('File not found.');
-  }
+const MAX_PREVIEW_BYTES = 2_000_000;
+const BINARY_SNIFF_BYTES = 8000;
+const BINARY_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.bmp',
+  '.ico',
+  '.pdf',
+  '.zip',
+  '.gz',
+  '.tgz',
+  '.tar',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.eot',
+  '.mp3',
+  '.mp4',
+  '.wav',
+  '.ogg',
+  '.webm',
+  '.wasm',
+  '.node',
+  '.lock',
+]);
+
+/**
+ * Containment of the already-opened descriptor, never of the path: a
+ * symlink swap after opening cannot redirect this read, because the
+ * descriptor pins the inode that was inside the workspace at open time.
+ * The proof is derived from the descriptor itself (its fd link names
+ * that inode's path on Linux); when that proof is unavailable the read
+ * is refused rather than falling back to a path-based check that a swap
+ * could race. Internal symlinks still pass: the fd link resolves to the
+ * real inside target.
+ */
+function openedFileInsideWorkspace(workspace: string, fd: number): boolean {
   const root = fs.realpathSync(path.resolve(workspace));
-  if (real !== root && !real.startsWith(`${root}${path.sep}`)) {
-    throw new Error('Path resolves outside the session workspace.');
+  try {
+    const linkPath = fs.readlinkSync(`/proc/self/fd/${fd}`).replace(/ \(deleted\)$/, '');
+    const portable = linkPath.startsWith('/') ? linkPath : path.resolve(workspace, linkPath);
+    return portable === root || portable.startsWith(`${root}${path.sep}`);
+  } catch {
+    return false;
   }
+}
+
+/** Reads up to `maxBytes` from the descriptor, looping over short reads. */
+function readUpTo(fd: number, maxBytes: number): Buffer {
+  const buffer = Buffer.alloc(maxBytes);
+  let offset = 0;
+  while (offset < maxBytes) {
+    const bytesRead = fs.readSync(fd, buffer, offset, maxBytes - offset, offset);
+    if (bytesRead === 0) break;
+    offset += bytesRead;
+  }
+  return buffer.subarray(0, offset);
+}
+
+/** Binary sniff on the opened descriptor (extension, then a NUL scan). */
+function isBinaryFd(fd: number, target: string): boolean {
+  if (BINARY_EXTENSIONS.has(path.extname(target).toLowerCase())) return true;
+  const sniff = readUpTo(fd, BINARY_SNIFF_BYTES);
+  for (const byte of sniff) {
+    if (byte === 0) return true;
+  }
+  return false;
 }
 
 export async function GET(req: Request) {
@@ -35,28 +93,40 @@ export async function GET(req: Request) {
   } catch (error) {
     return apiError(error instanceof Error ? error.message : 'Invalid path.', 400);
   }
-  if (!fs.existsSync(target)) return apiError('File not found.', 404);
-  const stat = fs.statSync(target);
-  if (!stat.isFile()) return apiError('Path is not a file.', 400);
-  if (stat.size > 2_000_000) return apiError('File is too large to preview.', 413);
-  try {
-    // A symlink swap between resolve and read must not turn the preview
-    // endpoint into an arbitrary-file read; re-check containment on the
-    // fully resolved path immediately before touching it.
-    assertStillInsideWorkspace(workspace, target);
-  } catch (error) {
-    return apiError(error instanceof Error ? error.message : 'Invalid path.', 400);
-  }
-  if (isBinaryFile(target)) return apiError('Binary files cannot be previewed.', 415);
 
-  let content = fs.readFileSync(target, 'utf8');
-  const truncated = content.length > 200_000;
-  if (truncated) content = `${content.slice(0, 200_000)}\n\n[preview truncated]`;
-  return json({
-    path: filePath,
-    content,
-    language: languageForPath(filePath),
-    size: stat.size,
-    truncated,
-  });
+  // Open first, then verify the descriptor: every check and byte below
+  // comes from this handle, so no path-based check can be raced by a
+  // symlink swap between validation and read.
+  let fd: number;
+  try {
+    // O_NONBLOCK so opening a fifo/device swapped in at the path cannot
+    // hang the handler; the fstat below rejects anything not a file.
+    fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  } catch {
+    return apiError('File not found.', 404);
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return apiError('Path is not a file.', 400);
+    if (stat.size > MAX_PREVIEW_BYTES) return apiError('File is too large to preview.', 413);
+    if (!openedFileInsideWorkspace(workspace, fd)) {
+      return apiError('Path resolves outside the session workspace.', 400);
+    }
+    if (isBinaryFd(fd, target)) return apiError('Binary files cannot be previewed.', 415);
+
+    // Bounded read from the opened descriptor: even if the file grows
+    // after the size check, at most the preview cap enters memory.
+    let content = readUpTo(fd, MAX_PREVIEW_BYTES).toString('utf8');
+    const truncated = content.length > 200_000;
+    if (truncated) content = `${content.slice(0, 200_000)}\n\n[preview truncated]`;
+    return json({
+      path: filePath,
+      content,
+      language: languageForPath(filePath),
+      size: stat.size,
+      truncated,
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
 }

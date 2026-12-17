@@ -57,11 +57,25 @@ describe('api helpers', () => {
     if (!bad.success) expect(bad.error.length).toBeGreaterThan(0);
   });
 
-  it('requestOrigin prefers forwarded headers', () => {
+  it('requestOrigin prefers forwarded headers only under proxy trust', () => {
     const req = new Request('http://internal/x', {
       headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'preview.example.space' },
     });
-    expect(requestOrigin(req)).toBe('https://preview.example.space');
+    const previous = process.env.FORGE_TRUST_PROXY;
+    delete process.env.FORGE_TRUST_PROXY;
+    try {
+      // Untrusted: the forwarded host is caller-controlled and ignored.
+      expect(requestOrigin(req)).toBe('http://internal');
+    } finally {
+      if (previous !== undefined) process.env.FORGE_TRUST_PROXY = previous;
+    }
+    process.env.FORGE_TRUST_PROXY = '1';
+    try {
+      expect(requestOrigin(req)).toBe('https://preview.example.space');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_TRUST_PROXY;
+      else process.env.FORGE_TRUST_PROXY = previous;
+    }
     const hostOnly = new Request('http://fallback/x', { headers: { host: 'plain.host' } });
     expect(requestOrigin(hostOnly)).toBe('http://plain.host');
     const bare = new Request('https://bare.example/y');
@@ -245,27 +259,41 @@ describe('api guard edge cases', () => {
   it('rejects requests with a malformed forwarded host', () => {
     // The origin itself does not match the request URL, so only the
     // forwarded-host branch could rescue it, and a malformed host must 403.
-    const guard = assertSameOrigin(
-      request('POST', { Origin: 'http://evil.example', 'X-Forwarded-Host': 'not a host' }),
-    );
-    expect(guard?.status).toBe(403);
+    const previous = process.env.FORGE_TRUST_PROXY;
+    process.env.FORGE_TRUST_PROXY = '1';
+    try {
+      const guard = assertSameOrigin(
+        request('POST', { Origin: 'http://evil.example', 'X-Forwarded-Host': 'not a host' }),
+      );
+      expect(guard?.status).toBe(403);
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_TRUST_PROXY;
+      else process.env.FORGE_TRUST_PROXY = previous;
+    }
   });
 
-  it('accepts a forwarded host match with and without an explicit proto', () => {
-    const withProto = assertSameOrigin(
-      request('POST', {
-        Origin: 'https://public.example',
-        'X-Forwarded-Host': 'public.example',
-        'X-Forwarded-Proto': 'https',
-      }),
-    );
-    expect(withProto).toBeNull();
-    const defaultProto = assertSameOrigin(
-      request('POST', {
-        Origin: 'http://public.example',
-        'X-Forwarded-Host': 'public.example',
-      }),
-    );
-    expect(defaultProto).toBeNull();
+  it('accepts a forwarded host match with and without an explicit proto under proxy trust', () => {
+    const previous = process.env.FORGE_TRUST_PROXY;
+    process.env.FORGE_TRUST_PROXY = '1';
+    try {
+      const withProto = assertSameOrigin(
+        request('POST', {
+          Origin: 'https://public.example',
+          'X-Forwarded-Host': 'public.example',
+          'X-Forwarded-Proto': 'https',
+        }),
+      );
+      expect(withProto).toBeNull();
+      const defaultProto = assertSameOrigin(
+        request('POST', {
+          Origin: 'http://public.example',
+          'X-Forwarded-Host': 'public.example',
+        }),
+      );
+      expect(defaultProto).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_TRUST_PROXY;
+      else process.env.FORGE_TRUST_PROXY = previous;
+    }
   });
 });

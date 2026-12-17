@@ -40,16 +40,59 @@ describe('assertSameOrigin', () => {
     expect(guard?.status).toBe(403);
   });
 
-  it('accepts the forwarded host when a proxy rewrote it', () => {
-    const guard = assertSameOrigin(
-      request('POST', {
-        Origin: 'https://forge.example.com',
-        'x-forwarded-host': 'forge.example.com',
-        'x-forwarded-proto': 'https',
-        Host: 'internal-1',
-      }),
-    );
-    expect(guard).toBeNull();
+  it('accepts the forwarded host when a proxy rewrote it and proxy trust is on', () => {
+    const previous = process.env.FORGE_TRUST_PROXY;
+    process.env.FORGE_TRUST_PROXY = '1';
+    try {
+      const guard = assertSameOrigin(
+        request('POST', {
+          Origin: 'https://forge.example.com',
+          'x-forwarded-host': 'forge.example.com',
+          'x-forwarded-proto': 'https',
+          Host: 'internal-1',
+        }),
+      );
+      expect(guard).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_TRUST_PROXY;
+      else process.env.FORGE_TRUST_PROXY = previous;
+    }
+  });
+
+  it('accepts the Host header origin when the request URL host was rewritten', () => {
+    // Next dev rewrites req.url to localhost while the browser Origin and
+    // Host header carry 127.0.0.1: the Host-derived origin must match.
+    const previous = process.env.FORGE_TRUST_PROXY;
+    delete process.env.FORGE_TRUST_PROXY;
+    try {
+      const guard = assertSameOrigin(
+        new Request('http://localhost:3000/api/sessions', {
+          method: 'POST',
+          headers: { Origin: 'http://127.0.0.1:3000', Host: '127.0.0.1:3000' },
+        }),
+      );
+      expect(guard).toBeNull();
+    } finally {
+      if (previous !== undefined) process.env.FORGE_TRUST_PROXY = previous;
+    }
+  });
+
+  it('ignores forwarded hosts when proxy trust is off', () => {
+    const previous = process.env.FORGE_TRUST_PROXY;
+    delete process.env.FORGE_TRUST_PROXY;
+    try {
+      const guard = assertSameOrigin(
+        request('POST', {
+          Origin: 'https://forge.example.com',
+          'x-forwarded-host': 'forge.example.com',
+          'x-forwarded-proto': 'https',
+          Host: 'internal-1',
+        }),
+      );
+      expect(guard?.status).toBe(403);
+    } finally {
+      if (previous !== undefined) process.env.FORGE_TRUST_PROXY = previous;
+    }
   });
 });
 
@@ -72,6 +115,16 @@ describe('request body size cap', () => {
       body: JSON.stringify({ content: 'hi' }),
     });
     expect(await safeJsonBody(req)).toEqual({ content: 'hi' });
+  });
+
+  it('caps the no-stream-body path by the measured text length', async () => {
+    const big = JSON.stringify({ content: 'x'.repeat(1_100_000) });
+    const fake = {
+      headers: new Headers(),
+      body: null,
+      text: async () => big,
+    } as unknown as Request;
+    await expect(parseJsonBody(fake)).rejects.toBeInstanceOf(BodyTooLargeError);
   });
 });
 

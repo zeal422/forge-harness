@@ -3,10 +3,20 @@
  * and redirect detection shared with the read-only classifier.
  */
 
+import { globMatchesCredential } from './bash-glob';
+import { credentialSubjectsFor, type CredentialSubject } from './bash-subjects';
+import { splitSubcommands } from './bash-words';
+
+export { splitSubcommands } from './bash-words';
+
 const BLOCKED_COMMANDS: Array<{ pattern: RegExp; reason: string }> = [
   {
+    // Both boundary classes include the closers of `$(...)`, backticks and
+    // `${...}` plus glob punctuation, so `echo $(cat .env)` (trailing),
+    // `cat $(echo "").env` and `open('.env')` (leading), and `cat .env*`
+    // or `cat *.env` (glob) cannot smuggle the filename past the pattern.
     pattern:
-      /(^|[\s/"'=<>])(\.env(?:\.|[\s/"';|&><]|$)|\.secret(?:\.|[\s/"';|&><]|$)|id_(?:rsa|dsa|ecdsa|ed25519)(?:[\s/"';|&><]|$)|[^\s"']*\.(?:pem|key)(?:[\s/"';|&><]|$)|credentials\.json)/i,
+      /(^|[\s/"'=<>})`*?{,\[])(\.env(?:\.|[\s/"';|&><)`}*?~,$\]]|$)|\.secret(?:\.|[\s/"';|&><)`}*?~,$\]]|$)|\.envrc(?:\.|[\s/"';|&><)`}*?~,$\]]|$)|id_(?:rsa|dsa|ecdsa|ed25519)(?:[\s/"';|&><)`}*?~,$\]]|$)|[^\s"']*\.(?:pem|key)(?:[\s/"';|&><)`}*?~,$\]]|$)|credentials\.json)/i,
     reason: 'Reading or modifying harness credentials is not allowed.',
   },
   {
@@ -89,6 +99,30 @@ function isCatastrophicRm(tokens: string[]): boolean {
   return operandTokens.some((token) => CATASTROPHIC_RM_TARGETS.has(token));
 }
 
+/**
+ * Whether the credential pattern matches a subject outside quoted glob
+ * characters: a match whose overlapped quoted region contains a glob
+ * character (`echo '*.env'`) is literal text, not a credential path,
+ * while quoted literal names (`cat '.env'`) still match.
+ */
+function credentialPatternMatches(subject: CredentialSubject): boolean {
+  const pattern = new RegExp(BLOCKED_COMMANDS[0]!.pattern.source, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(subject.text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const suppressed = subject.quoted.some(([qs, qe]) => {
+      const overlapStart = Math.max(start, qs);
+      const overlapEnd = Math.min(end, qe);
+      return (
+        overlapEnd > overlapStart && /[*?[{]/.test(subject.text.slice(overlapStart, overlapEnd))
+      );
+    });
+    if (!suppressed) return true;
+  }
+  return false;
+}
+
 export function isBlockedCommand(command: string): string | null {
   // Newlines are command separators for bash but `$`-anchored regexes never
   // see them, so detection runs against a normalized single-line form.
@@ -96,7 +130,24 @@ export function isBlockedCommand(command: string): string | null {
   if (FORK_BOMB_PATTERN.test(normalized)) {
     return 'Fork bombs are blocked.';
   }
-  for (const blocked of BLOCKED_COMMANDS) {
+  // The credential pattern (first entry) runs against dequoted subjects
+  // so quote-splitting and backslash escapes cannot hide the filename.
+  // Subjects are split from the raw command before dequoting (inside
+  // credentialSubjectsFor), so quoted separators stay inside their
+  // arguments instead of becoming fake subcommands; backslash-newline
+  // continuations still join words when each part is dequoted.
+  const credentialSubjects = credentialSubjectsFor(command);
+  for (const [index, blocked] of BLOCKED_COMMANDS.entries()) {
+    if (index === 0) {
+      if (
+        credentialSubjects.some(
+          (subject) => credentialPatternMatches(subject) || globMatchesCredential(subject.masked),
+        )
+      ) {
+        return blocked.reason;
+      }
+      continue;
+    }
     if (blocked.pattern.test(normalized)) return blocked.reason;
   }
   for (const part of splitSubcommands(normalized)) {
@@ -105,52 +156,6 @@ export function isBlockedCommand(command: string): string | null {
     }
   }
   return null;
-}
-
-/**
- * Splits a compound command into subcommands on `&&`, `||`, `;`, `|`, `&` and
- * newlines, respecting quoting. Command substitutions are not parsed, so a
- * split inside `$(...)` or backticks can produce conservative garbage parts;
- * classification falls back to "execute" for those, which is the safe
- * direction.
- */
-export function splitSubcommands(command: string): string[] {
-  const parts: string[] = [];
-  let current = '';
-  let quote: string | null = null;
-
-  for (let i = 0; i < command.length; i += 1) {
-    const char = command[i]!;
-    if (quote) {
-      current += char;
-      if (char === quote) {
-        quote = null;
-      } else if (quote === '"' && char === '\\' && i + 1 < command.length) {
-        current += command[i + 1]!;
-        i += 1;
-      }
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      quote = char;
-      current += char;
-      continue;
-    }
-    if (char === '\\' && i + 1 < command.length) {
-      current += char + command[i + 1]!;
-      i += 1;
-      continue;
-    }
-    if (char === '\n' || char === ';' || char === '&' || char === '|') {
-      parts.push(current);
-      current = '';
-      if ((char === '&' || char === '|') && command[i + 1] === char) i += 1;
-      continue;
-    }
-    current += char;
-  }
-  parts.push(current);
-  return parts;
 }
 
 /**

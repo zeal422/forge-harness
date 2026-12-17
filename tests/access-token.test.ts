@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearLoginAttempts,
+  cookieFlags,
   hasValidAccessToken,
   loginAttemptsExceeded,
   recordLoginAttempt,
@@ -10,6 +11,30 @@ import {
 
 afterEach(() => {
   delete process.env.FORGE_ACCESS_TOKEN;
+  delete process.env.FORGE_TRUST_PROXY;
+});
+
+describe('cookieFlags', () => {
+  it('ignores a spoofed forwarded proto without proxy trust', () => {
+    delete process.env.FORGE_TRUST_PROXY;
+    const req = new Request('http://localhost:3000/login', {
+      headers: { 'x-forwarded-proto': 'https' },
+    });
+    expect(cookieFlags(req)).not.toContain('Secure');
+  });
+
+  it('honors the forwarded proto under proxy trust', () => {
+    process.env.FORGE_TRUST_PROXY = '1';
+    const req = new Request('http://localhost:3000/login', {
+      headers: { 'x-forwarded-proto': 'https' },
+    });
+    expect(cookieFlags(req)).toContain('Secure');
+  });
+
+  it('marks Secure from the request URL scheme alone', () => {
+    const req = new Request('https://forge.example.com/login');
+    expect(cookieFlags(req)).toContain('Secure');
+  });
 });
 
 describe('access token helpers', () => {
@@ -105,5 +130,14 @@ describe('login rate limiter', () => {
     expect(loginAttemptsExceeded('fresh-0', 70_000).exceeded).toBe(false);
     for (let index = 0; index < 10; index += 1) recordLoginAttempt('fresh-0', 70_000 + index);
     expect(loginAttemptsExceeded('fresh-0', 70_500).exceeded).toBe(true);
+  });
+
+  it('bounds the bucket map past the cap while keeping the global budget', () => {
+    for (let index = 0; index < 10_003; index += 1) {
+      recordLoginAttempt(`flood-${index}`, index * 20);
+    }
+    // The global bucket survived eviction: every caller still trips it.
+    expect(loginAttemptsExceeded('flood-0', 200_040).exceeded).toBe(true);
+    expect(loginAttemptsExceeded('never-seen', 200_040).exceeded).toBe(true);
   });
 });

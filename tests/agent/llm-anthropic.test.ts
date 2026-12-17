@@ -299,4 +299,50 @@ describe('request shaping and stream resilience', () => {
     expect(seenHeaders!.get('Authorization')).toBe('Bearer oauth-token-123');
     expect(seenHeaders!.get('x-api-key')).toBeNull();
   });
+
+  it('overwrites usage on repeated message_start and message_delta frames', async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        { type: 'message_start', message: { usage: { input_tokens: 10 } } },
+        { type: 'message_start', message: { usage: { input_tokens: 12 } } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hi' } },
+        { type: 'message_delta', delta: {}, usage: { output_tokens: 5 } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 9 } },
+        { type: 'message_stop' },
+      ]),
+    );
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    const usage = chunks.find((chunk) => chunk.type === 'usage');
+    expect(usage).toEqual({
+      type: 'usage',
+      usage: { promptTokens: 12, completionTokens: 9, totalTokens: 21 },
+    });
+  });
+
+  it('reports the estimated prompt tokens as the fallback total', async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hi' } },
+        { type: 'message_stop' },
+      ]),
+    );
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    const usage = chunks.find((chunk) => chunk.type === 'usage');
+    expect(usage?.type).toBe('usage');
+    if (usage?.type === 'usage') {
+      expect(usage.usage.promptTokens).toBeGreaterThan(0);
+      expect(usage.usage.completionTokens).toBe(0);
+      expect(usage.usage.totalTokens).toBe(usage.usage.promptTokens);
+    }
+  });
 });

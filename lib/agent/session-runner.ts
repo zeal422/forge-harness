@@ -2,18 +2,25 @@ import { randomUUID } from 'node:crypto';
 import { loadForgeConfig } from '../config';
 import { getStore, resolveDataDir, type HarnessStore } from '../db';
 import { isVercelDeployment } from '../deploy-target';
-import type { PermissionMode, SessionDetail } from '../types';
+import type { ApprovalRequest, PermissionMode, SessionDetail } from '../types';
 import { getWorkspacePath } from '../workspace';
 import { errorMessage } from '../utils';
 import { collectPermissionRules } from './permissions';
 import type { LLMClient } from './types';
 import { runAgentLoop, type RunResult } from './loop';
 import { createSubagentRunner } from './subagent';
-import { BackgroundTaskQueue, MAX_BACKGROUND_SUBAGENTS, type FinishedSubagent } from './background';
+import {
+  BackgroundTaskQueue,
+  combineAbortSignals,
+  deliverLateBackgroundResults,
+  MAX_BACKGROUND_SUBAGENTS,
+} from './background';
+
+export { formatLateSubagentResult } from './background';
 import { getRunRegistry, type RunRegistry } from './run-registry';
-import { collectConfiguredSecrets, redactText } from '../security/redact';
+import { collectConfiguredSecrets } from '../security/redact';
 import type { AgentEvent } from './types';
-import { runBash } from '../tools/bash';
+import { runSetupPhase } from './setup-phase';
 import { createMcpToolset, type McpToolset } from '../tools/mcp';
 import { createLLMClientFor } from '../providers/llm-factory';
 import { loadCustomAgents } from './agents';
@@ -49,53 +56,6 @@ function failedRun(runId: string): RunResult {
     durationMs: 0,
     costUsd: 0,
   };
-}
-
-/** Runs forge.json sandbox.setup commands unsandboxed before the agent loop. */
-async function runSetupPhase(
-  commands: readonly string[],
-  workspace: string,
-  dataDir: string,
-  signal: AbortSignal,
-  emit: (event: AgentEvent) => void,
-  secrets: ReadonlyArray<string>,
-): Promise<void> {
-  for (const command of commands) {
-    // The command line is echoed to the UI twice (before and after the run);
-    // a secret pasted into a forge.json setup line must not survive either
-    // echo. The raw command still runs — only displayed forms are masked.
-    const safeCommand = redactText(command, { secrets });
-    emit({ type: 'subagent_log', callId: 'setup', message: `$ ${safeCommand}` });
-    try {
-      // Setup output reaches subagent_log events and the persisted bash log
-      // without passing the tool choke point, so it redacts here like every
-      // other runBash call.
-      const result = await runBash({
-        command,
-        workspace,
-        dataDir,
-        signal,
-        timeoutMs: 300_000,
-        secrets,
-      });
-      const summary = [
-        `$ ${safeCommand}`,
-        result.stdout,
-        result.stderr,
-        `[setup exit code: ${result.exitCode}]`,
-      ]
-        .filter((part) => part && part.trim())
-        .join('\n');
-      emit({ type: 'subagent_log', callId: 'setup', message: summary.slice(0, 4000) });
-    } catch (error) {
-      const message = errorMessage(error);
-      emit({
-        type: 'subagent_log',
-        callId: 'setup',
-        message: `Setup command failed (the run continues): ${message}`,
-      });
-    }
-  }
 }
 
 export async function startSessionRun(options: StartRunOptions): Promise<RunResult> {
@@ -148,6 +108,8 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
   // are always torn down below, so concurrent runs cannot leak tools into
   // each other and a throw mid-setup can never leave the session locked.
   let mcp: McpToolset | null = null;
+  // Exactly one terminal event per claimed run, including pre-loop throws.
+  let completionEmitted = false;
   const finishRun = (status: 'completed' | 'error' | 'aborted') => {
     const leftover = registry.finish(options.sessionId, status);
     // Steering queued after the loop's final drain persists to the
@@ -246,6 +208,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     } catch (error) {
       const message = errorMessage(error);
       emit({ type: 'error', message, fatal: true });
+      completionEmitted = true;
       emit({
         type: 'run_completed',
         status: 'error',
@@ -276,7 +239,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     }
 
     const backgroundTasks = new BackgroundTaskQueue();
-    const runSubagentImpl = createSubagentRunner({
+    const subagentBase = {
       sessionId: options.sessionId,
       llm,
       model,
@@ -285,7 +248,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       dataDir,
       signal,
       emit,
-      requestApproval: (request, approvalSignal) =>
+      requestApproval: (request: ApprovalRequest, approvalSignal: AbortSignal) =>
         registry.requestApproval(options.sessionId, request, approvalSignal),
       allowedTools: run.allowedTools,
       permissionRules,
@@ -294,9 +257,16 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       sandbox: sandboxPolicy,
       agents: customAgents.agents,
       secrets: getConfiguredSecrets,
-    });
+    };
+    const runSubagentImpl = createSubagentRunner(subagentBase);
 
     const result = await runAgentLoop({
+      // The claimed run id is the loop run id: run_started, fallback call
+      // ids and the returned result all correlate with the claim owner.
+      runId,
+      // The runner emits run_completed after late background delivery so
+      // the terminal event never precedes synthetic transcript messages.
+      emitRunCompleted: false,
       sessionId: options.sessionId,
       prompt: options.prompt,
       promptImages: options.images,
@@ -330,8 +300,14 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       backgroundSubagents: backgroundTasks,
       runSubagent: async ({ description, prompt, maxTurns, background, agent }) => {
         if (background) {
-          const ok = backgroundTasks.start(description, () =>
-            runSubagentImpl({ description, prompt, maxTurns, agent }),
+          const ok = backgroundTasks.start(description, (taskSignal) =>
+            // Per-task runner on a combined signal: the parent abort stops
+            // it like the shared runner, and cancelling the task at run
+            // end stops only this detached subagent.
+            createSubagentRunner({
+              ...subagentBase,
+              signal: combineAbortSignals([signal, taskSignal]),
+            })({ description, prompt, maxTurns, agent }),
           );
           if (!ok) {
             return `Background subagent limit reached (${MAX_BACKGROUND_SUBAGENTS} concurrent). Run this one in the foreground instead.`;
@@ -352,25 +328,35 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       secrets: getConfiguredSecrets,
     });
 
-    // Background subagents that outlived the loop deliver their results as
-    // transcript messages so nothing the user asked for silently vanishes.
-    if (backgroundTasks.size > 0) {
-      try {
-        const late = await backgroundTasks.waitAll(30_000, signal);
-        for (const task of late) {
-          const body = formatLateSubagentResult(task);
-          // This lands verbatim in the persisted transcript, so it gets the
-          // same redaction contract as a tool result before the store or UI
-          // ever sees it.
-          const safe = redactText(body, { secrets: getConfiguredSecrets() });
-          store.appendMessage(options.sessionId, 'user', safe);
-          emit({ type: 'user_message', messageId: null, content: safe, synthetic: true });
-        }
-      } catch {
-        // The abort signal fired; results die with the run.
-      }
-    }
+    // Late background results (redacted, persisted, then emitted) all land
+    // before run_completed below; tasks outliving the grace window are
+    // cancelled there so nothing runs on against the released session.
+    await deliverLateBackgroundResults({
+      tasks: backgroundTasks,
+      sessionId: options.sessionId,
+      signal,
+      secrets: getConfiguredSecrets,
+      appendUserMessage: (content) => {
+        store.appendMessage(options.sessionId, 'user', content);
+      },
+      emit,
+      // Pending tasks being cancelled must not leave an MCP server call
+      // running against the workspace after the claim releases.
+      onCancelPending: () => mcp?.dispose(),
+    });
 
+    completionEmitted = true;
+    emit({
+      type: 'run_completed',
+      status: result.status,
+      stats: {
+        usage: result.usage,
+        toolCalls: result.toolCalls,
+        turns: result.turns,
+        durationMs: result.durationMs,
+        costUsd: result.costUsd,
+      },
+    });
     finishRun(
       result.status === 'error' ? 'error' : result.status === 'aborted' ? 'aborted' : 'completed',
     );
@@ -385,6 +371,25 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     } catch {
       // The client may be gone; the registry cleanup below still runs.
     }
+    if (!completionEmitted) {
+      completionEmitted = true;
+      try {
+        emit({
+          type: 'run_completed',
+          status: 'error',
+          error: message,
+          stats: {
+            usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+            toolCalls: 0,
+            turns: 0,
+            durationMs: 0,
+            costUsd: 0,
+          },
+        });
+      } catch {
+        // The client may be gone; the registry cleanup below still runs.
+      }
+    }
     finishRun('error');
     return failedRun(run.runId);
   }
@@ -392,12 +397,6 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
 
 export function abortSessionRun(sessionId: string, runId?: string): boolean {
   return getRunRegistry().abort(sessionId, runId);
-}
-
-export function formatLateSubagentResult(task: FinishedSubagent): string {
-  return task.ok
-    ? `[Background subagent completed] ${task.description}\n\n${task.result.slice(0, 20_000)}`
-    : `[Background subagent failed] ${task.description}\n\n${task.result.slice(0, 4_000)}`;
 }
 
 export function isSessionRunning(sessionId: string): boolean {

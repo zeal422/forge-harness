@@ -10,17 +10,34 @@ const SNAPSHOT_LIMIT = 100;
 export function addSnapshot(db: DatabaseSync, input: AddSnapshotInput): SnapshotRecord {
   const id = randomUUID();
   const timestamp = now();
-  db.prepare(
-    'INSERT INTO snapshots (id, session_id, message_id, files_json, created_at) VALUES (?, ?, ?, ?, ?)',
-  ).run(id, input.sessionId, input.messageId, JSON.stringify(input.files), timestamp);
+  // Insert and prune in one transaction so a crash cannot leave the
+  // history over the bound (or pruned without the new row landing).
+  // Joins a caller-owned transaction instead of nesting a BEGIN.
+  const ownTransaction = !db.isTransaction;
+  if (ownTransaction) db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      'INSERT INTO snapshots (id, session_id, message_id, files_json, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(id, input.sessionId, input.messageId, JSON.stringify(input.files), timestamp);
 
-  const stale = db
-    .prepare(
-      `SELECT id FROM snapshots WHERE session_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET ${SNAPSHOT_LIMIT}`,
-    )
-    .all(input.sessionId) as unknown as Array<{ id: string }>;
-  for (const row of stale) {
-    db.prepare('DELETE FROM snapshots WHERE id = ?').run(row.id);
+    const stale = db
+      .prepare(
+        `SELECT id FROM snapshots WHERE session_id = ? ORDER BY rowid DESC LIMIT -1 OFFSET ${SNAPSHOT_LIMIT}`,
+      )
+      .all(input.sessionId) as unknown as Array<{ id: string }>;
+    for (const row of stale) {
+      db.prepare('DELETE FROM snapshots WHERE id = ?').run(row.id);
+    }
+    if (ownTransaction) db.exec('COMMIT');
+  } catch (error) {
+    if (ownTransaction && db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Preserve the original error below.
+      }
+    }
+    throw error;
   }
 
   return {

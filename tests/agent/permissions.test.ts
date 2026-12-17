@@ -391,6 +391,20 @@ describe('collectPermissionRules', () => {
     ]);
   });
 
+  it('normalizes a project rule sessionId to null so session deletion cannot cascade it', () => {
+    const session = store.createSession();
+    const rule = store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'ls *',
+      effect: 'allow',
+      scope: 'project',
+      sessionId: session.id,
+    });
+    expect(rule.sessionId).toBeNull();
+    store.deleteSession(session.id);
+    expect(store.listPermissionRules().map((entry) => entry.pattern)).toContain('ls *');
+  });
+
   it('returns an empty list without config or stored rules', () => {
     const session = store.createSession();
     expect(collectPermissionRules(workspace, store, session.id)).toEqual([]);

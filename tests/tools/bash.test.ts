@@ -222,6 +222,13 @@ describe('bash subcommand analysis', () => {
     ]);
     expect(splitSubcommands("echo 'a;b' && ls")).toEqual(["echo 'a;b' ", ' ls']);
     expect(splitSubcommands('echo a\\;b')).toEqual(['echo a\\;b']);
+    expect(splitSubcommands("echo $'a\\';b' && ls")).toEqual(["echo $'a\\';b' ", ' ls']);
+    expect(splitSubcommands('echo hi # comment; ls')).toEqual(['echo hi ']);
+    expect(splitSubcommands('cat x 2>&1 && ls')).toEqual(['cat x 2>&1 ', ' ls']);
+    expect(splitSubcommands('echo hi # c\nls')).toEqual(['echo hi ', 'ls']);
+    expect(splitSubcommands('cat .@(env|secret) && ls')).toEqual(['cat .@(env|secret) ', ' ls']);
+    expect(splitSubcommands('echo x\\ #$(cat .env)')).toEqual(['echo x\\ #$(cat .env)']);
+    expect(splitSubcommands('echo \\(#$(cat .env)')).toEqual(['echo \\(#$(cat .env)']);
     expect(splitSubcommands('wait &')).toEqual(['wait ', '']);
   });
 

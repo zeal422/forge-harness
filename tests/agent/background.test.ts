@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { BackgroundTaskQueue, MAX_BACKGROUND_SUBAGENTS } from '@/lib/agent/background';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  BackgroundTaskQueue,
+  combineAbortSignals,
+  deliverLateBackgroundResults,
+  MAX_BACKGROUND_SUBAGENTS,
+} from '@/lib/agent/background';
 
 describe('BackgroundTaskQueue', () => {
   it('reports started tasks and delivers their results through drainFinished', async () => {
@@ -91,6 +96,179 @@ describe('BackgroundTaskQueue', () => {
   it('waitAll with no tasks returns immediately', async () => {
     const queue = new BackgroundTaskQueue();
     expect(await queue.waitAll(10)).toEqual([]);
+  });
+
+  it('cancelAll aborts the signal handed to running tasks', async () => {
+    const queue = new BackgroundTaskQueue();
+    let seenSignal: AbortSignal | undefined;
+    queue.start('long task', (signal) => {
+      seenSignal = signal;
+      return new Promise<string>((resolve) => {
+        signal.addEventListener('abort', () => resolve('stopped'), { once: true });
+      });
+    });
+    expect(queue.pendingDescriptions).toEqual(['long task']);
+    queue.cancelAll();
+    expect(seenSignal?.aborted).toBe(true);
+    const results = await queue.waitAll(1000);
+    expect(results).toEqual([{ description: 'long task', ok: true, result: 'stopped' }]);
+    expect(queue.size).toBe(0);
+    expect(queue.pendingDescriptions).toEqual([]);
+  });
+});
+
+describe('deliverLateBackgroundResults cancel grace', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('preserves output settled during the cancel grace, labelled cancelled', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start(
+      'slow task',
+      (signal) =>
+        new Promise<string>((resolve) => {
+          signal.addEventListener('abort', () => resolve('partial findings'), { once: true });
+        }),
+    );
+    const appended: string[] = [];
+    const promise = deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => [],
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    await promise;
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toContain('[Background subagent failed] slow task');
+    expect(appended[0]).toContain('Cancelled after exceeding the post-run grace period');
+    expect(appended[0]).toContain('partial findings');
+  });
+
+  it('notes tasks still pending after the cancel grace expires', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start('stuck task', () => new Promise<string>(() => {}));
+    const appended: string[] = [];
+    const promise = deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => [],
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(36_000);
+    await promise;
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toContain('[Background subagent failed] stuck task');
+    expect(appended[0]).toContain('Cancelled: still running 30 seconds');
+  });
+
+  it('preserves failure output from a task settled during the cancel grace', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start(
+      'failing task',
+      (signal) =>
+        new Promise<string>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('real failure detail')), {
+            once: true,
+          });
+        }),
+    );
+    const appended: string[] = [];
+    const promise = deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => [],
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    await promise;
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toContain('[Background subagent failed] failing task');
+    expect(appended[0]).toContain('real failure detail');
+    expect(appended[0]).not.toContain('Cancelled: still running 30 seconds');
+  });
+
+  it('delivers duplicate-description tasks by record, not by name', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start(
+      'dup',
+      (signal) =>
+        new Promise<string>((resolve) => {
+          signal.addEventListener('abort', () => resolve('partial findings'), { once: true });
+        }),
+    );
+    queue.start('dup', () => new Promise<string>(() => {}));
+    const appended: string[] = [];
+    const promise = deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => [],
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(36_000);
+    await promise;
+    expect(appended).toHaveLength(2);
+    expect(appended[0]).toContain('[Background subagent failed] dup');
+    expect(appended[0]).toContain('partial findings');
+    expect(appended[1]).toContain('[Background subagent failed] dup');
+    expect(appended[1]).toContain('Cancelled: still running 30 seconds');
+    expect(appended[1]).not.toContain('partial findings');
+  });
+
+  it('keeps delivering after an emit throws', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start('one', async () => 'first done');
+    queue.start('two', async () => 'second done');
+    const appended: string[] = [];
+    let emitCalls = 0;
+    await deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => [],
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => {
+        emitCalls += 1;
+        if (emitCalls === 1) throw new Error('client gone');
+      },
+    });
+    expect(appended).toHaveLength(2);
+    expect(emitCalls).toBe(2);
+  });
+});
+
+describe('combineAbortSignals fallback', () => {
+  it('combines manually when AbortSignal.any is unavailable', () => {
+    const original = (AbortSignal as unknown as { any?: unknown }).any;
+    try {
+      (AbortSignal as unknown as { any?: unknown }).any = undefined;
+      const first = new AbortController();
+      const second = new AbortController();
+      const combined = combineAbortSignals([first.signal, second.signal]);
+      expect(combined.aborted).toBe(false);
+      second.abort();
+      expect(combined.aborted).toBe(true);
+      const already = new AbortController();
+      already.abort();
+      expect(combineAbortSignals([already.signal]).aborted).toBe(true);
+      expect(combineAbortSignals([]).aborted).toBe(false);
+    } finally {
+      (AbortSignal as unknown as { any?: unknown }).any = original;
+    }
   });
 });
 

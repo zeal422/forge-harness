@@ -44,6 +44,7 @@ lib/agent
   ├── session-runner.ts wires a session id to a provider LLM client, loads
   │                     forge.json (MCP, hooks, sandbox, smallModel), runs the
   │                     setup phase, flushes late background results
+  ├── setup-phase.ts    forge.json sandbox setup commands before the loop
   ├── hooks.ts          HTTP hooks (preToolUse / postToolUse / runEnd)
   ├── snapshots.ts      workspace capture/diff/restore for rewind
   ├── background.ts     background subagent queue (max 3)

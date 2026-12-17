@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import { proxiesAreTrusted } from './access-token';
 import { getBootId, isVercelDeployment } from './deploy-target';
 
 /** Hard cap for JSON request bodies; anything larger is rejected unread. */
@@ -58,6 +59,12 @@ export async function parseJsonBody(
     raw = text;
   } else {
     raw = await req.text();
+    // No readable stream to count while streaming (unusual runtimes), so
+    // the declared-length check above is the only up-front guard; enforce
+    // the same cap on what arrived before parsing continues.
+    if (new TextEncoder().encode(raw).length > maxBytes) {
+      throw new BodyTooLargeError(maxBytes);
+    }
   }
   let parsed: unknown;
   try {
@@ -104,8 +111,11 @@ export function assertSameOrigin(req: Request): Response | null {
   const origin = req.headers.get('origin');
   if (!origin) return null;
   let expected: string;
+  let urlProtocol = 'http:';
   try {
-    expected = new URL(req.url).origin;
+    const parsed = new URL(req.url);
+    expected = parsed.origin;
+    urlProtocol = parsed.protocol;
   } catch {
     return null;
   }
@@ -115,13 +125,30 @@ export function assertSameOrigin(req: Request): Response | null {
   } catch {
     return apiError('Invalid Origin header.', 403);
   }
+  // Next dev rewrites the request URL host to localhost while a browser
+  // opened via 127.0.0.1 keeps that Origin. The Host header carries the
+  // host the browser actually used (browsers cannot forge it cross-origin),
+  // so it is an equally strong expected origin without trusting forwarded
+  // headers.
+  let hostOrigin: string | null = null;
+  const hostHeader = req.headers.get('host');
+  if (hostHeader) {
+    try {
+      hostOrigin = new URL(`${urlProtocol}//${hostHeader}`).origin;
+    } catch {
+      hostOrigin = null;
+    }
+  }
   const matches =
     received === expected ||
+    received === hostOrigin ||
     // Proxies in front of the app commonly rewrite the host; the forwarded
-    // host (if any) is trusted the same way requestOrigin trusts it. Browsers
-    // refuse to set X-Forwarded-Host themselves, so this fallback only
-    // widens the check for traffic that already passed a proxy.
-    (req.headers.get('x-forwarded-host') !== null &&
+    // host (if any) is trusted the same way requestOrigin trusts it, and
+    // only when the operator opted into proxy trust (FORGE_TRUST_PROXY).
+    // Without that opt-in the headers are client-controlled on a direct
+    // bind and must not widen the same-origin check.
+    (proxiesAreTrusted() &&
+      req.headers.get('x-forwarded-host') !== null &&
       (() => {
         try {
           return (
@@ -143,9 +170,14 @@ export function assertSameOrigin(req: Request): Response | null {
 }
 
 export function requestOrigin(req: Request): string {
-  const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  // Forwarded proto/host are only honored under proxy trust: on a direct
+  // bind they are caller-controlled, and an OAuth redirect_uri built from
+  // them could be pointed at an attacker-chosen origin.
+  const trusted = proxiesAreTrusted();
+  const proto = trusted ? req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() : undefined;
   const host =
-    req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() ?? req.headers.get('host');
+    (trusted ? req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() : undefined) ??
+    req.headers.get('host');
   if (proto && host) return `${proto}://${host}`;
   if (host) {
     const secure = req.url.startsWith('https:') || proto === 'https';

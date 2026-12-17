@@ -18,7 +18,7 @@ describe('normalizeImportedSessionFields', () => {
     expect(result.systemPrompt).toHaveLength(20_000);
   });
 
-  it('keeps local metadata unchanged and the local mode', () => {
+  it('caps local metadata to the same schema maxima and keeps the local mode', () => {
     const result = normalizeImportedSessionFields(
       {
         model: 'm'.repeat(200),
@@ -28,10 +28,10 @@ describe('normalizeImportedSessionFields', () => {
       },
       false,
     );
-    expect(result.model).toHaveLength(200);
-    expect(result.providerId).toHaveLength(100);
+    expect(result.model).toHaveLength(120);
+    expect(result.providerId).toHaveLength(60);
     expect(result.permissionMode).toBe('plan');
-    expect(result.systemPrompt).toHaveLength(21_000);
+    expect(result.systemPrompt).toHaveLength(20_000);
   });
 
   it('drops blank or non-string model and provider in both deployments', () => {

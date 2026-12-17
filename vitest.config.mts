@@ -19,7 +19,6 @@ export default defineConfig({
         'lib/**/*.d.ts',
         'lib/agent/types.ts',
         'lib/client/types.ts',
-        'lib/client/hooks.ts',
         // Pure re-export barrel: no statements of its own, so v8 reports a
         // misleading 0% row for it.
         'lib/tools/bash-classify.ts',

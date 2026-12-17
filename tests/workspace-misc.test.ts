@@ -13,7 +13,10 @@ import {
   resolveWorkspacesRoot,
   WorkspaceError,
 } from '@/lib/workspace';
+import { execFileSync } from 'node:child_process';
 import { EMPTY_STATS } from '@/lib/types';
+import { getStore } from '@/lib/db';
+import { GET as getWorkspaceFile } from '@/app/api/workspace/file/route';
 import { ProviderError } from '@/lib/providers/types';
 import { cx } from '@/lib/utils';
 
@@ -347,5 +350,86 @@ describe('buildWorkspaceTree depth zero', () => {
     const tree = buildWorkspaceTree(workspace, { maxDepth: 0 });
     expect(tree.name).toBe('workspace');
     expect(tree.children ?? []).toEqual([]);
+  });
+});
+
+describe('workspace file preview (opened-descriptor containment)', () => {
+  function previewRequest(sessionId: string, filePath: string): Request {
+    const params = new URLSearchParams({ sessionId, path: filePath });
+    return new Request(`http://localhost:3000/api/workspace/file?${params}`);
+  }
+
+  it('previews a regular workspace file with its opened size', async () => {
+    const session = getStore().createSession();
+    const dir = getWorkspacePath(session.id);
+    fs.writeFileSync(path.join(dir, 'hello.txt'), 'preview body');
+    const response = await getWorkspaceFile(previewRequest(session.id, 'hello.txt'));
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { content: string; size: number };
+    expect(body.content).toBe('preview body');
+    expect(body.size).toBe('preview body'.length);
+  });
+
+  it('refuses a symlink that resolves outside the workspace', async () => {
+    const session = getStore().createSession();
+    const dir = getWorkspacePath(session.id);
+    const outside = path.join(root, 'outside.txt');
+    fs.writeFileSync(outside, 'outside secret');
+    fs.symlinkSync(outside, path.join(dir, 'escape.txt'));
+    const response = await getWorkspaceFile(previewRequest(session.id, 'escape.txt'));
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining('resolves outside the session workspace'),
+    });
+  });
+
+  it('allows a symlink that resolves inside the workspace', async () => {
+    const session = getStore().createSession();
+    const dir = getWorkspacePath(session.id);
+    fs.writeFileSync(path.join(dir, 'real.txt'), 'inside body');
+    fs.symlinkSync(path.join(dir, 'real.txt'), path.join(dir, 'alias.txt'));
+    const response = await getWorkspaceFile(previewRequest(session.id, 'alias.txt'));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ content: 'inside body' });
+  });
+
+  it('loops over short reads until the preview cap or EOF', async () => {
+    const session = getStore().createSession();
+    const dir = getWorkspacePath(session.id);
+    const body = 'x'.repeat(50_000);
+    fs.writeFileSync(path.join(dir, 'big.txt'), body);
+    const original = fs.readSync as unknown as (
+      fd: number,
+      buffer: Buffer,
+      offset: number,
+      length: number,
+      pos: number,
+    ) => number;
+    const spy = vi
+      .spyOn(fs, 'readSync')
+      .mockImplementation(((
+        fd: number,
+        buffer: Buffer,
+        offset: number,
+        length: number,
+        pos: number,
+      ) => original(fd, buffer, offset, Math.min(length, 777), pos)) as typeof fs.readSync);
+    try {
+      const response = await getWorkspaceFile(previewRequest(session.id, 'big.txt'));
+      expect(response.status).toBe(200);
+      const payload = (await response.json()) as { content: string; size: number };
+      expect(payload.content).toBe(body);
+      expect(payload.size).toBe(body.length);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('rejects a fifo instead of blocking on open', async () => {
+    const session = getStore().createSession();
+    const dir = getWorkspacePath(session.id);
+    execFileSync('mkfifo', [path.join(dir, 'pipe')]);
+    const response = await getWorkspaceFile(previewRequest(session.id, 'pipe'));
+    expect(response.status).toBe(400);
   });
 });

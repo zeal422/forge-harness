@@ -6,16 +6,20 @@ import type { ToolRow } from '../rows';
 import type { AddToolCallInput, UpdateToolCallInput } from '../types';
 
 export function addToolCall(db: DatabaseSync, input: AddToolCallInput): ToolCallRecord {
-  const id = input.id || randomUUID();
+  const requestedId = input.id || randomUUID();
   const timestamp = now();
   const status = input.status ?? 'running';
   // Some providers emit duplicate tool-call ids; the second insert must not
-  // abort the run with a PRIMARY KEY constraint error, so ignore it.
-  db.prepare(
+  // abort the run with a PRIMARY KEY constraint error. The duplicate gets
+  // a suffixed row id of its own so its updates cannot overwrite the first
+  // call's row, and the returned record always names the row just written.
+  const insert = db.prepare(
     `INSERT INTO tool_calls (id, session_id, message_id, tool, args_json, status, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO NOTHING`,
-  ).run(
+  );
+  let id = requestedId;
+  let inserted = insert.run(
     id,
     input.sessionId,
     input.messageId,
@@ -25,6 +29,19 @@ export function addToolCall(db: DatabaseSync, input: AddToolCallInput): ToolCall
     timestamp,
     timestamp,
   );
+  for (let attempt = 2; Number(inserted.changes) === 0; attempt += 1) {
+    id = `${requestedId}#${attempt}`;
+    inserted = insert.run(
+      id,
+      input.sessionId,
+      input.messageId,
+      input.tool,
+      JSON.stringify(input.args ?? {}),
+      status,
+      timestamp,
+      timestamp,
+    );
+  }
   return {
     id,
     messageId: input.messageId,

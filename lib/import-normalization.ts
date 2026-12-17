@@ -1,10 +1,11 @@
 import type { PermissionMode } from './types';
 
 /**
- * Deployment-specific normalization for imported session metadata. Hosted
- * imports are capped to the hosted schema maxima and forced to `auto`;
- * local imports keep values unchanged. Pure field selection: request
- * parsing, validation, and persistence stay in the import route.
+ * Deployment-specific normalization for imported session metadata. Field
+ * lengths are capped to the session schema maxima on every deployment
+ * (the same bounds the create route enforces), and hosted imports are
+ * additionally forced to `auto`. Pure field selection: request parsing,
+ * validation, and persistence stay in the import route.
  */
 export function normalizeImportedSessionFields(
   sessionPart: Record<string, unknown>,
@@ -24,8 +25,8 @@ export function normalizeImportedSessionFields(
       ? sessionPart.providerId
       : undefined;
   return {
-    model: hosted ? model?.slice(0, 120) : model,
-    providerId: hosted ? providerId?.slice(0, 60) : providerId,
+    model: model?.slice(0, 120),
+    providerId: providerId?.slice(0, 60),
     permissionMode: hosted
       ? 'auto'
       : typeof sessionPart.permissionMode === 'string' &&
@@ -34,9 +35,7 @@ export function normalizeImportedSessionFields(
         : undefined,
     systemPrompt:
       typeof sessionPart.systemPrompt === 'string'
-        ? hosted
-          ? sessionPart.systemPrompt.slice(0, 20_000)
-          : sessionPart.systemPrompt
+        ? sessionPart.systemPrompt.slice(0, 20_000)
         : null,
   };
 }

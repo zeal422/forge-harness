@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { apiError, assertSameOrigin, json, parseJsonBody, validate } from '@/lib/api';
+import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { isSessionRunning } from '@/lib/agent/session-runner';
 import { restoreSnapshotFiles } from '@/lib/agent/snapshots';
 import { getStore } from '@/lib/db';
@@ -27,7 +27,8 @@ export async function POST(req: Request, context: RouteContext) {
   const guard = assertSameOrigin(req);
   if (guard) return guard;
   const { id } = await context.params;
-  const body = await parseJsonBody(req);
+  const body = await safeJsonBody(req);
+  if (body === null) return apiError('Request body exceeds the 1 MB limit.', 413);
   const parsed = validate(schema, body);
   if (!parsed.success) return apiError(parsed.error);
 

@@ -33,8 +33,9 @@ describe('access token auth route', () => {
     expect(cookie).not.toContain('Secure');
   });
 
-  it('adds the Secure flag when the request arrived over TLS', async () => {
+  it('adds the Secure flag for a trusted forwarded TLS proto', async () => {
     process.env.FORGE_ACCESS_TOKEN = 'correct-token';
+    process.env.FORGE_TRUST_PROXY = '1';
     const response = await postToken('correct-token', { 'x-forwarded-proto': 'https' });
     expect(response.headers.get('Set-Cookie') ?? '').toContain('Secure');
   });

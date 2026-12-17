@@ -15,6 +15,7 @@ export function useSessionHandlers({
   newSession,
   purgeScope,
   purgeRestoreRef,
+  purgeDeferredVerdicts,
   adoptCreatedScope,
   draftKey,
   drafts,
@@ -28,6 +29,7 @@ export function useSessionHandlers({
   newSession: () => Promise<string | null>;
   purgeScope: (id: string) => void;
   purgeRestoreRef: MutableRefObject<((sessionId: string) => void) | null>;
+  purgeDeferredVerdicts: (id: string) => void;
   adoptCreatedScope: (
     fromScope: string,
     toScope: string,
@@ -57,6 +59,7 @@ export function useSessionHandlers({
         if (!deleted) return;
         purgeScope(id);
         purgeRestoreRef.current?.(id);
+        purgeDeferredVerdicts(id);
         setDrafts((previous) => {
           if (!(id in previous)) return previous;
           const next = { ...previous };
@@ -65,7 +68,7 @@ export function useSessionHandlers({
         });
       });
     },
-    [deleteSession, purgeRestoreRef, purgeScope, setDrafts],
+    [deleteSession, purgeDeferredVerdicts, purgeRestoreRef, purgeScope, setDrafts],
   );
 
   const handleNewSession = useCallback(async () => {

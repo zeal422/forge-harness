@@ -3,6 +3,7 @@ import type { AgentMessage, LLMChunk, LLMClient, LLMRequest } from '../types';
 import type { ProviderPreset } from '../../providers/types';
 import {
   abortableSignal,
+  abortableSleep,
   estimatePromptTokens,
   isRetryable,
   type ProviderAuth,
@@ -167,8 +168,10 @@ export class AnthropicClient implements LLMClient {
           if (event.type === 'error') {
             throw new Error(event.error?.message ?? 'Anthropic stream error.');
           }
-          if (event.type === 'message_start') {
-            inputTokens += event.message?.usage?.input_tokens ?? 0;
+          if (event.type === 'message_start' && event.message?.usage?.input_tokens !== undefined) {
+            // Usage frames carry totals, so repeated frames overwrite
+            // instead of accumulating (a gateway may emit intermediates).
+            inputTokens = event.message.usage.input_tokens;
           }
           if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
             toolCalls.set(event.index ?? 0, {
@@ -188,7 +191,9 @@ export class AnthropicClient implements LLMClient {
             }
           }
           if (event.type === 'message_delta') {
-            outputTokens += event.usage?.output_tokens ?? 0;
+            if (event.usage?.output_tokens !== undefined) {
+              outputTokens = event.usage.output_tokens;
+            }
             if (event.delta?.stop_reason) stopReason = event.delta.stop_reason;
           }
         }
@@ -215,7 +220,7 @@ export class AnthropicClient implements LLMClient {
               : {
                   promptTokens: estimatePromptTokens(request.messages),
                   completionTokens: 0,
-                  totalTokens: 0,
+                  totalTokens: estimatePromptTokens(request.messages),
                 },
         };
         const reason =
@@ -239,7 +244,7 @@ export class AnthropicClient implements LLMClient {
         if (!isRetryable(message) || attempt >= maxAttempts || yielded) {
           throw new Error(`LLM request failed: ${message}`);
         }
-        await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** (attempt - 1)));
+        await abortableSleep(400 * 2 ** (attempt - 1), request.signal);
       } finally {
         cleanup();
       }

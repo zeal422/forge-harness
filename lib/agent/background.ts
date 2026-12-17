@@ -5,6 +5,9 @@
  * tasks, adapted to Forge's tool-result invariant (every tool_call gets a
  * synchronous tool result; the real outcome arrives as a user-role note).
  */
+import { redactText } from '../security/redact';
+import type { AgentEvent } from './types';
+
 export interface FinishedSubagent {
   description: string;
   ok: boolean;
@@ -13,27 +16,44 @@ export interface FinishedSubagent {
 
 export const MAX_BACKGROUND_SUBAGENTS = 3;
 
+interface PendingBackgroundTask {
+  promise: Promise<FinishedSubagent>;
+  controller: AbortController;
+  description: string;
+}
+
 export class BackgroundTaskQueue {
-  private pending = new Map<number, Promise<FinishedSubagent>>();
+  private pending = new Map<number, PendingBackgroundTask>();
   private nextKey = 1;
 
   /** Starts a detached run; false means the concurrency limit is reached. */
-  start(description: string, run: () => Promise<string>): boolean {
+  start(description: string, run: (signal: AbortSignal) => Promise<string>): boolean {
     if (this.pending.size >= MAX_BACKGROUND_SUBAGENTS) return false;
     const key = this.nextKey++;
-    const promise = run()
+    const controller = new AbortController();
+    const promise = run(controller.signal)
       .then((result) => ({ description, ok: true, result: result || '(no output)' }))
       .catch((error: unknown) => ({
         description,
         ok: false,
         result: error instanceof Error ? error.message : String(error ?? 'Unknown error'),
       }));
-    this.pending.set(key, promise);
+    this.pending.set(key, { promise, controller, description });
     return true;
   }
 
   get size(): number {
     return this.pending.size;
+  }
+
+  /** Descriptions of tasks still running, in start order. */
+  get pendingDescriptions(): string[] {
+    return [...this.pending.values()].map((task) => task.description);
+  }
+
+  /** Aborts every running task's signal; each loop settles at its next await. */
+  cancelAll(): void {
+    for (const task of this.pending.values()) task.controller.abort();
   }
 
   /** Sentinel for polling: distinguishes "not settled yet" from a real result. */
@@ -46,9 +66,9 @@ export class BackgroundTaskQueue {
    */
   async drainFinished(): Promise<FinishedSubagent[]> {
     const finished: FinishedSubagent[] = [];
-    for (const [key, promise] of [...this.pending]) {
+    for (const [key, task] of [...this.pending]) {
       const value = await Promise.race([
-        promise,
+        task.promise,
         Promise.resolve<typeof BackgroundTaskQueue.STILL_RUNNING | FinishedSubagent>(
           BackgroundTaskQueue.STILL_RUNNING,
         ),
@@ -70,21 +90,28 @@ export class BackgroundTaskQueue {
       });
     if (this.pending.size === 0) return results;
     try {
-      await Promise.race([Promise.allSettled([...this.pending.values()]), timeout(timeoutMs)]);
+      await Promise.race([
+        Promise.allSettled([...this.pending.values()].map((task) => task.promise)),
+        timeout(timeoutMs),
+      ]);
     } catch {
-      // Timed out; collect whatever settled and leave the rest to the signal.
+      // Timed out; collect whatever settled and leave the rest pending for
+      // the caller to cancel or keep waiting on.
     }
     if (signal?.aborted) {
       try {
-        await Promise.race([Promise.allSettled([...this.pending.values()]), timeout(timeoutMs)]);
+        await Promise.race([
+          Promise.allSettled([...this.pending.values()].map((task) => task.promise)),
+          timeout(timeoutMs),
+        ]);
       } catch {
         // Still pending after abort grace; their promises resolve once the
-        // shared signal tears the nested loop down. Report what we have.
+        // signals tear the nested loops down. Report what we have.
       }
     }
-    for (const [key, promise] of [...this.pending]) {
+    for (const [key, task] of [...this.pending]) {
       const value = await Promise.race([
-        promise,
+        task.promise,
         Promise.resolve<typeof BackgroundTaskQueue.STILL_RUNNING | FinishedSubagent>(
           BackgroundTaskQueue.STILL_RUNNING,
         ),
@@ -95,5 +122,112 @@ export class BackgroundTaskQueue {
       }
     }
     return results;
+  }
+}
+
+/** First-abort-wins signal combination (manual fallback where AbortSignal.any is absent). */
+export function combineAbortSignals(signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any(signals);
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+  return controller.signal;
+}
+
+export function formatLateSubagentResult(task: FinishedSubagent): string {
+  return task.ok
+    ? `[Background subagent completed] ${task.description}\n\n${task.result.slice(0, 20_000)}`
+    : `[Background subagent failed] ${task.description}\n\n${task.result.slice(0, 4_000)}`;
+}
+
+/**
+ * Post-loop delivery of background results that outlived the parent turn:
+ * each result is redacted, persisted as a user transcript message, then
+ * emitted synthetically, all before the caller emits run_completed.
+ * Tasks still running past the 30s grace on a healthy parent (signal not
+ * aborted) are cancelled so nothing executes after the run releases the
+ * session; output settled during the cancel grace is delivered labelled
+ * cancelled with the partial text preserved.
+ */
+export async function deliverLateBackgroundResults(options: {
+  tasks: BackgroundTaskQueue;
+  sessionId: string;
+  signal: AbortSignal;
+  secrets: () => ReadonlyArray<string>;
+  appendUserMessage: (content: string) => void;
+  emit: (event: AgentEvent) => void;
+  /**
+   * Runs when still-pending tasks are cancelled, before the grace wait:
+   * the session runner disposes shared MCP servers there so an MCP call
+   * stuck past its own request timeout cannot keep writing after the
+   * session claim releases. Other operation classes already terminate
+   * on the task signal well inside the grace (bash escalates to SIGKILL
+   * after 500ms and its promise settles on process close; LLM and web
+   * fetches abort with the signal; file tools are synchronous and
+   * bounded), so disposal closes the one class that could outlive it.
+   */
+  onCancelPending?: () => void;
+}): Promise<void> {
+  const { tasks, sessionId, signal, secrets, appendUserMessage, emit, onCancelPending } = options;
+  if (tasks.size === 0) return;
+  const deliver = (task: FinishedSubagent) => {
+    // This lands verbatim in the persisted transcript, so it gets the
+    // same redaction contract as a tool result before the store or UI
+    // ever sees it.
+    const safe = redactText(formatLateSubagentResult(task), { secrets: secrets() });
+    try {
+      appendUserMessage(safe);
+    } catch (error) {
+      console.error(
+        `Failed to persist late background subagent result for session ${sessionId}:`,
+        error,
+      );
+      return;
+    }
+    try {
+      emit({ type: 'user_message', messageId: null, content: safe, synthetic: true });
+    } catch (error) {
+      // The result is persisted; a failed emit must not lose the rest.
+      console.error(
+        `Failed to emit late background subagent result for session ${sessionId}:`,
+        error,
+      );
+    }
+  };
+  try {
+    const late = await tasks.waitAll(30_000, signal);
+    for (const task of late) deliver(task);
+    if (tasks.size > 0 && !signal.aborted) {
+      tasks.cancelAll();
+      onCancelPending?.();
+      const settled = await tasks.waitAll(5_000, signal);
+      // Deliver each settled record itself, never keyed by description:
+      // two tasks may share one, and collapsing by name would duplicate
+      // one result and lose the other. Tasks settled during the grace
+      // keep their real output, labelled cancelled with the partial text
+      // inline, instead of a bare cancelled note.
+      for (const task of settled) {
+        const partial = !task.ok
+          ? task.result
+            ? `Cancelled after exceeding the post-run grace period. Failure:\n\n${task.result}`
+            : 'Cancelled: still running 30 seconds after the parent run finished.'
+          : task.result && task.result !== '(no output)'
+            ? `Cancelled after exceeding the post-run grace period. Partial output:\n\n${task.result}`
+            : 'Cancelled: still running 30 seconds after the parent run finished.';
+        deliver({ description: task.description, ok: false, result: partial });
+      }
+      // Whatever is still pending after the grace gets the bare note.
+      for (const description of tasks.pendingDescriptions) {
+        deliver({
+          description,
+          ok: false,
+          result: 'Cancelled: still running 30 seconds after the parent run finished.',
+        });
+      }
+    }
+  } catch {
+    // The abort signal fired; results die with the run.
   }
 }

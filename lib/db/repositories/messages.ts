@@ -13,21 +13,41 @@ export function appendMessage(
 ): ChatMessage {
   const id = randomUUID();
   const timestamp = now();
-  db.prepare(
-    'INSERT INTO messages (id, session_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-  ).run(id, sessionId, role, content, JSON.stringify(meta), timestamp);
-  db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(timestamp, sessionId);
+  // One transaction: a crash between the insert and the session touch
+  // would leave the row persisted but the session ordering/title stale.
+  // Join a caller-owned transaction instead of nesting a BEGIN (whose
+  // failure would otherwise mask the real error with a rollback).
+  const ownTransaction = !db.isTransaction;
+  if (ownTransaction) db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare(
+      'INSERT INTO messages (id, session_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(id, sessionId, role, content, JSON.stringify(meta), timestamp);
+    db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(timestamp, sessionId);
 
-  if (role === 'user') {
-    const session = db
-      .prepare('SELECT title FROM sessions WHERE id = ?')
-      .get(sessionId) as unknown as { title: string } | undefined;
-    if (session && (session.title === 'New session' || session.title.trim() === '')) {
-      const derived = content.replace(/\s+/g, ' ').trim().slice(0, 64);
-      if (derived) {
-        db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(derived, sessionId);
+    if (role === 'user') {
+      const session = db
+        .prepare('SELECT title FROM sessions WHERE id = ?')
+        .get(sessionId) as unknown as { title: string } | undefined;
+      if (session && (session.title === 'New session' || session.title.trim() === '')) {
+        const derived = content.replace(/\s+/g, ' ').trim().slice(0, 64);
+        if (derived) {
+          db.prepare('UPDATE sessions SET title = ? WHERE id = ?').run(derived, sessionId);
+        }
       }
     }
+    if (ownTransaction) db.exec('COMMIT');
+  } catch (error) {
+    // Roll back only a still-active owned transaction, and never let a
+    // cleanup failure replace the original write error.
+    if (ownTransaction && db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Preserve the original error below.
+      }
+    }
+    throw error;
   }
 
   return {

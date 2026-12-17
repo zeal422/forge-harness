@@ -18,10 +18,15 @@ export function truncateMessagesFrom(
       db.exec('COMMIT');
       return { messages: 0, toolCalls: 0, snapshots: 0 };
     }
+    // Orphan tool calls (message_id IS NULL) have no owning message to
+    // survive the cut, so a rewind drops them with the truncated region
+    // instead of letting them reattach to the anchor on the next read.
     const removedTools = db
       .prepare(
-        `DELETE FROM tool_calls WHERE session_id = ? AND message_id IN (
-           SELECT id FROM messages WHERE session_id = ? AND rowid > ?
+        `DELETE FROM tool_calls WHERE session_id = ? AND (
+           message_id IN (
+             SELECT id FROM messages WHERE session_id = ? AND rowid > ?
+           ) OR message_id IS NULL
          )`,
       )
       .run(sessionId, sessionId, anchor.rowid);

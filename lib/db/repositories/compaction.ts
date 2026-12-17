@@ -54,8 +54,17 @@ export function compactSession(
     // keep: 0 keeps only the first message, so the tail may be empty.
     // Callers that already summarized a window in read order pass its
     // cutIndex so the persisted drop matches the summarized window exactly.
-    const computed = Math.max(1, rows.length - Math.max(0, options.keep));
-    const cutIndex = Math.min(rows.length, Math.max(1, options.cutIndex ?? computed));
+    // Non-finite window inputs refuse the write instead of flowing NaN
+    // into the slice bounds below and crashing the transaction.
+    if (
+      !Number.isFinite(options.keep) ||
+      (options.cutIndex !== undefined && !Number.isFinite(options.cutIndex))
+    ) {
+      db.exec('COMMIT');
+      return { compacted: false, droppedMessages: 0, droppedToolCalls: 0, droppedSnapshots: 0 };
+    }
+    const computed = Math.max(1, rows.length - Math.max(0, Math.floor(options.keep)));
+    const cutIndex = Math.min(rows.length, Math.max(1, Math.floor(options.cutIndex ?? computed)));
     // The boundary must still be the snapshot that was summarized: a
     // concurrent compaction, rewind, or append moved it, and clamping a
     // stale index would drop rows no summary covers. Refuse instead.
@@ -98,6 +107,14 @@ export function compactSession(
       droppedSnapshots += Number(deleteSnapshots.run(sessionId, id).changes);
       droppedMessages += Number(deleteMessage.run(id).changes);
     }
+    // Orphan tool calls (message_id IS NULL) have no owning message in the
+    // kept set, so compaction drops them with the summarized window
+    // instead of letting them reattach to the summary or kept tail.
+    droppedToolCalls += Number(
+      db
+        .prepare('DELETE FROM tool_calls WHERE session_id = ? AND message_id IS NULL')
+        .run(sessionId).changes,
+    );
     // Timestamp the summary inside the dropped window so its display time
     // reflects what it summarizes. Rapid appends can share a millisecond,
     // which leaves no room between the window and the kept tail; in that case

@@ -50,9 +50,14 @@ function parseArgs(argv) {
       case '--provider':
         options.provider = value();
         break;
-      case '--timeout':
-        options.timeoutMs = Number(value()) * 1000;
+      case '--timeout': {
+        const seconds = Number(value());
+        // Reject timers past Node's 2147483647ms setTimeout limit, which
+        // would silently overflow and fire immediately instead.
+        if (!Number.isFinite(seconds) || seconds <= 0 || seconds * 1000 > 2147483647) usage();
+        options.timeoutMs = seconds * 1000;
         break;
+      }
       case '--help':
       case '-h':
         usage();
@@ -70,42 +75,62 @@ function parseArgs(argv) {
 async function main() {
   const { options, prompt } = parseArgs(process.argv.slice(2));
 
-  let sessionId = options.session;
-  if (!sessionId) {
-    const created = await fetch(`${options.baseUrl}/api/sessions`, {
+  // One deadline for the whole run: session creation, the send, and the
+  // SSE read all carry this signal, so a server that accepts and never
+  // responds (or a stream that stalls) aborts instead of hanging forever.
+  const deadline = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    deadline.abort();
+  }, options.timeoutMs);
+  try {
+    let sessionId = options.session;
+    if (!sessionId) {
+      const created = await fetch(`${options.baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.provider ? { providerId: options.provider } : {}),
+          ...(options.mode ? { permissionMode: options.mode } : {}),
+        }),
+        signal: deadline.signal,
+      });
+      if (!created.ok) {
+        throw new Error(`Failed to create a session: HTTP ${created.status}`);
+      }
+      const body = await created.json();
+      sessionId = body.session.id;
+      process.stderr.write(`[forge-exec] session ${sessionId}\n`);
+    }
+
+    const response = await fetch(`${options.baseUrl}/api/sessions/${sessionId}/messages`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        content: prompt,
         ...(options.model ? { model: options.model } : {}),
         ...(options.provider ? { providerId: options.provider } : {}),
         ...(options.mode ? { permissionMode: options.mode } : {}),
       }),
+      signal: deadline.signal,
     });
-    if (!created.ok) {
-      throw new Error(`Failed to create a session: HTTP ${created.status}`);
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error ?? `Run request failed: HTTP ${response.status}`);
     }
-    const body = await created.json();
-    sessionId = body.session.id;
-    process.stderr.write(`[forge-exec] session ${sessionId}\n`);
-  }
 
-  const response = await fetch(`${options.baseUrl}/api/sessions/${sessionId}/messages`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      content: prompt,
-      ...(options.model ? { model: options.model } : {}),
-      ...(options.provider ? { providerId: options.provider } : {}),
-      ...(options.mode ? { permissionMode: options.mode } : {}),
-    }),
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.error ?? `Run request failed: HTTP ${response.status}`);
+    const exitStatus = await consumeRun(response);
+    process.exit(exitStatus === 'completed' ? 0 : 1);
+  } catch (error) {
+    if (timedOut) {
+      throw new Error(`Timed out after ${options.timeoutMs / 1000}s waiting for the run.`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-
-  const exitStatus = await consumeRun(response);
-  process.exit(exitStatus === 'completed' ? 0 : 1);
 }
 
 /** Reads the SSE stream, printing text to stdout and progress to stderr. */

@@ -186,3 +186,33 @@ describe('mergeStats costUsd', () => {
     store.close();
   });
 });
+
+describe('nested transaction joining', () => {
+  it('appendMessage and addSnapshot join a caller transaction', () => {
+    const store = createStore();
+    try {
+      const session = store.createSession();
+      const internal = (
+        store as unknown as { db: { exec: (sql: string) => void; isTransaction: boolean } }
+      ).db;
+      internal.exec('BEGIN IMMEDIATE');
+      expect(internal.isTransaction).toBe(true);
+      try {
+        const message = store.appendMessage(session.id, 'user', 'inside outer transaction');
+        store.addSnapshot({
+          sessionId: session.id,
+          messageId: message.id,
+          files: [{ path: 'a.txt', existed: true, content: 'before' }],
+        });
+        expect(store.getSession(session.id)!.messages).toHaveLength(1);
+        expect(store.listSnapshots(session.id)).toHaveLength(1);
+      } finally {
+        internal.exec('ROLLBACK');
+      }
+      expect(store.getSession(session.id)!.messages).toHaveLength(0);
+      expect(store.listSnapshots(session.id)).toHaveLength(0);
+    } finally {
+      store.close();
+    }
+  });
+});

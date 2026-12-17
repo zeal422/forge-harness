@@ -82,8 +82,18 @@ function backupBeforeMigration(db: DatabaseSync, dbPath: string): void {
     .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'")
     .get() as { n: number };
   if (Number(tables.n) === 0) return; // fresh file: nothing to preserve
-  // Fold the WAL into the main file first so the copy is complete.
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  // Fold the WAL into the main file first so the copy is complete. A busy
+  // checkpoint means another connection still holds the WAL open; copying
+  // the main file alone would miss those frames, so refuse the migration
+  // instead of backing up an incomplete database.
+  const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as {
+    busy?: number;
+  };
+  if (Number(checkpoint.busy ?? 0) === 1) {
+    throw new Error(
+      'Could not checkpoint the database WAL before the pre-migration backup; close other connections and restart.',
+    );
+  }
   const backupDir = path.join(path.dirname(dbPath), 'backups');
   fs.mkdirSync(backupDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');

@@ -9,8 +9,14 @@ export interface CompactResponse {
   droppedMessages: number;
   droppedToolCalls: number;
   charsBefore: number;
-  charsAfter: number;
+  /** Persisted-history size, or null when no session history is available. */
+  charsAfter: number | null;
+  /** Whether `charsAfter` exceeds `maxChars`; null mirrors `charsAfter`. */
+  overBudget: boolean | null;
+  maxChars: number;
   summary: string | null;
+  /** Failure detail on `error` results; the production route sends these as HTTP 500 instead. */
+  error?: string;
 }
 
 export interface SlashCommandContext {
@@ -118,22 +124,49 @@ export async function executeSlashCommand(
       try {
         const result = await ctx.compactSession(ctx.sessionId);
         if (!result.ok) {
-          ctx.showToast(
+          const base =
             result.reason === 'nothing-to-drop'
-              ? 'History is short; nothing to compact yet.'
+              ? result.overBudget
+                ? 'Too few older messages to compact manually.'
+                : 'History is short; nothing to compact yet.'
               : result.reason === 'running'
-                ? 'A run claimed this session while summarizing; nothing was compacted.'
+                ? result.charsAfter === null
+                  ? 'A run is already active for this session; nothing was compacted.'
+                  : 'A run claimed this session while summarizing; nothing was compacted.'
                 : result.reason === 'missing-session'
                   ? 'That session no longer exists; nothing was compacted.'
                   : result.reason === 'changed'
                     ? 'History changed while summarizing; nothing was compacted. Try again.'
-                    : 'Nothing to compact.',
+                    : result.reason === 'error'
+                      ? result.error
+                        ? `Compaction failed: ${result.error}`
+                        : 'Compaction failed.'
+                      : 'Nothing to compact.';
+          const warnsOverBudget =
+            result.overBudget === true &&
+            result.charsAfter !== null &&
+            (result.reason === 'nothing-to-drop' ||
+              result.reason === 'changed' ||
+              result.reason === 'running');
+          ctx.showToast(
+            warnsOverBudget
+              ? `${base} History remains over the ${result.maxChars}-character budget (${result.charsAfter} chars in history).${result.reason === 'nothing-to-drop' ? ' Sending another prompt may let automatic compaction summarize older messages then.' : ''}`
+              : base,
           );
           break;
         }
-        ctx.showToast(
-          `Compacted: dropped ${result.droppedMessages} messages and ${result.droppedToolCalls} tool results, ${formatCompactChars(result.charsBefore - result.charsAfter)} of context freed.`,
-        );
+        if (result.overBudget === true && result.charsAfter !== null) {
+          ctx.showToast(
+            `Compacted, but history is still over the ${result.maxChars}-character budget (${result.charsAfter} chars in history).`,
+          );
+        } else {
+          const freed = result.charsBefore - (result.charsAfter ?? result.charsBefore);
+          ctx.showToast(
+            freed < 0
+              ? `Compacted: dropped ${result.droppedMessages} messages and ${result.droppedToolCalls} tool results, but history grew by ${formatCompactChars(-freed)}.`
+              : `Compacted: dropped ${result.droppedMessages} messages and ${result.droppedToolCalls} tool results, ${formatCompactChars(freed)} of context freed.`,
+          );
+        }
         await ctx.resync();
         ctx.refreshWorkspace();
       } catch (error) {

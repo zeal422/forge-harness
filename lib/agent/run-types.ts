@@ -12,6 +12,8 @@ import type { ApprovalResponse } from './run-registry';
 export interface RunResult {
   runId: string;
   status: 'completed' | 'aborted' | 'error' | 'max_turns';
+  /** Fatal failure text when `status` is `error`; absent otherwise. */
+  error?: string;
   finalText: string;
   usage: TokenUsage;
   toolCalls: number;

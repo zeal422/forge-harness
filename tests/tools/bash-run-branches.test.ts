@@ -10,7 +10,7 @@ vi.mock('@/lib/tools/sandbox', () => ({
     if (spawnMode.mode === 'badbin') {
       return { kind: 'bash', bin: '/nonexistent/forge-nope', args: [] };
     }
-    const target = { kind: 'bash' as const, bin: '/bin/bash', args: ['-lc', options.command] };
+    const target = { kind: 'bash' as const, bin: '/bin/bash', args: ['-c', options.command] };
     return spawnMode.mode === 'warning' ? { ...target, warning: 'fake sandbox warning' } : target;
   },
 }));

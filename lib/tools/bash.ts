@@ -30,7 +30,7 @@ export const bashTool: ToolDefinition = {
   name: 'bash',
   label: 'Shell',
   description:
-    'Execute a shell command in the session workspace. Use it to install dependencies, run tests, builds, linters and git operations. Commands run with bash -lc. Read-only commands (ls, cat, grep, git status and similar) run without approval; writes and builds require approval in default mode. Long output is truncated but the full log path is returned.',
+    'Execute a shell command in the session workspace. Use it to install dependencies, run tests, builds, linters and git operations. Commands run with bash -c. Read-only commands (ls, cat, grep, git status and similar) run without approval; writes and builds require approval in default mode. Long output is truncated but the full log path is returned.',
   risk: 'execute',
   evaluateRisk: (args) => {
     const command = String(args.command ?? args.cmd ?? '');

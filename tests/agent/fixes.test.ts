@@ -189,8 +189,10 @@ describe('compaction degrade path', () => {
       keepRecent: 12,
       summarizer,
     });
+    expect(result.status).toBe('trimmed');
     expect(result.droppedMessages).toBe(0);
     expect(result.summary).toBeTruthy();
+    expect(result.charsAfter).toBeLessThanOrEqual(100_000);
     const shrunkChars = result.messages.reduce((sum, m) => sum + m.content.length, 0);
     expect(shrunkChars).toBeLessThan(messages.reduce((sum, m) => sum + m.content.length, 0));
     // The newest messages stay intact.

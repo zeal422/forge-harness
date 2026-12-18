@@ -16,12 +16,12 @@ export async function POST(req: Request, context: RouteContext) {
 
   const result = await compactSessionHistory({ sessionId: id });
   if (result.reason === 'missing-session') return apiError('Session not found.', 404);
-  if (result.reason === 'running') {
-    return apiError('This session has an active run. Abort it before compacting.', 409);
-  }
   if (result.reason === 'error') {
     return apiError(result.error ?? 'Compaction failed.', 500);
   }
+  // Running refusals return the result JSON like other refusals: the client
+  // distinguishes the early no-history case from a transaction refusal by
+  // the nullable budget fields.
   return Response.json(result, {
     headers: isVercelDeployment() ? { 'x-forge-boot-id': getBootId() } : undefined,
   });

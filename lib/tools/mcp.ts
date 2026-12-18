@@ -14,7 +14,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { McpServerConfig } from '../config';
 import { errorMessage } from '../utils';
-import { buildEnvironment } from './bash';
+import { buildEnvironment } from '../child-environment';
 import type { ToolDefinition } from './types';
 
 const PROTOCOL_VERSION = '2025-06-18';

@@ -6,13 +6,18 @@ import { DatabaseSync } from 'node:sqlite';
 import { HarnessStore, resolveDataDir, resolveDbPath } from '@/lib/db';
 
 let dir: string;
+let originalCwd: string;
 
 beforeAll(() => {
+  originalCwd = process.cwd();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-store-'));
   process.chdir(dir);
 });
 
 afterAll(() => {
+  // Restore before deleting: coverage and other relative-path writers
+  // must not flush into a removed working directory.
+  process.chdir(originalCwd);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

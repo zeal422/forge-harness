@@ -233,9 +233,10 @@ describe('forge.json integration in startSessionRun', () => {
   });
 
   it('formats late background results for completed and failed tasks', () => {
-    // The loop converts subagent errors to results, so a rejected
-    // background run is not reachable through startSessionRun today; the
-    // formatter is exercised directly for both arms.
+    // The subagent runner throws a generic error on non-completed
+    // statuses and on pre-status rejections, so a failed background
+    // subagent reaches the queue as a rejection; the formatter is
+    // exercised directly for both arms.
     expect(formatLateSubagentResult({ description: 'BG done', ok: true, result: 'all good' })).toBe(
       '[Background subagent completed] BG done\n\nall good',
     );
@@ -377,7 +378,12 @@ describe('forge.json integration in startSessionRun', () => {
         message.content.includes('[Background subagent failed] BG hang task'),
       );
       expect(cancelled).toBeDefined();
-      expect(cancelled!.content).toContain('Cancelled: still running 30 seconds');
+      // The abort settles the loop during the cancel grace, so the record
+      // arrives as a grace-period failure rather than the bare still-running note.
+      expect(cancelled!.content).toContain(
+        'Cancelled after exceeding the post-run grace period. Failure:',
+      );
+      expect(cancelled!.content).toContain('Subagent was aborted.');
       const cancelledIndex = events.findIndex(
         (event) =>
           event.type === 'user_message' &&
@@ -497,6 +503,7 @@ describe('failure paths', () => {
       }),
     );
     expect(result.status).toBe('error');
+    expect(result.error).toBe('not even an error');
     const error = events.find((event) => event.type === 'error');
     expect((error as { message: string }).message).toBe('not even an error');
     const completed = events.at(-1);
@@ -513,6 +520,7 @@ describe('failure paths', () => {
         runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) }),
       );
       expect(result.status).toBe('error');
+      expect(result.error).toBe('simulated rules store failure');
       const completions = events.filter((event) => event.type === 'run_completed');
       expect(completions).toHaveLength(1);
       expect(completions[0]).toMatchObject({ type: 'run_completed', status: 'error' });

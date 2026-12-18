@@ -325,6 +325,60 @@ describe('bash analysis edge cases', () => {
   });
 });
 
+describe('child environment', () => {
+  it('does not inject NODE_ENV or host secrets into bash children', async () => {
+    const previous = process.env.SECRET_TOKEN;
+    process.env.SECRET_TOKEN = 'bash-host-secret-value';
+    try {
+      const result = await runBash({
+        command: `printf 'NODE_ENV=%s CI=%s SECRET=%s' "${'$'}{NODE_ENV-unset}" "$CI" "${'$'}{SECRET_TOKEN-unset}"`,
+        workspace,
+        signal: new AbortController().signal,
+      });
+      expect(result.stdout).toContain('NODE_ENV=unset');
+      expect(result.stdout).toContain('CI=1');
+      expect(result.stdout).toContain('SECRET=unset');
+      expect(result.stdout).not.toContain('bash-host-secret-value');
+    } finally {
+      if (previous === undefined) delete process.env.SECRET_TOKEN;
+      else process.env.SECRET_TOKEN = previous;
+    }
+  });
+
+  it('does not source login profile files into bash children', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-home-'));
+    fs.writeFileSync(
+      path.join(home, '.bash_profile'),
+      'export NODE_ENV=test\nexport PROFILE_SECRET=profile-secret-value\n',
+    );
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const result = await runBash({
+        command: `printf 'NODE_ENV=%s SECRET=%s' "${'$'}{NODE_ENV-unset}" "${'$'}{PROFILE_SECRET-unset}"`,
+        workspace,
+        signal: new AbortController().signal,
+      });
+      expect(result.stdout).toContain('NODE_ENV=unset');
+      expect(result.stdout).toContain('SECRET=unset');
+      expect(result.stdout).not.toContain('profile-secret-value');
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('lets an inline NODE_ENV assignment reach the command', async () => {
+    const result = await runBash({
+      command: `NODE_ENV=production node -e "process.stdout.write(process.env.NODE_ENV ?? 'unset')"`,
+      workspace,
+      signal: new AbortController().signal,
+    });
+    expect(result.stdout.trim()).toBe('production');
+  });
+});
+
 describe('unknown command handling', () => {
   it('propagates the shell command-not-found exit code', async () => {
     const result = await runBash({

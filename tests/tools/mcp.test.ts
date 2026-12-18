@@ -9,6 +9,20 @@ const SERVER_SCRIPT = fileURLToPath(new URL('../helpers/mcp-fake-server.mjs', im
 const BRANCH_SERVER_SCRIPT = fileURLToPath(
   new URL('../helpers/mcp-branch-server.mjs', import.meta.url),
 );
+// Inline env-probe server: reports NODE_ENV and SECRET_TOKEN as the child sees them.
+const ENV_PROBE_SCRIPT = [
+  "const readline = require('node:readline');",
+  'const rl = readline.createInterface({ input: process.stdin });',
+  "rl.on('line', (line) => {",
+  '  if (!line.trim()) return;',
+  '  let m;',
+  '  try { m = JSON.parse(line); } catch { return; }',
+  "  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n');",
+  "  if (m.method === 'initialize') reply({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'envprobe', version: '0.0.1' } });",
+  "  else if (m.method === 'tools/list') reply({ tools: [{ name: 'envprobe', description: 'Reports env', inputSchema: { type: 'object', properties: {} } }] });",
+  "  else if (m.method === 'tools/call') reply({ content: [{ type: 'text', text: 'NODE_ENV=' + (process.env.NODE_ENV ?? 'unset') + ' SECRET=' + (process.env.SECRET_TOKEN ?? 'unset') }] });",
+  '});',
+].join('\n');
 
 let workspace: string;
 
@@ -100,6 +114,33 @@ describe('McpClient', () => {
     );
     client.dispose();
     await expect(client.listTools()).rejects.toThrow(/not running/);
+  });
+
+  it('does not inject NODE_ENV or host secrets, and honors explicit per-server overrides', async () => {
+    const previous = process.env.SECRET_TOKEN;
+    process.env.SECRET_TOKEN = 'mcp-host-secret-value';
+    const probe = async (env: Record<string, string>) => {
+      const client = new McpClient(process.execPath, ['-e', ENV_PROBE_SCRIPT], env, {
+        cwd: workspace,
+        requestTimeoutMs: 10_000,
+      });
+      try {
+        await client.initialize();
+        const call = await client.callTool('envprobe', {});
+        return call.text;
+      } finally {
+        client.dispose();
+      }
+    };
+    try {
+      expect(await probe({})).toBe('NODE_ENV=unset SECRET=unset');
+      expect(await probe({ NODE_ENV: 'production', SECRET_TOKEN: 'explicit-value' })).toBe(
+        'NODE_ENV=production SECRET=explicit-value',
+      );
+    } finally {
+      if (previous === undefined) delete process.env.SECRET_TOKEN;
+      else process.env.SECRET_TOKEN = previous;
+    }
   });
 
   it('handles custom env vars for the server process', async () => {

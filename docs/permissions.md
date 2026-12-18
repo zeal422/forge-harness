@@ -80,7 +80,7 @@ Every session has its own workspace directory under `HARNESS_WORKSPACES/<session
 ## Bash hardening
 
 - Runs in its own process group; timeouts and aborts send `SIGTERM` first, then `SIGKILL` to the whole group after a 500 ms grace period so a child can flush pending writes.
-- Minimal environment: harness credentials and inherited API keys are not passed to the command.
+- Minimal environment: harness credentials and inherited API keys are not passed to the command. Bash, setup commands, MCP servers, and git metadata reads all use the same fixed allowlist from `lib/child-environment.ts` (only `PATH`, `HOME`, and `TMPDIR` come from the host environment, with safe fallbacks when missing or empty; the `PATH` fallback assumes POSIX). Forge does not inject `NODE_ENV` into these children, though a command's own inline assignment or explicit MCP server env config still applies. The bubblewrap availability probe runs `/bin/true` internally with its own probe environment and is not a user command environment.
 - Output is capped; bash keeps a capped log on disk (newest 200 files, 50 MB total) viewable per tool call.
 - A blocklist refuses commands matching dangerous patterns, including reads of common credential files such as `.env`, private keys, and the generated `.secret` key file, plus filesystem formatting, block-device writes, and fork bombs. The blocklist runs inside `runBash` and is the final deny, independent of permissions.
 

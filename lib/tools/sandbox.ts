@@ -106,7 +106,9 @@ export function buildBwrapArgs(options: NamespaceSandboxOptions): string[] {
   // outside the workspace.
   args.push('--setenv', 'HOME', options.workspace);
   args.push('--chdir', options.cwd);
-  args.push('--', '/bin/bash', '-lc', 'PLACEHOLDER_COMMAND');
+  // Non-login shell: a login shell sources profile files from HOME and
+  // would reintroduce variables the minimal child environment excludes.
+  args.push('--', '/bin/bash', '-c', 'PLACEHOLDER_COMMAND');
   return args;
 }
 
@@ -134,7 +136,8 @@ export function resolveSpawnTarget(
   },
   probe: (workspace: string) => boolean = isNamespaceSandboxAvailable,
 ): SpawnTarget {
-  const plain: SpawnTarget = { kind: 'bash', bin: '/bin/bash', args: ['-lc', options.command] };
+  // Non-login shell for the same reason as the bubblewrap path above.
+  const plain: SpawnTarget = { kind: 'bash', bin: '/bin/bash', args: ['-c', options.command] };
   if (!options.sandbox) return plain;
   const args = buildBwrapArgs({
     workspace: options.workspace,

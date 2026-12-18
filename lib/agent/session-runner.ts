@@ -45,10 +45,11 @@ export interface StartRunOptions {
   dataDir?: string;
 }
 
-function failedRun(runId: string): RunResult {
+function failedRun(runId: string, error?: string): RunResult {
   return {
     runId,
     status: 'error',
+    ...(error ? { error } : {}),
     finalText: '',
     usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
     toolCalls: 0,
@@ -222,7 +223,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
         },
       });
       finishRun('error');
-      return failedRun(run.runId);
+      return failedRun(run.runId, message);
     }
 
     // Codex-style setup phase: dependency installs run with the network on and
@@ -349,6 +350,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     emit({
       type: 'run_completed',
       status: result.status,
+      ...(result.status === 'error' && result.error ? { error: result.error } : {}),
       stats: {
         usage: result.usage,
         toolCalls: result.toolCalls,
@@ -391,7 +393,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       }
     }
     finishRun('error');
-    return failedRun(run.runId);
+    return failedRun(run.runId, message);
   }
 }
 

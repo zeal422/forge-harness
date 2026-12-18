@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import type { PermissionMode, TodoItem } from '../types';
 import { resolveInsideWorkspace } from '../workspace';
+import { buildEnvironment } from '../child-environment';
 
 interface SystemPromptInput {
   workspace: string;
@@ -24,13 +25,20 @@ export interface GitInfo {
   isRepo: boolean;
 }
 
-export function collectGitInfo(workspace: string): GitInfo {
+export function collectGitInfo(
+  workspace: string,
+  sourceEnv: Record<string, string | undefined> = process.env,
+): GitInfo {
   const run = (args: string[]) =>
     spawnSync('git', args, {
       cwd: workspace,
       encoding: 'utf8',
       timeout: 5000,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      // Minimal allowlist only: host GIT_DIR, GIT_WORK_TREE, and
+      // XDG_CONFIG_HOME are not forwarded, so environment-specified
+      // repositories are ignored. Normal parent-directory discovery from
+      // the workspace still applies.
+      env: { ...buildEnvironment(sourceEnv), GIT_TERMINAL_PROMPT: '0' },
     });
 
   const branchResult = run(['rev-parse', '--abbrev-ref', 'HEAD']);

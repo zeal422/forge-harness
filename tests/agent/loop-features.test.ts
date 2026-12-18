@@ -360,7 +360,12 @@ describe('cost tracking (gap 8)', () => {
       store.appendMessage(sessionId, 'assistant', `old answer ${i} with more padding text here`);
     }
     const result = await runAgentLoop(
-      deps({ llm: tracked, summarizer: undefined, smallModel: 'glm-4-flash', maxHistoryChars: 1 }),
+      deps({
+        llm: tracked,
+        summarizer: undefined,
+        smallModel: 'glm-4-flash',
+        maxHistoryChars: 5500,
+      }),
     );
     expect(result.status).toBe('completed');
     // The first call was the summarizer using the cheap model, before the

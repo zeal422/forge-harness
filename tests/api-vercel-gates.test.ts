@@ -8,6 +8,8 @@ vi.mock('@/lib/agent/session-compact', () => ({
     droppedToolCalls: 0,
     charsBefore: 1,
     charsAfter: 1,
+    overBudget: false,
+    maxChars: 160_000,
     summary: null,
   }),
 }));

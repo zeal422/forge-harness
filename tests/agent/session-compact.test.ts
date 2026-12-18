@@ -43,7 +43,13 @@ describe('compactSessionHistory', () => {
         store,
         workspace,
       });
-      expect(result).toMatchObject({ ok: false, reason: 'running' });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'running',
+        charsAfter: null,
+        overBudget: null,
+        maxChars: 160_000,
+      });
     } finally {
       registry.finish(session.id, 'completed');
       void run;
@@ -61,7 +67,14 @@ describe('compactSessionHistory', () => {
       workspace,
       llmFactory,
     });
-    expect(result).toMatchObject({ ok: false, reason: 'nothing-to-drop', droppedMessages: 0 });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'nothing-to-drop',
+      droppedMessages: 0,
+      charsAfter: 0,
+      overBudget: false,
+      maxChars: 160_000,
+    });
     expect(llmFactory).not.toHaveBeenCalled();
   });
 
@@ -71,7 +84,13 @@ describe('compactSessionHistory', () => {
       store,
       workspace,
     });
-    expect(result).toMatchObject({ ok: false, reason: 'missing-session' });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'missing-session',
+      charsAfter: null,
+      overBudget: null,
+      maxChars: 160_000,
+    });
   });
 
   it('reports nothing to drop for short histories', async () => {
@@ -84,6 +103,79 @@ describe('compactSessionHistory', () => {
       llmFactory: async () => ({ stream: scriptedList('unused') }) as never,
     });
     expect(result).toMatchObject({ ok: false, reason: 'nothing-to-drop' });
+  });
+
+  it('refuses a droppable window too small to beat the summary wrapper', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'hi');
+    for (let index = 1; index <= 13; index += 1) {
+      store.appendMessage(session.id, 'user', `m${index}`);
+    }
+    const llmFactory = vi.fn(async () => {
+      throw new Error('must not be called');
+    });
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'nothing-to-drop',
+      droppedMessages: 0,
+      charsBefore: 32,
+      charsAfter: 32,
+      overBudget: false,
+    });
+    expect(llmFactory).not.toHaveBeenCalled();
+    expect(store.getSession(session.id)!.messages).toHaveLength(14);
+  });
+
+  it('refuses to persist a summary larger than the window it replaces', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', 'x'.repeat(100));
+    }
+    for (let index = 0; index < 12; index += 1) {
+      store.appendMessage(session.id, 'user', `tail-${index}`);
+    }
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => ({ stream: scriptedList('s'.repeat(8000)) }) as never,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'nothing-to-drop', droppedMessages: 0 });
+    expect(result.charsAfter).toBe(result.charsBefore);
+    const persisted = store.getSession(session.id)!;
+    expect(persisted.messages).toHaveLength(28);
+    expect(persisted.messages.some((m) => m.content.includes('<context-summary>'))).toBe(false);
+  });
+
+  it('refreshes counts when the session grows during a non-reducing summarization', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', 'x'.repeat(100));
+    }
+    for (let index = 0; index < 12; index += 1) {
+      store.appendMessage(session.id, 'user', `tail-${index}`);
+    }
+    const growing = async function* (): AsyncGenerator<LLMChunk> {
+      store.appendMessage(session.id, 'user', 'z'.repeat(7000));
+      yield { type: 'text', delta: 's'.repeat(8000) };
+    };
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => ({ stream: growing }) as never,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'nothing-to-drop', droppedMessages: 0 });
+    expect(result.charsAfter).toBe(result.charsBefore + 7000);
+    expect(result.overBudget).toBe(false);
   });
 
   it('summarizes, persists the summary and reports the savings', async () => {
@@ -125,7 +217,7 @@ describe('compactSessionHistory', () => {
     for (let index = 0; index < 15; index += 1) {
       store.appendMessage(session.id, 'user', `old-${index} ${'z'.repeat(500)}`);
     }
-    let summaryText = 'first condensed';
+    let summaryText = 'first condensed summary';
     let transcript = '';
     const capture = async function* (request: LLMRequest): AsyncGenerator<LLMChunk> {
       transcript = String(request.messages[1]?.content ?? '');
@@ -244,7 +336,9 @@ describe('compactSessionHistory', () => {
     });
     expect(result).toMatchObject({ ok: false, reason: 'missing-session' });
     expect(result.droppedMessages).toBe(0);
-    expect(result.charsAfter).toBe(result.charsBefore);
+    expect(result.charsAfter).toBeNull();
+    expect(result.overBudget).toBeNull();
+    expect(result.maxChars).toBe(160_000);
     expect(result.summary).toBeNull();
     expect(store.getSession(session.id)).toBeNull();
   });
@@ -325,6 +419,49 @@ describe('compactSessionHistory', () => {
     expect(result.summary).toBeNull();
   });
 
+  it('refreshes counts when the session grows during factory resolution', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', 'x'.repeat(500));
+    }
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => {
+        store.appendMessage(session.id, 'user', 'y'.repeat(5000));
+        throw new Error('factory down');
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'error' });
+    expect(result.charsAfter).toBe(result.charsBefore + 5000);
+    expect(result.overBudget).toBe(false);
+  });
+
+  it('reports null counts when the session disappears during factory resolution', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', 'x'.repeat(500));
+    }
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => {
+        store.deleteSession(session.id);
+        throw new Error('factory down');
+      },
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'error',
+      charsAfter: null,
+      overBudget: null,
+    });
+  });
+
   it('stringifies a non-Error summarizer failure into the error result', async () => {
     const session = store.createSession();
     store.appendMessage(session.id, 'user', 'original prompt');
@@ -378,6 +515,92 @@ describe('compactSessionHistory', () => {
     expect(result.ok).toBe(true);
     const messages = store.getSession(session.id)!.messages;
     expect(messages[1]!.content).toContain('real summary');
+  });
+
+  it('reports over-budget success when the persisted tail still exceeds the budget', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 3; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'z'.repeat(400)}`);
+    }
+    for (let index = 0; index < 12; index += 1) {
+      store.appendMessage(session.id, 'user', `tail-${index} ${'t'.repeat(20_000)}`);
+    }
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => ({ stream: scriptedList('condensed older work') }) as never,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.reason).toBe('compacted');
+    expect(result.overBudget).toBe(true);
+    expect(result.maxChars).toBe(160_000);
+    expect(result.charsAfter).toBeGreaterThan(160_000);
+    expect(result.charsAfter!).toBeLessThan(result.charsBefore);
+  });
+
+  it('reports nothing-to-drop over budget without resolving credentials', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'x'.repeat(200_000));
+    const llmFactory = vi.fn(async () => {
+      throw new Error('must not be called');
+    });
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'nothing-to-drop',
+      charsAfter: 200_000,
+      overBudget: true,
+      maxChars: 160_000,
+    });
+    expect(llmFactory).not.toHaveBeenCalled();
+  });
+
+  it('recomputes refreshed counts for a transaction running refusal over budget', async () => {
+    const session = store.createSession();
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 3; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${'z'.repeat(400)}`);
+    }
+    for (let index = 0; index < 12; index += 1) {
+      store.appendMessage(session.id, 'user', `tail-${index} ${'t'.repeat(20_000)}`);
+    }
+    const claimDuringSummary = async function* (): AsyncGenerator<LLMChunk> {
+      store.claimSessionRun(
+        session.id,
+        {
+          model: session.model,
+          providerId: session.providerId,
+          permissionMode: session.permissionMode,
+        },
+        'race-run-over',
+      );
+      store.appendMessage(session.id, 'user', 'late arrival');
+      yield { type: 'text', delta: 'condensed' };
+    };
+    try {
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace,
+        llmFactory: async () => ({ stream: claimDuringSummary }) as never,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toBe('running');
+      expect(result.overBudget).toBe(true);
+      expect(result.maxChars).toBe(160_000);
+      // Refreshed from the current session, including the late arrival that
+      // the pre-summarization snapshot never saw.
+      expect(result.charsAfter).toBe(result.charsBefore + 'late arrival'.length);
+    } finally {
+      store.releaseSessionRun(session.id, 'race-run-over', 'idle');
+    }
   });
 
   it('compacts through the production path without test seams', async () => {

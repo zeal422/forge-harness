@@ -309,7 +309,9 @@ describe('runAgentLoop extras', () => {
       store.appendMessage(sessionId, 'assistant', 'ack');
     }
     llm = new ScriptedLLM([{ text: 'compact done' }]);
-    const result = await runAgentLoop(deps({ prompt: 'newest'.repeat(100), maxHistoryChars: 400 }));
+    const result = await runAgentLoop(
+      deps({ prompt: 'newest'.repeat(100), maxHistoryChars: 8000 }),
+    );
     expect(result.status).toBe('completed');
     const compaction = events.find((event) => event.type === 'compaction') as {
       droppedMessages: number;
@@ -319,6 +321,99 @@ describe('runAgentLoop extras', () => {
     expect(compaction.summary).toBe('summary');
     const session = store.getSession(sessionId)!;
     expect(session.messages.at(-1)!.content).toBe('compact done');
+  });
+
+  it('rejects over-budget history before any summarizer or main model request', async () => {
+    const marker = 'SECRET_PROMPT_MARKER ';
+    for (let index = 0; index < 14; index += 1) {
+      store.appendMessage(sessionId, 'user', marker.repeat(1000));
+    }
+    llm = new ScriptedLLM([{ text: 'should not be used' }]);
+    const result = await runAgentLoop(
+      deps({ prompt: 'continue', llm, summarizer: undefined, maxHistoryChars: 160_000 }),
+    );
+    expect(result.status).toBe('error');
+    expect(llm.requests).toHaveLength(0);
+    expect(events.some((event) => event.type === 'compaction')).toBe(false);
+    const error = events.find((event) => event.type === 'error') as {
+      message: string;
+      fatal?: boolean;
+    };
+    expect(error.fatal).toBe(true);
+    expect(error.message).toContain('160000-character budget');
+    expect(error.message).toContain('preflight-over-budget');
+    expect(error.message).toContain('Start a new session to continue');
+    expect(error.message).not.toContain('Shorten the prompt');
+    expect(error.message).not.toContain('SECRET_PROMPT_MARKER');
+    expect(result.error).toBe(error.message);
+    expect(events.at(-1)).toMatchObject({
+      type: 'run_completed',
+      status: 'error',
+      error: error.message,
+    });
+    // The rejection persists on an empty assistant row so a reload shows it.
+    const persisted = store.getSession(sessionId)!;
+    const last = persisted.messages.at(-1)!;
+    expect(last.role).toBe('assistant');
+    expect(last.content).toBe('');
+    expect(last.meta.error).toBe(error.message);
+  });
+
+  it('does not stamp a turn-2 over-budget error onto the completed turn-1 message', async () => {
+    let drains = 0;
+    llm = new ScriptedLLM([{ text: 'turn one done' }]);
+    const result = await runAgentLoop(
+      deps({
+        prompt: 'first',
+        llm,
+        maxHistoryChars: 5500,
+        drainQueuedMessages: () => {
+          drains += 1;
+          return drains === 2 ? ['x'.repeat(20_000)] : [];
+        },
+      }),
+    );
+    expect(result.status).toBe('error');
+    // Only the turn-1 main request ran; turn 2 rejected at compaction.
+    expect(llm.requests).toHaveLength(1);
+    const error = events.find((event) => event.type === 'error') as { message: string };
+    expect(error.message).toContain('5500-character budget');
+    expect(error.message).toContain('trim-over-budget');
+    const session = store.getSession(sessionId)!;
+    const turnOne = session.messages.find((message) => message.content === 'turn one done')!;
+    expect(turnOne).toBeDefined();
+    expect(turnOne.meta.error).toBeUndefined();
+    // The turn-2 failure instead lands on its own empty assistant row.
+    const failed = session.messages.at(-1)!;
+    expect(failed.role).toBe('assistant');
+    expect(failed.content).toBe('');
+    expect(failed.meta.error).toContain('5500-character budget');
+  });
+
+  it('settles aborted without a compaction card when aborted during summarization', async () => {
+    for (let index = 0; index < 14; index += 1) {
+      store.appendMessage(sessionId, 'user', `older message ${index} ${'y'.repeat(400)}`);
+      store.appendMessage(sessionId, 'assistant', 'ack');
+    }
+    const controller = new AbortController();
+    llm = new ScriptedLLM([{ text: 'should not run' }]);
+    const result = await runAgentLoop(
+      deps({
+        prompt: 'newest'.repeat(100),
+        llm,
+        maxHistoryChars: 8000,
+        signal: controller.signal,
+        summarizer: async () => {
+          controller.abort();
+          throw new Error('aborted by user');
+        },
+      }),
+    );
+    expect(result.status).toBe('aborted');
+    expect(result.error).toBeUndefined();
+    expect(llm.requests).toHaveLength(0);
+    expect(events.some((event) => event.type === 'compaction')).toBe(false);
+    expect(events.some((event) => event.type === 'assistant_start')).toBe(false);
   });
 
   it('supports store-less ephemeral runs', async () => {
@@ -373,7 +468,11 @@ describe('runAgentLoop failure paths', () => {
     expect(session.status).toBe('error');
     expect(session.messages.at(-1)!.meta.error).toContain('provider socket reset');
     const completed = events.at(-1)!;
-    expect(completed).toMatchObject({ type: 'run_completed', status: 'error' });
+    expect(completed).toMatchObject({
+      type: 'run_completed',
+      status: 'error',
+      error: 'provider socket reset',
+    });
   });
 
   it('keeps emitting run_completed when persistence fails in the finally block', async () => {

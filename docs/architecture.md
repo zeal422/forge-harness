@@ -37,7 +37,7 @@ lib/agent
   ├── run-types.ts      RunDeps / RunResult shared by loop and tool execution
   ├── subagent.ts       runSubagent factory (isolated, non-persisted loop)
   ├── permissions.ts    deny/allow rules + risk-based decisions per mode
-  ├── compaction.ts     summarization when the character count exceeds the budget
+  ├── compaction.ts     character-history budget (160,000 chars): summarize, trim, reject
   ├── prompts.ts        system prompt with workspace, git status when available, todos and project
   │                     instruction context (AGENTS.md/CLAUDE.md/GEMINI.md)
   ├── run-registry.ts   active runs, pending approvals/questions, message queue
@@ -65,6 +65,8 @@ lib/providers
                                ▼
 lib/config             forge.json loader (strict zod schema: permissions,
                        smallModel, hooks, mcpServers, sandbox)
+lib/child-environment  minimal child-process environment shared by bash,
+                       setup commands, MCP servers, and git metadata reads
 lib/tools              12 built-in tools + mcp.ts (stdio MCP client) +
                        sandbox.ts (bubblewrap wrapper) ──▶
 lib/workspace (path safety) ──▶ lib/db (node:sqlite, incl. the
@@ -77,13 +79,13 @@ lib/workspace (path safety) ──▶ lib/db (node:sqlite, incl. the
 
 1. Persist the user message and add it to the in-memory history.
 2. Rebuild the system prompt (`lib/agent/prompts.ts`) with the workspace path, git status, current todos, permission mode, the tool index, the project instruction file (AGENTS.md, CLAUDE.md or GEMINI.md, first match, 16KB cap) and `LESSONS.md` under its own 8KB cap keeping the newest entries when truncated, loaded even when no instruction file exists.
-3. Compact if needed (`lib/agent/compaction.ts`): when the serialized history exceeds the character budget, older messages are summarized by the model and replaced with a context note. Recent tool call/result pairs are kept paired.
+3. Compact if needed (`lib/agent/compaction.ts`): history is measured in characters (`historyChars`: message content plus tool-call names and arguments) against a 160,000-character budget. A preflight check rejects histories whose unavoidable kept tail already exceeds the budget before any summarizer call; otherwise older messages are summarized, oversized tool results and assistant texts are trimmed with markers (never user messages, tool-call arguments, or the newest two messages), and the final candidate is rechecked after summary insertion. If it still exceeds the budget, the run fails with a content-free error before the main model call and no compaction event is emitted. Recent tool call/result pairs are kept paired. Manual `/compact` is a separate path: it measures persisted rows only (no live system prompt), persists the reduction, and warns when the result remains over budget, so a manual under-budget result does not guarantee the next automatic run fits once the system prompt is prepended. Token-level and full serialized-request budgeting remain future work.
 4. Stream the model response through the provider adapter (`LLMClient.stream`). Text deltas are forwarded to the browser immediately as SSE events.
 5. Execute tool calls one at a time. Each call is evaluated against the permission policy (`lib/agent/permissions.ts`): deny rules from `forge.json` and the `permission_rules` table first, then risk defaults and the plan gate, then allow rules. An `ask` decision parks the run in the run registry until the user posts an approval decision; "always allow" persists the proposed rule for future runs.
 6. Feed results back as tool messages, truncated for the model, stored in SQLite (bash also keeps a capped log file on disk). Before any of that happens, every tool result passes the secret redactor (`lib/security/redact.ts`): credential-shaped values (provider key prefixes, bearer/basic credentials, `key=value` assignments to secret-named keys) and the operator's configured secret values are replaced with `[redacted]` in the output text, the structured data blob and the bash log file. `read_file` results are exempt for ordinary files; credential-shaped files lose the exemption and are redacted. Paths that bypass this choke point redact with the same helper instead: bash capture and its log file inside `runBash` (unconditionally, even with no configured secrets), the forge.json setup phase echoes, subagent loops (the same refreshed secret getter is forwarded through the subagent runner) and late background subagent results before they are persisted as transcript messages. Digit-only assignment values under token-shaped keys (`access_token_expires_at`, `max_tokens`) pass through unmasked — they are timestamps and counters — while secret-named keys keep masking digit values.
 7. Repeat until the model stops calling tools (`completed`), the turn limit is hit (`max_turns`), the run is aborted (`aborted`), or an error bubbles (`error`).
 
-Subagents reuse the same loop with an isolated context and a restricted tool set (no nested `subagent`, no `ask_user`); they receive the same refreshed secret getter so their tool output redacts identically. With `background: true` they run detached and their results are redacted and injected at the next turn boundary as transcript messages. Messages posted while a run is active are queued in the run registry and flushed the same way (mid-run steering).
+Subagents reuse the same loop with an isolated context and a restricted tool set (no nested `subagent`, no `ask_user`); they receive the same refreshed secret getter so their tool output redacts identically. A subagent that ends in any non-completed status, or whose loop rejects before returning a status, fails with a generic status-specific message in both foreground tool results and background delivery; raw loop error text is never forwarded. Only a completed subagent with empty text reports the benign finished-without-summary result. With `background: true` they run detached and their results are redacted and injected at the next turn boundary as transcript messages. Messages posted while a run is active are queued in the run registry and flushed the same way (mid-run steering).
 
 ## SSE event protocol
 
@@ -105,7 +107,7 @@ Subagents reuse the same loop with an isolated context and a restricted tool set
 | `question`          | `callId, question, options?`                      | `ask_user` is waiting for an answer       |
 | `question_answered` | `callId, answer`                                  | The user answered                         |
 | `todo_update`       | `todos`                                           | The todo list was replaced                |
-| `compaction`        | `droppedMessages, summary`                        | History was summarized                    |
+| `compaction`        | `droppedMessages, summary`                        | History was compacted or trimmed          |
 | `usage`             | `usage, cumulative`                               | Token usage update                        |
 | `run_completed`     | `status, error?, stats`                           | Terminal state + totals                   |
 | `error`             | `message, fatal?`                                 | Non-fatal or fatal error                  |

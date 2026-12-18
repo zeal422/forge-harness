@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { MessageMeta, TodoItem, TokenUsage } from '../types';
-import { compactHistory, createSummarizer, type Summarizer } from './compaction';
+import {
+  compactHistory,
+  createSummarizer,
+  DEFAULT_MAX_HISTORY_CHARS,
+  type Summarizer,
+} from './compaction';
 import type { AgentMessage, ProviderToolCall } from './types';
 import { estimateCostUsd } from '../pricing';
 import { captureSnapshotState, diffSnapshot, type SnapshotCapture } from './snapshots';
@@ -44,6 +49,8 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   let turns = 0;
   let costUsd = 0;
   let status: RunResult['status'] = 'completed';
+  let failureMessage: string | undefined;
+  let promptPersisted = false;
   let finalText = '';
   let currentMessageId: string | null = null;
   let todos: TodoItem[] = [];
@@ -96,6 +103,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           }
         : {};
       deps.store.appendMessage(deps.sessionId, 'user', deps.prompt, promptMeta);
+      promptPersisted = true;
       // The message was persisted after the snapshot above, so it must be
       // added to history explicitly or the model never sees this run's prompt.
       history.push(buildPromptMessage(promptContext));
@@ -117,6 +125,10 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         break;
       }
       turns = turn;
+      // Clear the previous turn's placeholder id before anything that can
+      // throw, so a later failure cannot stamp its error onto an earlier
+      // completed assistant message.
+      currentMessageId = null;
       promptContext.todos = todos;
       refreshSystemSlot(history, promptContext);
 
@@ -125,13 +137,20 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       const injected = await collectTurnInputs(deps, persist);
       history.push(...injected);
 
+      const maxHistoryChars = deps.maxHistoryChars ?? DEFAULT_MAX_HISTORY_CHARS;
       const compacted = await compactHistory(history, {
-        maxChars: deps.maxHistoryChars ?? 160_000,
+        maxChars: maxHistoryChars,
         keepRecent: 12,
         summarizer,
         signal: deps.signal,
       });
-      if (compacted.summary) {
+      if (compacted.status === 'over-budget') {
+        // Content-free on purpose: budgets and counts only, never history.
+        throw new Error(
+          `History is still over the ${maxHistoryChars}-character budget after compaction (${compacted.charsAfter} chars in history; ${compacted.reason}; dropped ${compacted.droppedMessages} messages, trimmed ${compacted.trimmedMessages}). Start a new session to continue; a shorter prompt sent here will not shrink the history already stored in this session.`,
+        );
+      }
+      if (compacted.status === 'compacted' || compacted.status === 'trimmed') {
         history = compacted.messages;
         safeEmit(deps.emit, {
           type: 'compaction',
@@ -300,6 +319,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       status = 'aborted';
     } else {
       status = 'error';
+      failureMessage = message;
       safeEmit(deps.emit, { type: 'error', message, fatal: true });
       if (persist && currentMessageId) {
         const existing = deps.store?.getSession(deps.sessionId);
@@ -308,6 +328,20 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           content: messageRow?.content ?? '',
           meta: { ...(messageRow?.meta ?? {}), error: message },
         });
+      } else if (persist && promptPersisted) {
+        // The failure landed before an assistant placeholder existed (for
+        // example the over-budget rejection). Persist an empty assistant
+        // row carrying the error so a reload still shows why the run
+        // stopped; history building skips empty assistant rows, so the
+        // model context is unaffected.
+        try {
+          deps.store?.appendMessage(deps.sessionId, 'assistant', '', {
+            model: deps.model,
+            error: message,
+          });
+        } catch {
+          // The fatal event above already reached any live client.
+        }
       }
     }
   } finally {
@@ -350,6 +384,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       safeEmit(deps.emit, {
         type: 'run_completed',
         status,
+        ...(failureMessage ? { error: failureMessage } : {}),
         stats: { usage, toolCalls: toolCallCount, turns, durationMs, costUsd },
       });
     }
@@ -358,6 +393,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   return {
     runId,
     status,
+    ...(failureMessage ? { error: failureMessage } : {}),
     finalText,
     usage,
     toolCalls: toolCallCount,

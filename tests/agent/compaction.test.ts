@@ -34,6 +34,7 @@ describe('compactHistory', () => {
         return 'summary';
       },
     });
+    expect(result.status).toBe('unchanged');
     expect(result.summary).toBeNull();
     expect(result.messages).toBe(messages);
     expect(calls).toBe(0);
@@ -45,10 +46,13 @@ describe('compactHistory', () => {
       messages.push({ role: 'user', content: `message-${index} ${'x'.repeat(10_000)}` });
     }
     const result = await compactHistory(messages, {
-      maxChars: 60_000,
+      maxChars: 70_000,
       keepRecent: 6,
       summarizer: async (dropped) => `summary of ${dropped.length} messages`,
     });
+    expect(result.status).toBe('compacted');
+    expect(result.charsAfter).toBe(historyChars(result.messages));
+    expect(result.charsAfter).toBeLessThanOrEqual(70_000);
     expect(result.summary).toContain('summary of');
     expect(result.droppedMessages).toBeGreaterThan(0);
     expect(historyChars(result.messages)).toBeLessThan(historyChars(messages));
@@ -83,6 +87,8 @@ describe('compactHistory', () => {
         return 'nope';
       },
     });
+    expect(result.status).toBe('over-budget');
+    if (result.status === 'over-budget') expect(result.reason).toBe('trim-over-budget');
     expect(result.summary).toBeNull();
     expect(calls).toBe(0);
   });
@@ -98,7 +104,15 @@ describe('compactHistory', () => {
       keepRecent: 1,
       summarizer: async () => 'S'.repeat(20_000),
     });
-    expect(result.summary?.length).toBe(8_000);
+    // The capped 8,000-char summary still busts a 1,000-char budget, so the
+    // result is a post-summary rejection with no success summary.
+    expect(result.status).toBe('over-budget');
+    if (result.status === 'over-budget') {
+      expect(result.reason).toBe('post-summary-over-budget');
+      expect(result.droppedMessages).toBe(1);
+    }
+    expect(result.summary).toBeNull();
+    expect(result.charsAfter).toBe(historyChars(result.messages));
     expect(result.messages[1]?.content.length).toBeLessThan(9_000);
   });
 
@@ -206,6 +220,9 @@ describe('createSummarizer', () => {
       summarizer: async () => 'unused',
     });
     expect(result.summary).toContain('Context trimmed');
+    expect(result.status).toBe('trimmed');
+    expect(result.charsAfter).toBe(historyChars(result.messages));
+    expect(result.charsAfter).toBeLessThanOrEqual(10_000);
     const kept = result.messages.find((message) => message.role === 'assistant')!;
     expect(kept.content).toContain('[message truncated]');
     expect(kept.content.length).toBeLessThan(30_000);
@@ -247,6 +264,7 @@ describe('forced compaction (manual /compact)', () => {
         return 'never called';
       },
     });
+    expect(result.status).toBe('unchanged');
     expect(result.droppedMessages).toBe(0);
     expect(result.summary).toBeNull();
     expect(result.messages).toBe(messages);
@@ -260,6 +278,7 @@ describe('forced compaction (manual /compact)', () => {
       keepRecent: 4,
       summarizer: async () => 'should not run',
     });
+    expect(result.status).toBe('unchanged');
     expect(result.droppedMessages).toBe(0);
     expect(result.summary).toBeNull();
     expect(result.messages).toBe(messages);

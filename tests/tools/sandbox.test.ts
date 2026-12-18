@@ -59,7 +59,7 @@ describe('resolveSpawnTarget', () => {
     const target = resolveSpawnTarget({ command, workspace, cwd: workspace });
     expect(target.kind).toBe('bash');
     expect(target.bin).toBe('/bin/bash');
-    expect(target.args).toEqual(['-lc', command]);
+    expect(target.args).toEqual(['-c', command]);
     expect(target.warning).toBeUndefined();
   });
 
@@ -81,7 +81,7 @@ describe('resolveSpawnTarget', () => {
       () => false,
     );
     expect(target.kind).toBe('bash');
-    expect(target.args).toEqual(['-lc', command]);
+    expect(target.args).toEqual(['-c', command]);
     expect(target.warning).toContain('bubblewrap is unavailable');
     expect(target.warning).toContain('software sandbox');
   });
@@ -118,7 +118,7 @@ describe('resolveSpawnTarget', () => {
       { command, workspace, cwd: workspace, sandbox: { network: true } },
       () => false,
     );
-    expect(target.args).toEqual(['-lc', command]);
+    expect(target.args).toEqual(['-c', command]);
   });
 });
 

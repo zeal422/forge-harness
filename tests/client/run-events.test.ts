@@ -234,6 +234,28 @@ describe('applyRunEvent', () => {
     expect(logged.subagentLogs.c1).toEqual(['line']);
   });
 
+  it('keeps an earlier compaction card across a later fatal error', () => {
+    const compacted = applyRunEvent(state(), {
+      type: 'compaction',
+      droppedMessages: 3,
+      summary: 'earlier summary',
+    });
+    const errored = applyRunEvent(compacted, {
+      type: 'error',
+      message: 'History is still over the 160000-character budget.',
+      fatal: true,
+    });
+    expect(errored.run.compaction).toBe('earlier summary');
+    expect(errored.run.status).toBe('error');
+
+    const rejectedOnly = applyRunEvent(state(), {
+      type: 'error',
+      message: 'History is still over the 160000-character budget.',
+      fatal: true,
+    });
+    expect(rejectedOnly.run.compaction).toBeUndefined();
+  });
+
   it('maps terminal run states and max-turns messaging', () => {
     const completed = applyRunEvent(state(), {
       type: 'run_completed',
@@ -285,6 +307,21 @@ describe('applyRunEvent', () => {
       },
     });
     expect(errored.run.status).toBe('error');
+    // A fatal error delivered before run_completed survives a terminal
+    // event that carries no error field of its own.
+    const fatal = applyRunEvent(state(), { type: 'error', message: 'boom', fatal: true });
+    const preserved = applyRunEvent(fatal, {
+      type: 'run_completed',
+      status: 'error',
+      stats: {
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        toolCalls: 0,
+        turns: 1,
+        durationMs: 1,
+        costUsd: 0,
+      },
+    });
+    expect(preserved.run.error).toBe('boom');
   });
 
   it('only changes status for fatal errors', () => {

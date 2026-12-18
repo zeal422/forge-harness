@@ -199,7 +199,7 @@ export function useResyncAfterRun({
               run: {
                 ...previous.run,
                 status: 'error',
-                error: 'The run ended with an error.',
+                error: previous.run.error ?? 'The run ended with an error.',
                 errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
                 pendingUserIndex: null,
                 awaitingVerdict: false,

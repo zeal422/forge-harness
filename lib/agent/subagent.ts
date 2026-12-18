@@ -43,36 +43,59 @@ export function createSubagentRunner(base: {
       const available = base.agents?.map((item) => item.name).join(', ') || 'none defined';
       return `Unknown agent "${agentName}". Custom agents available: ${available}.`;
     }
-    const result = await runAgentLoop({
-      sessionId: base.sessionId,
-      prompt: `${description}\n\n${prompt}`,
-      llm: base.llm,
-      model: agent?.model || base.model,
-      permissionMode: base.permissionMode,
-      workspace: base.workspace,
-      dataDir: base.dataDir,
-      signal: base.signal,
-      emit: (event) => {
-        if (event.type === 'approval_required' || event.type === 'approval_resolved') {
-          base.emit(event);
-        }
-      },
-      requestApproval: base.requestApproval,
-      askUser: async () => '',
-      maxTurns: agent?.maxTurns ?? maxTurns,
-      isSubagent: true,
-      allowedTools: agent?.tools ? new Set(agent.tools) : base.allowedTools,
-      toolFilter: agent?.tools ? new Set(agent.tools) : undefined,
-      agentInstructions: agent?.instructions,
-      permissionRules: base.permissionRules,
-      summarizer: base.summarizer,
-      maxHistoryChars: base.maxHistoryChars,
-      persist: false,
-      dynamicTools: base.dynamicTools,
-      hooks: base.hooks,
-      sandbox: base.sandbox,
-      secrets: base.secrets,
-    });
-    return result.finalText;
+    let result: Awaited<ReturnType<typeof runAgentLoop>>;
+    try {
+      result = await runAgentLoop({
+        sessionId: base.sessionId,
+        prompt: `${description}\n\n${prompt}`,
+        llm: base.llm,
+        model: agent?.model || base.model,
+        permissionMode: base.permissionMode,
+        workspace: base.workspace,
+        dataDir: base.dataDir,
+        signal: base.signal,
+        emit: (event) => {
+          if (event.type === 'approval_required' || event.type === 'approval_resolved') {
+            base.emit(event);
+          }
+        },
+        requestApproval: base.requestApproval,
+        askUser: async () => '',
+        maxTurns: agent?.maxTurns ?? maxTurns,
+        isSubagent: true,
+        allowedTools: agent?.tools ? new Set(agent.tools) : base.allowedTools,
+        toolFilter: agent?.tools ? new Set(agent.tools) : undefined,
+        agentInstructions: agent?.instructions,
+        permissionRules: base.permissionRules,
+        summarizer: base.summarizer,
+        maxHistoryChars: base.maxHistoryChars,
+        persist: false,
+        dynamicTools: base.dynamicTools,
+        hooks: base.hooks,
+        sandbox: base.sandbox,
+        secrets: base.secrets,
+      });
+    } catch {
+      // Setup before the loop's own try block can reject before any status
+      // exists. Raw exception text has no content-free or redaction
+      // guarantee, so normalize it here before foreground tool handling or
+      // the background queue can deliver it. A rejection landing because
+      // the parent signal aborted keeps the aborted wording.
+      throw new Error(base.signal.aborted ? 'Subagent was aborted.' : 'Subagent failed.');
+    }
+    // Failure text comes only from the status category. The loop's raw
+    // error-event message can carry provider or tool text, so it is never
+    // forwarded into subagent results.
+    switch (result.status) {
+      case 'completed':
+        return result.finalText;
+      case 'aborted':
+        throw new Error('Subagent was aborted.');
+      case 'max_turns':
+        throw new Error('Subagent stopped after reaching its turn limit.');
+      case 'error':
+      default:
+        throw new Error('Subagent failed.');
+    }
   };
 }

@@ -9,6 +9,9 @@ import { resolveSpawnTarget } from './sandbox';
 import { ToolInputError } from './types';
 import { isBlockedCommand } from './bash-classify';
 import { redactText } from '../security/redact';
+import { buildEnvironment } from '../child-environment';
+
+export { buildEnvironment } from '../child-environment';
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_CAPTURE_CHARS = 200_000;
@@ -27,22 +30,6 @@ export interface BashRunResult {
   stdout: string;
   stderr: string;
   outputPath: string | null;
-}
-
-export function buildEnvironment(): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env.PATH!,
-    HOME: process.env.HOME!,
-    TMPDIR: process.env.TMPDIR ?? '/tmp',
-    LANG: 'C.UTF-8',
-    LC_ALL: 'C.UTF-8',
-    TERM: 'dumb',
-    CI: '1',
-    FORCE_COLOR: '0',
-    SHELL: '/bin/bash',
-    USER: 'harness',
-    NODE_ENV: 'test',
-  };
 }
 
 /**

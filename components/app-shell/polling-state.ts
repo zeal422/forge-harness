@@ -74,7 +74,9 @@ export function applyPollingDetail(previous: RunUiState, detail: SessionDetail):
       run: {
         ...previous.run,
         status: 'error',
-        error: 'The run ended with an error.',
+        // Preserve a fatal error the stream already delivered; the generic
+        // text is only for settles that never presented a reason.
+        error: previous.run.error ?? 'The run ended with an error.',
         errorPersisted: reflected,
         errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
         pendingUserIndex: null,

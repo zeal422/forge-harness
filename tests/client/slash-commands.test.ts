@@ -42,6 +42,8 @@ function context(overrides: Partial<SlashCommandContext> = {}) {
       droppedToolCalls: 2,
       charsBefore: 5000,
       charsAfter: 1000,
+      overBudget: false,
+      maxChars: 160_000,
       summary: 'summary',
     })),
   };
@@ -193,6 +195,8 @@ describe('executeSlashCommand', () => {
         droppedToolCalls: 0,
         charsBefore: 0,
         charsAfter: 0,
+        overBudget: false,
+        maxChars: 160_000,
         summary: null,
       })),
     });
@@ -209,6 +213,8 @@ describe('executeSlashCommand', () => {
         droppedToolCalls: 0,
         charsBefore: 0,
         charsAfter: 0,
+        overBudget: false,
+        maxChars: 160_000,
         summary: null,
       })),
     });
@@ -222,6 +228,167 @@ describe('executeSlashCommand', () => {
     });
     await executeSlashCommand(command('compact'), failed.ctx);
     expect(failed.calls.showToast).toHaveBeenCalledWith('boom');
+  });
+
+  it('shows the error detail on an error-reason result without a budget warning', async () => {
+    const failed = context({
+      compactSession: vi.fn(async () => ({
+        ok: false,
+        reason: 'error',
+        error: 'provider down',
+        droppedMessages: 0,
+        droppedToolCalls: 0,
+        charsBefore: 200_000,
+        charsAfter: 220_008,
+        overBudget: true,
+        maxChars: 160_000,
+        summary: null,
+      })),
+    });
+    await executeSlashCommand(command('compact'), failed.ctx);
+    expect(failed.calls.showToast).toHaveBeenCalledWith('Compaction failed: provider down');
+    expect(failed.calls.resync).not.toHaveBeenCalled();
+  });
+
+  it('warns on over-budget success while still resyncing and refreshing', async () => {
+    const over = context({
+      compactSession: vi.fn(async () => ({
+        ok: true,
+        reason: 'compacted',
+        droppedMessages: 3,
+        droppedToolCalls: 1,
+        charsBefore: 300_000,
+        charsAfter: 220_008,
+        overBudget: true,
+        maxChars: 160_000,
+        summary: 'summary',
+      })),
+    });
+    await executeSlashCommand(command('compact'), over.ctx);
+    expect(over.calls.showToast).toHaveBeenCalledTimes(1);
+    expect(over.calls.showToast).toHaveBeenCalledWith(
+      'Compacted, but history is still over the 160000-character budget (220008 chars in history).',
+    );
+    expect(over.calls.resync).toHaveBeenCalledOnce();
+    expect(over.calls.refreshWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it('reports growth instead of negative freed chars on a growing compaction', async () => {
+    const grown = context({
+      compactSession: vi.fn(async () => ({
+        ok: true,
+        reason: 'compacted',
+        droppedMessages: 1,
+        droppedToolCalls: 0,
+        charsBefore: 1000,
+        charsAfter: 1500,
+        overBudget: false,
+        maxChars: 160_000,
+        summary: 'summary',
+      })),
+    });
+    await executeSlashCommand(command('compact'), grown.ctx);
+    expect(grown.calls.showToast).toHaveBeenCalledWith(
+      'Compacted: dropped 1 messages and 0 tool results, but history grew by 500 chars.',
+    );
+    expect(grown.calls.resync).toHaveBeenCalledOnce();
+  });
+
+  it('appends refusal warnings for nothing-to-drop, changed, and transaction running', async () => {
+    const cases = [
+      {
+        reason: 'nothing-to-drop',
+        base: 'Too few older messages to compact manually.',
+      },
+      {
+        reason: 'changed',
+        base: 'History changed while summarizing; nothing was compacted. Try again.',
+      },
+      {
+        reason: 'running',
+        base: 'A run claimed this session while summarizing; nothing was compacted.',
+      },
+    ];
+    for (const { reason, base } of cases) {
+      const refused = context({
+        compactSession: vi.fn(async () => ({
+          ok: false,
+          reason,
+          droppedMessages: 0,
+          droppedToolCalls: 0,
+          charsBefore: 200_000,
+          charsAfter: 220_008,
+          overBudget: true,
+          maxChars: 160_000,
+          summary: null,
+        })),
+      });
+      await executeSlashCommand(command('compact'), refused.ctx);
+      expect(refused.calls.showToast).toHaveBeenCalledWith(
+        `${base} History remains over the 160000-character budget (220008 chars in history).${reason === 'nothing-to-drop' ? ' Sending another prompt may let automatic compaction summarize older messages then.' : ''}`,
+      );
+      expect(refused.calls.resync).not.toHaveBeenCalled();
+    }
+  });
+
+  it('suppresses budget warnings on error and missing-session refusals', async () => {
+    for (const reason of ['error', 'missing-session']) {
+      const refused = context({
+        compactSession: vi.fn(async () => ({
+          ok: false,
+          reason,
+          droppedMessages: 0,
+          droppedToolCalls: 0,
+          charsBefore: 200_000,
+          charsAfter: 220_008,
+          overBudget: true,
+          maxChars: 160_000,
+          summary: null,
+        })),
+      });
+      await executeSlashCommand(command('compact'), refused.ctx);
+      const toast = refused.calls.showToast.mock.calls[0]?.[0] as string;
+      expect(toast).not.toContain('chars in history');
+      expect(refused.calls.resync).not.toHaveBeenCalled();
+    }
+    const missing = context({
+      compactSession: vi.fn(async () => ({
+        ok: false,
+        reason: 'missing-session',
+        droppedMessages: 0,
+        droppedToolCalls: 0,
+        charsBefore: 0,
+        charsAfter: null,
+        overBudget: null,
+        maxChars: 160_000,
+        summary: null,
+      })),
+    });
+    await executeSlashCommand(command('compact'), missing.ctx);
+    expect(missing.calls.showToast).toHaveBeenCalledWith(
+      'That session no longer exists; nothing was compacted.',
+    );
+  });
+
+  it('uses the early running wording without a budget warning', async () => {
+    const compactSession = vi.fn(async () => ({
+      ok: false,
+      reason: 'running',
+      droppedMessages: 0,
+      droppedToolCalls: 0,
+      charsBefore: 0,
+      charsAfter: null,
+      overBudget: null,
+      maxChars: 160_000,
+      summary: null,
+    }));
+    const early = context({ compactSession });
+    await executeSlashCommand(command('compact'), early.ctx);
+    expect(early.calls.showToast).toHaveBeenCalledWith(
+      'A run is already active for this session; nothing was compacted.',
+    );
+    expect(early.calls.resync).not.toHaveBeenCalled();
+    expect(compactSession).toHaveBeenCalledWith('s1');
   });
 
   it('sends the /init prompt only for an idle session', async () => {

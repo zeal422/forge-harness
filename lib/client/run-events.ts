@@ -234,7 +234,7 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
           error:
             event.status === 'max_turns'
               ? 'The run stopped after reaching the maximum number of turns.'
-              : event.error,
+              : (event.error ?? (event.status === 'error' ? state.run.error : undefined)),
           errorAttempt:
             status === 'error' && state.run.status !== 'error'
               ? (state.run.errorAttempt ?? 0) + 1

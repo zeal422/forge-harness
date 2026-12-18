@@ -82,6 +82,46 @@ describe('collectGitInfo', () => {
     fs.rmSync(clean, { recursive: true, force: true });
   });
 
+  it('does not forward host secrets to the git child', () => {
+    // The space in the prefix proves the redirection target below is
+    // quoted as one filename; ordinary temp paths keep working too.
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge git shim-'));
+    const logPath = path.join(shimDir, 'env.log');
+    const quotedLogPath = `'${logPath.replaceAll("'", "'\\''")}'`;
+    const script = [
+      '#!/bin/sh',
+      `env >> ${quotedLogPath}`,
+      'case "$1" in',
+      "  rev-parse) printf 'main\\n' ;;",
+      "  status) printf ' M dirty.txt\\n' ;;",
+      `  log) printf 'abc123 first commit\\n' ;;`,
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(shimDir, 'git'), script);
+    fs.chmodSync(path.join(shimDir, 'git'), 0o755);
+    try {
+      const info = collectGitInfo(shimDir, {
+        PATH: `${shimDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        HOME: os.homedir(),
+        SECRET_TOKEN: 'git-host-secret-value',
+      });
+      expect(info).toMatchObject({
+        isRepo: true,
+        branch: 'main',
+        status: ['M dirty.txt'],
+        recentCommits: ['abc123 first commit'],
+      });
+      const recorded = fs.readFileSync(logPath, 'utf8');
+      expect(recorded).toContain('GIT_TERMINAL_PROMPT=0');
+      expect(recorded).not.toContain('SECRET_TOKEN');
+      expect(recorded).not.toContain('git-host-secret-value');
+    } finally {
+      fs.rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
   it('reports a non-repository workspace', () => {
     const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-plain-'));
     const info = collectGitInfo(plain);

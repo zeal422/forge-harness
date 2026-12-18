@@ -24,6 +24,22 @@ export function resolveWorkspacesRoot(): string {
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+/**
+ * True only when the workspace root itself is a real directory. Containment
+ * proofs anchor on this root's realpath, so a symlink planted at the root
+ * (by a command running in the workspace) would silently re-anchor every
+ * check to the link target. Ancestor symlinks (a linked workspaces root or
+ * temp directory) are fine; only the root component itself is judged.
+ */
+export function isRealWorkspaceRoot(workspace: string): boolean {
+  try {
+    const stat = fs.lstatSync(path.resolve(workspace));
+    return stat.isDirectory() && !stat.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 export function getWorkspacePath(sessionId: string): string {
   // Session ids become directory names; anything with separators or `..`
   // would escape the workspaces root, so reject it before joining.
@@ -36,6 +52,12 @@ export function getWorkspacePath(sessionId: string): string {
   const root = resolveWorkspacesRoot();
   const workspace = path.join(root, sessionId); /*turbopackIgnore: true*/
   fs.mkdirSync(workspace, { recursive: true });
+  if (!isRealWorkspaceRoot(workspace)) {
+    throw new WorkspaceError(
+      `Workspace "${sessionId}" is not a real directory; refusing a symlinked workspace root.`,
+      'WORKSPACE_ROOT_UNTRUSTED',
+    );
+  }
   return workspace;
 }
 
@@ -50,6 +72,20 @@ export function ensureWorkspace(workspace: string): string {
  */
 export function resolveInsideWorkspace(workspace: string, input = '.'): string {
   const root = path.resolve(workspace);
+  // A missing root keeps the lexical fallback below (callers that create
+  // the workspace do so first); an existing symlink or non-directory root
+  // is never trusted as the containment anchor.
+  try {
+    const rootStat = fs.lstatSync(root);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new WorkspaceError(
+        `Path "${input}" is outside the session workspace. Use paths relative to the workspace root.`,
+        'PATH_OUTSIDE_WORKSPACE',
+      );
+    }
+  } catch (error) {
+    if (error instanceof WorkspaceError) throw error;
+  }
   const target = path.resolve(root, input);
   const relative = path.relative(root, target);
   if (relative === '') return target;

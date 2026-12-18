@@ -88,7 +88,274 @@ function deps(overrides: Partial<RunDeps> = {}): RunDeps {
   };
 }
 
+function streamedDeltaText(events: AgentEvent[]): string {
+  return events
+    .filter((event) => event.type === 'text_delta')
+    .map((event) => (event as { delta: string }).delta)
+    .join('');
+}
+
 describe('runAgentLoop', () => {
+  it('redacts arguments in assistant_end events but executes the originals', async () => {
+    const secret = 'hunter2secretvalue99';
+    llm = new ScriptedLLM([
+      { calls: [call('c-secret', 'write_file', { path: 'x.txt', content: `token ${secret}` })] },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ llm, secrets: [secret] }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as
+      { toolCalls?: Array<{ arguments: string }> } | undefined;
+    expect(assistantEnd).toBeDefined();
+    expect(JSON.stringify(assistantEnd!.toolCalls)).not.toContain(secret);
+    expect(JSON.stringify(assistantEnd!.toolCalls)).toContain('[redacted]');
+    expect(fs.readFileSync(path.join(workspace, 'x.txt'), 'utf8')).toBe(`token ${secret}`);
+    const persisted = store
+      .getSession(sessionId)!
+      .messages.flatMap((message) => message.toolCalls)
+      .find((entry) => entry.id === 'c-secret')!;
+    expect(JSON.stringify(persisted.args)).not.toContain(secret);
+  });
+
+  it('redacts credential-named argument fields in assistant_end events', async () => {
+    const custom = 'customvalue123456';
+    llm = new ScriptedLLM([
+      {
+        calls: [
+          call('c-field', 'write_file', {
+            path: 'x.txt',
+            content: 'body',
+            api_key: custom,
+          }),
+        ],
+      },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ llm }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as
+      { toolCalls?: Array<{ arguments: string }> } | undefined;
+    expect(JSON.stringify(assistantEnd!.toolCalls)).not.toContain(custom);
+    expect(JSON.stringify(assistantEnd!.toolCalls)).toContain('[redacted]');
+    const persisted = store
+      .getSession(sessionId)!
+      .messages.flatMap((message) => message.toolCalls)
+      .find((entry) => entry.id === 'c-field')!;
+    expect(JSON.stringify(persisted.args)).not.toContain(custom);
+  });
+
+  it('text-redacts malformed JSON arguments in assistant_end events', async () => {
+    const secret = 'hunter2secretvalue99';
+    llm = new ScriptedLLM([
+      {
+        calls: [
+          {
+            id: 'c-bad',
+            name: 'write_file',
+            arguments: `{broken apiKey: ${secret}}`,
+          } as ProviderToolCall,
+        ],
+      },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ llm, secrets: [secret] }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as
+      { toolCalls?: Array<{ arguments: string }> } | undefined;
+    expect(assistantEnd!.toolCalls?.[0]?.arguments).not.toContain(secret);
+  });
+
+  it('does not crash on a malformed secrets getter', async () => {
+    const custom = 'customvalue123456';
+    llm = new ScriptedLLM([
+      {
+        calls: [
+          call('c-malformed', 'write_file', {
+            path: 'x.txt',
+            content: 'body',
+            api_key: custom,
+          }),
+        ],
+      },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ llm, secrets: (() => undefined) as never }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as
+      { toolCalls?: Array<{ arguments: string }> } | undefined;
+    expect(JSON.stringify(assistantEnd!.toolCalls)).not.toContain(custom);
+  });
+
+  it('redacts with a secret from a later getter call after an undefined first call', async () => {
+    const secret = 'latersecretvalue99';
+    let calls = 0;
+    llm = new ScriptedLLM([
+      { calls: [call('c-first', 'write_file', { path: 'a.txt', content: 'one' })] },
+      { calls: [call('c-second', 'write_file', { path: 'b.txt', content: `token ${secret}` })] },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(
+      deps({
+        llm,
+        secrets: (() => {
+          calls += 1;
+          return calls === 1 ? undefined : [secret];
+        }) as never,
+      }),
+    );
+    expect(result.status).toBe('completed');
+    const ends = events.filter((event) => event.type === 'assistant_end') as Array<{
+      toolCalls?: Array<{ arguments: string }>;
+    }>;
+    expect(ends).toHaveLength(3);
+    expect(JSON.stringify(ends[1]!.toolCalls)).not.toContain(secret);
+    expect(JSON.stringify(ends[1]!.toolCalls)).toContain('[redacted]');
+  });
+
+  it('forces a secrets refresh for assistant_end instead of serving the TTL cache', async () => {
+    const secret = 'turnsecretvalue123';
+    llm = new ScriptedLLM([
+      {
+        calls: [call('c-ttl-turn', 'write_file', { path: 'a.txt', content: `token ${secret}` })],
+      },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(
+      deps({
+        llm,
+        // Zero-argument reads serve a stale cache; only forced reads see it.
+        secrets: (force = false) => (force ? [secret] : []),
+      }),
+    );
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as
+      { toolCalls?: Array<{ arguments: string }> } | undefined;
+    expect(assistantEnd!.toolCalls?.[0]?.arguments).not.toContain(secret);
+    expect(assistantEnd!.toolCalls?.[0]?.arguments).toContain('[redacted]');
+  });
+  it('redacts secret-bearing text in assistant_end events', async () => {
+    const secret = 'assistanttextsecret99';
+    llm = new ScriptedLLM([
+      {
+        text: `the token is ${secret}`,
+        calls: [call('c-textsecret', 'write_file', { path: 'x.txt', content: 'body' })],
+      },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ llm, secrets: [secret] }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as
+      { content?: string } | undefined;
+    expect(assistantEnd!.content).not.toContain(secret);
+    expect(assistantEnd!.content).toContain('[redacted]');
+    expect(streamedDeltaText(events)).not.toContain(secret);
+    expect(streamedDeltaText(events)).toContain('[redacted]');
+    const stored = store.getSession(sessionId)!.messages;
+    expect(JSON.stringify(stored)).not.toContain(secret);
+  });
+  it('keeps a secret split across text chunks out of every outward surface', async () => {
+    const secret = 'splitsecretvalue99';
+    class SplitLLM implements LLMClient {
+      async *stream(): AsyncGenerator<LLMChunk> {
+        yield { type: 'text', delta: 'token is splitsecret' };
+        yield { type: 'text', delta: 'value99 end' };
+        yield { type: 'finish', reason: 'stop' };
+      }
+    }
+    const result = await runAgentLoop(deps({ llm: new SplitLLM(), secrets: [secret] }));
+    expect(result.status).toBe('completed');
+    expect(result.finalText).not.toContain(secret);
+    expect(streamedDeltaText(events)).not.toContain(secret);
+    const stored = store.getSession(sessionId)!.messages;
+    expect(JSON.stringify(stored)).not.toContain(secret);
+  });
+  it('redacts buffered text on the abort path before persisting it', async () => {
+    const secret = 'abortsecretvalue99';
+    const controller = new AbortController();
+    class AbortingTextLLM implements LLMClient {
+      async *stream(): AsyncGenerator<LLMChunk> {
+        yield { type: 'text', delta: `partial ${secret}` };
+        controller.abort();
+        throw new Error('Aborted');
+      }
+    }
+    const result = await runAgentLoop(
+      deps({ llm: new AbortingTextLLM(), secrets: [secret], signal: controller.signal }),
+    );
+    expect(result.status).toBe('aborted');
+    expect(streamedDeltaText(events)).not.toContain(secret);
+    expect(streamedDeltaText(events)).toContain('[redacted]');
+    const stored = store.getSession(sessionId)!.messages;
+    expect(JSON.stringify(stored)).not.toContain(secret);
+  });
+  it('forces a secrets refresh only when a turn has calls or text', async () => {
+    let forced = 0;
+    const countingGetter = (force = false): ReadonlyArray<string> => {
+      if (force) forced += 1;
+      return [];
+    };
+    llm = new ScriptedLLM([{ text: '' }]);
+    const emptyResult = await runAgentLoop(deps({ llm, secrets: countingGetter }));
+    expect(emptyResult.status).toBe('completed');
+    expect(forced).toBe(0);
+    llm = new ScriptedLLM([{ text: 'hello' }]);
+    const textResult = await runAgentLoop(deps({ llm, secrets: countingGetter }));
+    expect(textResult.status).toBe('completed');
+    expect(forced).toBe(1);
+  });
+  it('retains previously observed secrets when a later lookup throws', async () => {
+    const secret = 'retainedsecretvalue9';
+    let broken = false;
+    class TwoTurnLLM implements LLMClient {
+      private turn = 0;
+      async *stream(): AsyncGenerator<LLMChunk> {
+        this.turn += 1;
+        if (this.turn === 1) {
+          const c = call('c-retain', 'write_file', { path: 'a.txt', content: `token ${secret}` });
+          yield { type: 'tool_call', call: c };
+        } else {
+          broken = true;
+          yield { type: 'text', delta: `again ${secret}` };
+        }
+        yield { type: 'finish', reason: this.turn === 1 ? 'tool_calls' : 'stop' };
+      }
+    }
+    const result = await runAgentLoop(
+      deps({
+        llm: new TwoTurnLLM(),
+        secrets: () => {
+          if (broken) throw new Error('getter boom');
+          return [secret, null] as unknown as string[];
+        },
+      }),
+    );
+    expect(result.status).toBe('completed');
+    expect(result.finalText).not.toContain(secret);
+    expect(result.finalText).toContain('[redacted]');
+    expect(JSON.stringify(events)).not.toContain(secret);
+  });
+  it('text-redacts malformed JSON credential fields without configured secrets', async () => {
+    const custom = 'customvalue123456';
+    llm = new ScriptedLLM([
+      {
+        calls: [
+          {
+            id: 'c-badfield',
+            name: 'write_file',
+            arguments: `{broken apiKey: ${custom}}`,
+          } as ProviderToolCall,
+        ],
+      },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ llm }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as
+      { toolCalls?: Array<{ arguments: string }> } | undefined;
+    expect(assistantEnd!.toolCalls?.[0]?.arguments).not.toContain(custom);
+    expect(assistantEnd!.toolCalls?.[0]?.arguments).toContain('[redacted]');
+  });
+
   it('completes a text-only turn and persists both messages', async () => {
     llm = new ScriptedLLM([{ text: 'Hello from the model' }]);
     const result = await runAgentLoop(deps());

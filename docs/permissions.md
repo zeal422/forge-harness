@@ -14,7 +14,7 @@ The mode is selected per session in the composer and sent with every run.
 
 - `default` is the recommended mode for interactive work: the agent can read, search and browse, but every write or command shows an approval card first.
 - `auto` is for trusted, repetitive tasks where you want zero interruptions.
-- `plan` makes the session read-only, which suits code review, architecture questions and dry-run planning.
+- `plan` makes the session read-only, which suits code review, architecture questions and dry-run planning. It also skips `forge.json` setup commands and MCP server startup, because project config is itself code execution; a warning is shown when they are skipped. In `default` and `auto` modes those commands do run from the workspace config, so only send prompts in trusted checkouts.
 
 ## Decision order
 
@@ -45,7 +45,7 @@ Rules are strings of the form `tool` (matches every use) or `tool(specifier)` (g
   }
   ```
 
-- The `permission_rules` table in SQLite, written when you click **Always allow and remember**. The proposed pattern is the command prefix for bash (first three words plus `*`), the parent directory for `write_file` / `edit_file` (`dir/**`, `*` for root files), the host for `fetch_url` (`domain:host`), and the bare tool name for everything else. Saved rules apply to all sessions (project scope).
+- The `permission_rules` table in SQLite, written when you click **Always allow and remember**. The proposed pattern is the command prefix for bash (first three words plus `*`), the parent directory for `write_file` / `edit_file` (`dir/**`, `*` for root files), the host for `fetch_url` (`domain:host`), and the bare tool name for everything else. Saved rules apply to all sessions (project scope). One tradeoff to know: a saved pattern keeps its original specifier text in the local database so it can still match, even when the command prefix contained a secret-shaped value. Client-facing displays (approval responses and `GET`/`POST /api/permissions`) redact credential-bearing patterns, including credentials observed earlier in this process, so rotating a credential out of configuration does not unmask a stored pattern; the stored rule itself is not rewritten.
 
 Specifier semantics per tool:
 

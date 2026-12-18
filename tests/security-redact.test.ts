@@ -57,6 +57,10 @@ describe('redactText', () => {
       'certs/server.pem',
       'app.secret',
       'credentials.json',
+      'keys/pgp.asc',
+      'backup.gpg',
+      'key',
+      'private',
     ]) {
       expect(isCredentialPath(candidate), candidate).toBe(true);
     }
@@ -64,6 +68,281 @@ describe('redactText', () => {
       expect(isCredentialPath(candidate), candidate).toBe(false);
     }
   });
+  it('masks private-key blocks whole, including unterminated ones', () => {
+    const body = 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAA=';
+    for (const header of [
+      'OPENSSH PRIVATE KEY',
+      'RSA PRIVATE KEY',
+      'EC PRIVATE KEY',
+      'ENCRYPTED PRIVATE KEY',
+    ]) {
+      const block = `-----BEGIN ${header}-----\n${body}\n-----END ${header}-----`;
+      const masked = redactText(`before ${block} after`);
+      expect(masked, header).not.toContain(body);
+      expect(masked, header).not.toContain('BEGIN');
+      expect(masked, header).toContain('[redacted]');
+    }
+    const pgp = `-----BEGIN PGP PRIVATE KEY BLOCK-----\n${body}\n-----END PGP PRIVATE KEY BLOCK-----`;
+    expect(redactText(pgp)).not.toContain(body);
+    const unterminated = `-----BEGIN RSA PRIVATE KEY-----\n${body}`;
+    expect(redactText(unterminated)).not.toContain(body);
+    expect(redactText(unterminated)).toContain('[redacted]');
+    const ssh2 = `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\n${body}\n---- END SSH2 ENCRYPTED PRIVATE KEY ----`;
+    expect(redactText(ssh2)).not.toContain(body);
+    const ssh2Unterminated = `---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\n${body}`;
+    expect(redactText(ssh2Unterminated)).not.toContain(body);
+    expect(redactText(ssh2Unterminated)).toContain('[redacted]');
+    // Public keys are not secrets and pass through untouched.
+    const pub = `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----`;
+    expect(redactText(pub)).toBe(pub);
+  });
+
+  it('does not end a PGP block at an END marker quoted in a Comment header', () => {
+    const faked = [
+      '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+      'Comment: -----END PGP PRIVATE KEY BLOCK-----',
+      '',
+      'pgpsecretbody123456',
+      '-----END PGP PRIVATE KEY BLOCK-----',
+      'after text',
+    ].join('\n');
+    const masked = redactText(faked);
+    expect(masked).toBe('[redacted]\nafter text');
+    expect(masked).not.toContain('pgpsecretbody123456');
+    // A fake END with no real END after it masks to end of input.
+    const noRealEnd = faked.replace('\n-----END PGP PRIVATE KEY BLOCK-----\nafter text', '');
+    expect(redactText(noRealEnd)).toBe('[redacted]');
+  });
+
+  it('skips a malformed BEGIN header line without consuming a later block', () => {
+    const malformedPublic =
+      '-----BEGIN PUBLIC KEY\npublicbody\n-----BEGIN PRIVATE KEY-----\nprivsecretbody\n-----END PRIVATE KEY-----\nafter\n';
+    const masked = redactText(malformedPublic);
+    expect(masked).toContain('-----BEGIN PUBLIC KEY\npublicbody\n');
+    expect(masked).not.toContain('privsecretbody');
+    expect(masked).toContain('[redacted]');
+    expect(masked).toContain('after');
+
+    const pubBlock = '-----BEGIN PUBLIC KEY-----\npubbody\n-----END PUBLIC KEY-----';
+    const malformedPrivate = `-----BEGIN PRIVATE KEY\nprivbody\n${pubBlock}\nafter\nmore text here\n`;
+    expect(redactText(malformedPrivate)).toContain(pubBlock);
+    expect(redactText(malformedPrivate)).toContain('more text here');
+    // Headers at end of input with no trailing newline still parse.
+    expect(redactText('-----BEGIN PUBLIC KEY-----')).toBe('-----BEGIN PUBLIC KEY-----');
+    expect(redactText('x -----BEGIN PRIVATE KEY-----')).toBe('x [redacted]');
+  });
+
+  it('masks repeated unterminated BEGIN markers in linear time', () => {
+    const repeated = '-----BEGIN RSA PRIVATE KEY-----\nshort\n'.repeat(4000);
+    const startedAt = performance.now();
+    const masked = redactText(repeated);
+    expect(masked).toBe('[redacted]');
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+  });
+
+  it('masks credential-field array items and leaves credential-field scalars unchanged', () => {
+    const safe = redactDeep({
+      password: ['hunter2hunter2', 123456],
+      token: true,
+      secret: null,
+    });
+    expect(safe.password).toEqual(['[redacted]', '[redacted]']);
+    expect(safe.token).toBe(true);
+    expect(safe.secret).toBeNull();
+  });
+
+  it('masks an SSH2 private block after PEM public blocks and passes SSH2 public blocks through', () => {
+    const pub =
+      '-----BEGIN PUBLIC KEY-----\nMFwwDQYJKoZIhvcNAQEBBQADSwAwSAJB\n-----END PUBLIC KEY-----\n';
+    const ssh2Pub =
+      '---- BEGIN SSH2 PUBLIC KEY ----\nAAAAB3NzaC1yc2EAAAADAQABAAABAQ==\n---- END SSH2 PUBLIC KEY ----\n';
+    const ssh2Priv =
+      '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nssh2secretbody123\n---- END SSH2 ENCRYPTED PRIVATE KEY ----\n';
+    expect(redactText(ssh2Pub.repeat(50))).toBe(ssh2Pub.repeat(50));
+    const masked = redactText(pub.repeat(50) + ssh2Priv + ssh2Pub.repeat(5));
+    expect(masked).not.toContain('ssh2secretbody123');
+    expect(masked).toContain('[redacted]');
+    expect(masked).toContain('BEGIN PUBLIC KEY');
+    expect(masked).toContain('BEGIN SSH2 PUBLIC KEY');
+  });
+
+  it('scans repeated public-key blocks in linear time and still masks a later private block', () => {
+    const pub =
+      '-----BEGIN PUBLIC KEY-----\nMFwwDQYJKoZIhvcNAQEBBQADSwAwSAJB\n-----END PUBLIC KEY-----\n';
+    const priv = '-----BEGIN PRIVATE KEY-----\nprivatesecretbody123\n-----END PRIVATE KEY-----\n';
+    const input = pub.repeat(20000) + priv + pub.repeat(20);
+    const startedAt = performance.now();
+    const masked = redactText(input);
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+    expect(masked).not.toContain('privatesecretbody123');
+    expect(masked).toContain('[redacted]');
+    expect(masked).toContain('BEGIN PUBLIC KEY');
+    expect(masked.startsWith(pub.repeat(20))).toBe(true);
+  });
+
+  it('masks bare hex only inside credential-file reads', () => {
+    const hex64 = '0123456789abcdef'.repeat(4);
+    expect(redactText(hex64, { maskAllAssignments: true })).toBe('[redacted]');
+    expect(redactText(`0x${hex64}`, { maskAllAssignments: true })).toBe('[redacted]');
+    expect(redactText(`0X${hex64}`, { maskAllAssignments: true })).toBe('[redacted]');
+    expect(redactText(`prefix${hex64}`, { maskAllAssignments: true })).not.toContain(hex64);
+    expect(redactText(`key material: ${hex64}`, { maskAllAssignments: true })).not.toContain(hex64);
+    // Ordinary output keeps commit-SHA-shaped hex readable.
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    expect(redactText(sha)).toBe(sha);
+    expect(redactText(hex64)).toBe(hex64);
+  });
+
+  it('masks credential-named fields in structured data', () => {
+    const safe = redactDeep({
+      apiKey: 'customvalue123456',
+      password: 'hunter2hunter2',
+      access_token: 'tokencustom123456',
+      nested: {
+        secret: 'shhsecret123456',
+        values: ['plainvalue123'],
+        max_tokens: 4096,
+        prompt_tokens: 128,
+        access_token_expires_at: 1734023456,
+      },
+      password_pin: 1234,
+      token_count: 42,
+      command: 'deploy prod',
+      token_type: 'Bearer',
+      token_endpoint_auth_method: 'client_secret_basic',
+    });
+    expect(safe.apiKey).toBe('[redacted]');
+    expect(safe.password).toBe('[redacted]');
+    expect(safe.access_token).toBe('[redacted]');
+    expect(safe.nested.secret).toBe('[redacted]');
+    expect(safe.nested.max_tokens).toBe(4096);
+    expect(safe.nested.prompt_tokens).toBe(128);
+    expect(safe.nested.access_token_expires_at).toBe(1734023456);
+    expect(safe.password_pin).toBe('[redacted]');
+    expect(safe.token_count).toBe(42);
+    expect(safe.token_type).toBe('Bearer');
+    expect(safe.token_endpoint_auth_method).toBe('client_secret_basic');
+    expect(safe.command).toBe('deploy prod');
+    expect(JSON.stringify(safe)).not.toContain('customvalue123456');
+  });
+
+  it('masks numeric-only token credentials while preserving known counters', () => {
+    const safe = redactDeep({
+      access_token: '123456789012',
+      refresh_token: '123456',
+      id_token: '999888777',
+      auth_token: '111222333',
+      token: '424242',
+      one_time_token: '654321',
+      max_tokens: 4096,
+      prompt_tokens: '12345678',
+      access_token_expires_at: 1734023456,
+      token_count: 42,
+    });
+    expect(safe.access_token).toBe('[redacted]');
+    expect(safe.refresh_token).toBe('[redacted]');
+    expect(safe.id_token).toBe('[redacted]');
+    expect(safe.auth_token).toBe('[redacted]');
+    expect(safe.token).toBe('[redacted]');
+    expect(safe.one_time_token).toBe('[redacted]');
+    expect(safe.max_tokens).toBe(4096);
+    expect(safe.prompt_tokens).toBe('12345678');
+    expect(safe.access_token_expires_at).toBe(1734023456);
+    expect(safe.token_count).toBe(42);
+    expect(redactText('access_token: 123456789012')).toBe('access_token: [redacted]');
+    expect(redactDeep({ otp_count: '123456' }).otp_count).toBe('[redacted]');
+    expect(redactDeep({ verification_code_count: '123456' }).verification_code_count).toBe(
+      '123456',
+    );
+    expect(redactDeep({ refresh_token_expires: '1734023456' }).refresh_token_expires).toBe(
+      '1734023456',
+    );
+    expect(redactDeep({ access_token_expires: '1734023456' }).access_token_expires).toBe(
+      '1734023456',
+    );
+  });
+
+  it('preserves camelCase and supported-list OIDC metadata', () => {
+    const safe = redactDeep({
+      tokenType: 'Bearer',
+      tokenEndpointAuthMethod: 'client_secret_basic',
+      token_endpoint_auth_methods_supported: ['client_secret_basic'],
+      id_token_signing_alg_values_supported: ['RS256'],
+      reasoning_tokens: 42,
+      cached_tokens: '12345678',
+    });
+    expect(safe.tokenType).toBe('Bearer');
+    expect(safe.tokenEndpointAuthMethod).toBe('client_secret_basic');
+    expect(safe.token_endpoint_auth_methods_supported).toEqual(['client_secret_basic']);
+    expect(safe.id_token_signing_alg_values_supported).toEqual(['RS256']);
+    expect(safe.reasoning_tokens).toBe(42);
+    expect(safe.cached_tokens).toBe('12345678');
+    expect(redactText('authorization_endpoint: https://idp.example/authorize')).toBe(
+      'authorization_endpoint: https://idp.example/authorize',
+    );
+    expect(redactText('token_type: client_secret_basic')).toBe('token_type: client_secret_basic');
+  });
+
+  it('preserves camelCase digit counters and masks credential fields with metadata fragments', () => {
+    const safe = redactDeep({
+      maxTokens: '4096',
+      accessTokenExpiresAt: 1734023456,
+      tokenCount: 42,
+      promptTokens: '12345678',
+    });
+    expect(safe.maxTokens).toBe('4096');
+    expect(safe.accessTokenExpiresAt).toBe(1734023456);
+    expect(safe.tokenCount).toBe(42);
+    expect(safe.promptTokens).toBe('12345678');
+    expect(redactText('maxTokens: 12345678')).toBe('maxTokens: 12345678');
+    expect(redactDeep({ maxTokens: '123456' }, { secrets: ['123456'] }).maxTokens).toBe(
+      '[redacted]',
+    );
+    // Metadata fragments mid-name do not exempt credential fields.
+    const frag = redactDeep({
+      token_endpoint_client_secret: 'leakedsecretvalue1',
+      token_type_secret: 'leakedsecretvalue2',
+      token_endpoint: 'https://idp.example/token',
+    });
+    expect(frag.token_endpoint_client_secret).toBe('[redacted]');
+    expect(frag.token_type_secret).toBe('[redacted]');
+    expect(redactText('token_endpoint_client_secret: leakedsecretvalue1')).toBe(
+      'token_endpoint_client_secret: [redacted]',
+    );
+    expect(frag.token_endpoint).toBe('https://idp.example/token');
+  });
+
+  it('preserves OIDC endpoint metadata fields', () => {
+    const safe = redactDeep({
+      authorization_endpoint: 'https://idp.example.com/oauth2/authorize',
+      token_endpoint: 'https://idp.example.com/oauth2/token',
+      authorization: 'Bearer abcdefghijklmnop',
+      access_token: 'realtoken123456',
+    });
+    expect(safe.authorization_endpoint).toBe('https://idp.example.com/oauth2/authorize');
+    expect(safe.token_endpoint).toBe('https://idp.example.com/oauth2/token');
+    expect(safe.authorization).toBe('[redacted]');
+    expect(safe.access_token).toBe('[redacted]');
+  });
+
+  it('carries credential status through nested containers and masks configured digit secrets', () => {
+    const safe = redactDeep(
+      {
+        password: { value: 'customsecret123', hint: 'visible-field' },
+        credentials: { note: 'customsecret123', token_count: 7 },
+        max_tokens: '12345678',
+      },
+      { secrets: ['12345678'] },
+    );
+    expect(safe.password.value).toBe('[redacted]');
+    expect(safe.password.hint).toBe('[redacted]');
+    expect(safe.credentials.note).toBe('[redacted]');
+    expect(safe.credentials.token_count).toBe(7);
+    expect(safe.max_tokens).toBe('[redacted]');
+    const unconfigured = redactDeep({ max_tokens: '12345678' });
+    expect(unconfigured.max_tokens).toBe('12345678');
+  });
+
   it('masks provider-shaped API keys', () => {
     expect(redactText('key: sk-proj-AAAAAAAAAAAAAAAAAAAAAAAAAA')).not.toContain('sk-proj-');
     expect(redactText('key: sk-proj-AAAAAAAAAAAAAAAAAAAAAAAAAA')).toContain('[redacted]');
@@ -430,6 +709,26 @@ describe('redaction in real runs', () => {
     expect(stored.result).toContain('[redacted]');
   });
 
+  it('redacts explicit reads of private-key files', async () => {
+    const body = 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==';
+    fs.writeFileSync(
+      path.join(workspace, 'id_rsa'),
+      `-----BEGIN OPENSSH PRIVATE KEY-----\n${body}\n-----END OPENSSH PRIVATE KEY-----\n`,
+    );
+    const llm = new ScriptedLLM([
+      { calls: [call('c4', 'read_file', { path: 'id_rsa' })] },
+      { text: 'done' },
+    ]);
+    await runAgentLoop(deps(llm));
+    const stored = store
+      .getSession(sessionId)!
+      .messages.flatMap((message) => message.toolCalls)
+      .find((entry) => entry.id === 'c4')!;
+    expect(stored.result).not.toContain(body);
+    expect(stored.result).not.toContain('OPENSSH PRIVATE KEY');
+    expect(stored.result).toContain('[redacted]');
+  });
+
   it('redacts web-shaped result data blobs', async () => {
     // The web tools return structured data alongside text; prove the data
     // path (data_json) is covered by simulating the same shape through the
@@ -450,6 +749,14 @@ describe('redactText secret length floor', () => {
       secrets: ['abc', 'long-enough-secret'],
     });
     expect(output).toBe('abc and [redacted] end');
+    // Non-string entries from malformed getters are skipped, not fatal.
+    const junk = [null, undefined, 123456, { length: 9 }] as never[];
+    expect(
+      redactText('hello long-enough-secret end', { secrets: [...junk, 'long-enough-secret'] }),
+    ).toBe('hello [redacted] end');
+    expect(
+      redactDeep({ token: '12345678', max_tokens: '87654321' }, { secrets: [...junk, '12345678'] }),
+    ).toEqual({ token: '[redacted]', max_tokens: '87654321' });
   });
 });
 
@@ -460,5 +767,33 @@ describe('collectConfiguredSecrets with a null credential record', () => {
       getProviderCredential: () => null,
     };
     expect(() => collectConfiguredSecrets(fakeStore)).not.toThrow();
+  });
+
+  it('keeps env secrets when the store fails and skips only the failing credential', () => {
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = 'permsecretvalue123';
+    try {
+      const listingFails = {
+        listProviderCredentials: () => {
+          throw new Error('db gone');
+        },
+        getProviderCredential: () => null,
+      };
+      expect(collectConfiguredSecrets(listingFails)).toContain('permsecretvalue123');
+
+      const oneFails = {
+        listProviderCredentials: () => [{ providerId: 'a' }, { providerId: 'b' }],
+        getProviderCredential: (providerId: string) => {
+          if (providerId === 'a') throw new Error('decrypt failed');
+          return { apiKey: 'sk-b-secret-123456' };
+        },
+      };
+      const secrets = collectConfiguredSecrets(oneFails);
+      expect(secrets).toContain('permsecretvalue123');
+      expect(secrets).toContain('sk-b-secret-123456');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
   });
 });

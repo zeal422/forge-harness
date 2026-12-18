@@ -65,10 +65,11 @@ export function updateToolCall(
     ToolRow | undefined;
   if (!row) return null;
   db.prepare(
-    `UPDATE tool_calls SET status = ?, result_json = ?, data_json = ?, duration_ms = ?, message_id = ?, updated_at = ?
+    `UPDATE tool_calls SET status = ?, args_json = ?, result_json = ?, data_json = ?, duration_ms = ?, message_id = ?, updated_at = ?
      WHERE id = ?`,
   ).run(
     patch.status ?? row.status,
+    patch.args === undefined ? row.args_json : JSON.stringify(patch.args),
     patch.result === undefined ? row.result_json : patch.result,
     patch.data === undefined
       ? row.data_json

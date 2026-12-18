@@ -5,6 +5,7 @@ import { proposeRule, type PermissionRule } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
 import { getWorkspacePath } from '@/lib/workspace';
 import { isVercelDeployment } from '@/lib/deploy-target';
+import { collectConfiguredSecrets, redactText } from '@/lib/security/redact';
 export const maxDuration = 300;
 
 const schema = z.object({
@@ -29,7 +30,11 @@ export async function POST(req: Request) {
   let proposal: PermissionRule | null = null;
   if (parsed.data.always && parsed.data.decision === 'allow' && pending) {
     try {
-      proposal = proposeRule(pending.tool, pending.args, getWorkspacePath(pending.sessionId));
+      proposal = proposeRule(
+        pending.tool,
+        pending.ruleArgs ?? pending.args,
+        getWorkspacePath(pending.sessionId),
+      );
     } catch {
       proposal = null;
     }
@@ -49,6 +54,12 @@ export async function POST(req: Request) {
 
   let savedRule: string | null = null;
   if (proposal) {
+    // Persist and display are separate failures: a display-computation
+    // throw must not be conflated with a failed save (and vice versa).
+    // savedRule stays null unless the rule persisted AND a safe display
+    // exists, so the response never claims a save that did not happen.
+    // The approval itself already succeeded; neither failure fails it.
+    let persisted = false;
     try {
       getStore().addPermissionRule({
         tool: proposal.tool,
@@ -56,9 +67,27 @@ export async function POST(req: Request) {
         effect: 'allow',
         scope: 'project',
       });
-      savedRule = proposal.raw;
+      persisted = true;
     } catch {
-      // The approval itself already succeeded; a failed save must not fail the answer.
+      // Failed save: savedRule stays null below.
+    }
+    if (persisted) {
+      try {
+        // The persisted rule keeps the original specifier so it still
+        // matches; the response is a display value derived from the
+        // redacted client copy, text-redacted again with configured
+        // secrets. When the redacted copy proposes nothing (a fetch host
+        // masked entire), there is no safe display value, so the
+        // response stays null even though the rule persisted.
+        const displayProposal = pending
+          ? proposeRule(pending.tool, pending.args, getWorkspacePath(pending.sessionId))
+          : null;
+        savedRule = displayProposal
+          ? redactText(displayProposal.raw, { secrets: collectConfiguredSecrets(getStore()) })
+          : null;
+      } catch {
+        savedRule = null;
+      }
     }
   }
   return json({ ok: true, savedRule });

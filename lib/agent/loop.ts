@@ -22,10 +22,40 @@ import {
   type PromptContext,
 } from './run-setup';
 import { executeToolCall } from './tool-execution';
+import { redactDeep, redactText } from '../security/redact';
 import type { RunDeps, RunResult } from './run-types';
 
 export type { RunDeps, RunResult } from './run-types';
 export { historyFromMessages } from './history';
+
+/**
+ * Redacts one provider arguments string for outward serialization. Valid
+ * JSON is parsed so field-aware redaction sees credential-named fields;
+ * malformed JSON (providers do emit it) falls back to text redaction.
+ */
+function redactArgumentsString(argumentsJson: string, secrets: ReadonlyArray<string>): string {
+  try {
+    const parsed = JSON.parse(argumentsJson) as unknown;
+    return JSON.stringify(redactDeep(parsed, { secrets }));
+  } catch {
+    return redactText(argumentsJson, { secrets });
+  }
+}
+
+/** Guarded resolution: observed values accumulate in the caller's set, so a later throwing lookup still returns this run's union. */
+function resolveRunSecrets(deps: RunDeps, force: boolean, observed: Set<string>): string[] {
+  try {
+    const raw = typeof deps.secrets === 'function' ? deps.secrets(force) : deps.secrets;
+    if (Array.isArray(raw)) {
+      for (const value of raw) {
+        if (typeof value === 'string') observed.add(value);
+      }
+    }
+  } catch {
+    // Fall through: the accumulated union below is the retained set.
+  }
+  return [...observed];
+}
 
 function zeroUsage(): TokenUsage {
   return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -52,6 +82,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   let failureMessage: string | undefined;
   let promptPersisted = false;
   let finalText = '';
+  const observedSecrets = new Set<string>();
   let currentMessageId: string | null = null;
   let todos: TodoItem[] = [];
 
@@ -87,8 +118,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   refreshSystemSlot(history, promptContext);
 
   try {
-    // An abort landing before the first turn must not persist an orphan
-    // prompt, flip the session to running, or emit run_started.
+    // An early abort must not persist an orphan prompt or emit run_started.
     if (persist && deps.store && !deps.signal.aborted) {
       const session = deps.store.getSession(deps.sessionId);
       if (!session) throw new Error(`Session not found: ${deps.sessionId}`);
@@ -104,8 +134,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         : {};
       deps.store.appendMessage(deps.sessionId, 'user', deps.prompt, promptMeta);
       promptPersisted = true;
-      // The message was persisted after the snapshot above, so it must be
-      // added to history explicitly or the model never sees this run's prompt.
+      // Persisted after the snapshot above; add explicitly for the model.
       history.push(buildPromptMessage(promptContext));
       deps.store.updateSession(deps.sessionId, { status: 'running' });
     }
@@ -125,15 +154,13 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         break;
       }
       turns = turn;
-      // Clear the previous turn's placeholder id before anything that can
-      // throw, so a later failure cannot stamp its error onto an earlier
-      // completed assistant message.
+      // Clear the placeholder id before anything can throw, so a later
+      // failure cannot stamp its error onto an earlier completed message.
       currentMessageId = null;
       promptContext.todos = todos;
       refreshSystemSlot(history, promptContext);
 
-      // Deliver steering messages and finished background results before
-      // compaction so the model sees them as normal history.
+      // Deliver steering/background inputs before compaction.
       const injected = await collectTurnInputs(deps, persist);
       history.push(...injected);
 
@@ -179,8 +206,8 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           signal: deps.signal,
         })) {
           if (chunk.type === 'text') {
+            // Buffered to turn end: per-chunk redaction misses split secrets.
             text += chunk.delta;
-            safeEmit(deps.emit, { type: 'text_delta', messageId, delta: chunk.delta });
           } else if (chunk.type === 'tool_call') {
             toolCalls.push(chunk.call);
           } else if (chunk.type === 'usage') {
@@ -190,9 +217,18 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       } catch (error) {
         if (deps.signal.aborted) {
           status = 'aborted';
+          const abortSecrets = resolveRunSecrets(
+            deps,
+            toolCalls.length > 0 || text.length > 0,
+            observedSecrets,
+          );
+          const redactedPartial = redactText(text, { secrets: abortSecrets });
+          if (redactedPartial) {
+            safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedPartial });
+          }
           if (persist) {
             deps.store!.updateMessage(messageId, {
-              content: text,
+              content: redactedPartial,
               meta: {
                 model: deps.model,
                 durationMs: Math.round(performance.now() - turnStartedAt),
@@ -210,9 +246,23 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         costUsd += estimateCostUsd(deps.providerId ?? '', deps.model, turnUsage);
         safeEmit(deps.emit, { type: 'usage', usage: turnUsage, cumulative: usage });
       }
+      const normalizedCalls = toolCalls.map((call, index) => ({
+        id: call.id || `call_${runId}_${index}`,
+        name: call.name,
+        arguments: call.arguments,
+      }));
+      // Outward copies (delta, persisted, assistant_end, finalText) are
+      // redacted; history keeps the original. Force refresh only when this
+      // turn carries arguments or text; empty turns keep the cached path.
+      const needsFreshSecrets = normalizedCalls.length > 0 || text.length > 0;
+      const runSecrets = resolveRunSecrets(deps, needsFreshSecrets, observedSecrets);
+      const redactedText = redactText(text, { secrets: runSecrets });
+      if (redactedText) {
+        safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedText });
+      }
       if (persist) {
         deps.store!.updateMessage(messageId, {
-          content: text,
+          content: redactedText,
           meta: {
             model: deps.model,
             durationMs: turnDuration,
@@ -220,17 +270,14 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           },
         });
       }
-
-      const normalizedCalls = toolCalls.map((call, index) => ({
-        id: call.id || `call_${runId}_${index}`,
-        name: call.name,
-        arguments: call.arguments,
-      }));
       safeEmit(deps.emit, {
         type: 'assistant_end',
         messageId,
-        content: text,
-        toolCalls: normalizedCalls,
+        content: redactedText,
+        toolCalls: normalizedCalls.map((call) => ({
+          ...call,
+          arguments: redactArgumentsString(call.arguments, runSecrets),
+        })),
         usage: turnUsage,
       });
 
@@ -241,22 +288,20 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       });
 
       if (normalizedCalls.length === 0) {
-        // Steering queued during this final turn delivers as the next
-        // turn instead of vanishing when the run finishes. The drain is
-        // destructive (registry-backed), so this continuation terminates.
+        // Steering queued during this final turn delivers as the next turn
+        // instead of vanishing; the destructive drain ends this loop.
         const injected = await collectTurnInputs(deps, persist);
         if (injected.length > 0) {
           history.push(...injected);
           continue;
         }
-        finalText = text;
+        finalText = redactedText;
         status = 'completed';
         break;
       }
 
       let aborted = false;
-      // Snapshot state captured before the first mutating tool call of this
-      // message; flushed into the snapshots table after the turn's tools run.
+      // Snapshot captured before this message's first mutation; flushed after.
       let turnCapture: SnapshotCapture | null = null;
 
       for (const call of normalizedCalls) {
@@ -329,11 +374,8 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           meta: { ...(messageRow?.meta ?? {}), error: message },
         });
       } else if (persist && promptPersisted) {
-        // The failure landed before an assistant placeholder existed (for
-        // example the over-budget rejection). Persist an empty assistant
-        // row carrying the error so a reload still shows why the run
-        // stopped; history building skips empty assistant rows, so the
-        // model context is unaffected.
+        // Failure landed before an assistant placeholder existed: persist
+        // an empty row carrying the error so reloads show why it stopped.
         try {
           deps.store?.appendMessage(deps.sessionId, 'assistant', '', {
             model: deps.model,

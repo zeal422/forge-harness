@@ -151,6 +151,150 @@ describe('grep tool', () => {
     fs.rmSync(outside, { recursive: true, force: true });
   });
 
+  it('does not leak symlinked directory content through a glob filter', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-sym-'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'needle outside secret');
+    fs.symlinkSync(outside, path.join(workspace, 'link'));
+    fs.writeFileSync(path.join(workspace, 'real.txt'), 'needle inside');
+    const result = await grepTool.execute({ pattern: 'needle', glob: '**/*.txt' }, ctx);
+    expect(result.output).toContain('real.txt:1: needle inside');
+    expect(result.output).not.toContain('outside');
+    expect(result.output).not.toContain('link/secret.txt');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('does not list files under symlinked directories', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-sym-'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'hidden');
+    fs.symlinkSync(outside, path.join(workspace, 'link'));
+    fs.writeFileSync(path.join(workspace, 'real.txt'), 'visible');
+    const result = await globTool.execute({ pattern: '**/*.txt' }, ctx);
+    const data = result.data as { matches: string[] };
+    expect(data.matches).toContain('real.txt');
+    expect(data.matches).not.toContain('link/secret.txt');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('does not read through a symlinked file matched by a glob filter', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-sym-'));
+    fs.writeFileSync(path.join(outside, 'needle.txt'), 'needle through link');
+    fs.symlinkSync(path.join(outside, 'needle.txt'), path.join(workspace, 'link.txt'));
+    const result = await grepTool.execute({ pattern: 'needle', glob: '**/*.txt' }, ctx);
+    expect(result.output).toContain('0 matches');
+    expect(result.output).not.toContain('through link');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('does not traverse a symlinked component named by the glob pattern', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-sym-'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'needle outside secret');
+    fs.symlinkSync(outside, path.join(workspace, 'link'));
+    const globResult = await globTool.execute({ pattern: 'link/*.txt' }, ctx);
+    const globData = globResult.data as { matches: string[] };
+    expect(globData.matches).not.toContain('link/secret.txt');
+    const grepResult = await grepTool.execute({ pattern: 'needle', glob: 'link/*.txt' }, ctx);
+    expect(grepResult.output).toContain('0 matches');
+    expect(grepResult.output).not.toContain('outside secret');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('still follows a symlinked component that resolves inside the workspace', async () => {
+    fs.mkdirSync(path.join(workspace, 'realdir'));
+    fs.writeFileSync(path.join(workspace, 'realdir', 'note.txt'), 'needle inside target');
+    fs.symlinkSync(path.join(workspace, 'realdir'), path.join(workspace, 'linkdir'));
+    const grepResult = await grepTool.execute({ pattern: 'needle', glob: 'linkdir/*.txt' }, ctx);
+    expect(grepResult.output).toContain('needle inside target');
+  });
+
+  it('hides glob matches that address the parent directory', async () => {
+    const outsideFile = `forge-outside-${Date.now()}.txt`;
+    const outsidePath = path.join(os.tmpdir(), outsideFile);
+    fs.writeFileSync(outsidePath, 'needle outside parent\n');
+    try {
+      const globResult = await globTool.execute({ pattern: `../${outsideFile}` }, ctx);
+      const globData = globResult.data as { matches: string[] };
+      expect(globData.matches).toEqual([]);
+      const grepResult = await grepTool.execute(
+        { pattern: 'needle', glob: `../${outsideFile}` },
+        ctx,
+      );
+      expect(grepResult.output).toContain('0 matches');
+      expect(grepResult.output).not.toContain('outside parent');
+    } finally {
+      fs.rmSync(outsidePath, { force: true });
+    }
+  });
+
+  it('includes dotdot-prefixed filenames inside the workspace', async () => {
+    fs.writeFileSync(path.join(workspace, '..notes.txt'), 'needle in dotdot notes\n');
+    const globResult = await globTool.execute({ pattern: '..notes.txt' }, ctx);
+    const globData = globResult.data as { matches: string[] };
+    expect(globData.matches).toContain('..notes.txt');
+    const grepResult = await grepTool.execute({ pattern: 'needle', glob: '..notes.txt' }, ctx);
+    expect(grepResult.output).toContain('..notes.txt:1: needle in dotdot notes');
+  });
+
+  it('rejects a file glob base as not a directory', async () => {
+    fs.writeFileSync(path.join(workspace, 'base-file.txt'), 'x');
+    await expect(
+      globTool.execute({ pattern: '*.txt', path: 'base-file.txt' }, ctx),
+    ).rejects.toThrow(ToolInputError);
+    await expect(
+      globTool.execute({ pattern: '*.txt', path: 'base-file.txt' }, ctx),
+    ).rejects.toThrow(/is not a directory/);
+  });
+
+  it('labels broken in-workspace symlinks separately from outside matches', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-glob-out-'));
+    fs.writeFileSync(path.join(outside, 'outside.txt'), 'outside');
+    fs.writeFileSync(path.join(workspace, 'real.txt'), 'needle');
+    fs.symlinkSync(path.join(workspace, 'missing-target.txt'), path.join(workspace, 'broken.txt'));
+    fs.symlinkSync(path.join(outside, 'outside.txt'), path.join(workspace, 'link-out.txt'));
+    const result = await globTool.execute({ pattern: '*.txt' }, ctx);
+    const data = result.data as { matches: string[]; filteredOut?: number };
+    expect(data.matches).toContain('real.txt');
+    expect(data.matches).not.toContain('broken.txt');
+    expect(data.matches).not.toContain('link-out.txt');
+    expect(data.filteredOut).toBe(2);
+    expect(result.output).toContain('1 broken symlink match hidden');
+    expect(result.output).toContain('1 match outside the workspace hidden');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('rejects a symlinked workspace root instead of anchoring to its target', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-search-rootlink-'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'needle outside');
+    const linkedWorkspace = path.join(path.dirname(workspace), `linked-${Date.now()}`);
+    fs.symlinkSync(outside, linkedWorkspace, 'dir');
+    const linkedCtx = { ...ctx, workspace: linkedWorkspace };
+    try {
+      await expect(grepTool.execute({ pattern: 'needle' }, linkedCtx)).rejects.toThrow(
+        /outside the session workspace/,
+      );
+      await expect(globTool.execute({ pattern: '*.txt' }, linkedCtx)).rejects.toThrow(
+        /outside the session workspace/,
+      );
+    } finally {
+      fs.rmSync(linkedWorkspace, { force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a missing grep base as a tool input error', async () => {
+    await expect(grepTool.execute({ pattern: 'x', path: 'missing.txt' }, ctx)).rejects.toThrow(
+      ToolInputError,
+    );
+    await expect(grepTool.execute({ pattern: 'x', path: 'missing.txt' }, ctx)).rejects.toThrow(
+      'does not exist',
+    );
+  });
+
+  it('reports a missing glob base as a tool input error', async () => {
+    await expect(globTool.execute({ pattern: '*.txt', path: 'missing-dir' }, ctx)).rejects.toThrow(
+      ToolInputError,
+    );
+  });
+
   it('rejects invalid regular expressions', async () => {
     await expect(grepTool.execute({ pattern: '(' }, ctx)).rejects.toBeInstanceOf(ToolInputError);
   });

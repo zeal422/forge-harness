@@ -370,3 +370,38 @@ describe('startSessionRun subagent flow', () => {
     expect(logs).toHaveLength(2);
   });
 });
+
+describe('pending interaction rehydration', () => {
+  it('masks args and reason with a secret configured while approval is unresolved', async () => {
+    const secret = 'pendingenvsecret123';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    delete process.env.FORGE_ACCESS_TOKEN;
+    const registry = getRunRegistry();
+    registry.start(sessionId, 'r-env-pending');
+    try {
+      const promise = registry.requestApproval(
+        sessionId,
+        {
+          callId: 'c-env-pending',
+          tool: 'bash',
+          args: { command: `deploy ${secret}` },
+          reason: `approve deploy ${secret}`,
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      // The credential is configured only after the approval is pending:
+      // response-time collection in getPendingInteractions must mask it.
+      process.env.FORGE_ACCESS_TOKEN = secret;
+      const pending = getPendingInteractions(sessionId);
+      expect(JSON.stringify(pending.approvals[0]!.args)).not.toContain(secret);
+      expect(pending.approvals[0]!.reason).not.toContain(secret);
+      expect(registry.resolveApproval('c-env-pending', 'allow')).toBe(true);
+      await expect(promise).resolves.toEqual({ decision: 'allow' });
+    } finally {
+      registry.finish(sessionId, 'completed');
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+});

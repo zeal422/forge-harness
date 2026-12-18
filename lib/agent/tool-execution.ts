@@ -61,6 +61,51 @@ export async function executeToolCall(
   const args = parseArgs(call.arguments);
   const tool = ctx.toolMap.get(toolName);
   const risk = tool ? (tool.evaluateRisk ? tool.evaluateRisk(args) : tool.risk) : 'execute';
+  // A getter resolves fresh per call so mid-run credentials join the set.
+  // The initial lookup is forced: it feeds outward surfaces (the tool_call
+  // event and the persisted row) before any wait can refresh it later.
+  const asSecretList = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
+  type SecretsGetter = (force?: boolean) => ReadonlyArray<string>;
+  const callSecretsGetter = (getter: SecretsGetter, force = false): string[] => {
+    try {
+      return asSecretList(getter(force));
+    } catch {
+      return [];
+    }
+  };
+  const secretsGetter = typeof deps.secrets === 'function' ? (deps.secrets as SecretsGetter) : null;
+  let resolvedSecrets = secretsGetter
+    ? callSecretsGetter(secretsGetter, true)
+    : asSecretList(deps.secrets ?? []);
+  const refreshSecrets = (): ReadonlyArray<string> => {
+    if (secretsGetter) {
+      // Forced refresh at continuation points (after approval, hook and
+      // execution waits) bypasses the runner TTL cache, so credentials
+      // added during the wait join before any protected surface is built.
+      // Keep the union observed during this call so a credential rotated
+      // away mid-call still masks call-start values. A malformed or
+      // throwing getter degrades to no new secrets.
+      resolvedSecrets = [
+        ...new Set([...resolvedSecrets, ...callSecretsGetter(secretsGetter, true)]),
+      ];
+    }
+    return resolvedSecrets;
+  };
+  // Arguments cross several boundaries the result redactor never sees:
+  // persisted tool-call rows (resent to the provider from stored history),
+  // SSE events, approval payloads and HTTP hook payloads. Everything
+  // outward gets the redacted copy; the tool itself still runs the
+  // original arguments, and permission evaluation keeps the originals too.
+  const safeArgs = redactDeep(args, { secrets: resolvedSecrets });
+  // Refreshes mutate this object in place: the pending approval holds this
+  // reference, so listPending sees the re-redacted args after a wait.
+  const refreshSafeArgs = (): Record<string, unknown> => {
+    const fresh = redactDeep(args, { secrets: resolvedSecrets });
+    for (const key of Object.keys(safeArgs)) delete safeArgs[key];
+    Object.assign(safeArgs, fresh);
+    return safeArgs;
+  };
 
   // Persistence updates target the row addToolCall actually wrote: a
   // provider-duplicate call id is suffixed there, and updating by the
@@ -72,15 +117,37 @@ export async function executeToolCall(
         messageId: ctx.messageId,
         id: callId,
         tool: toolName,
-        args,
+        args: safeArgs,
       }).id
     : callId;
+  // Re-redacted args computed after a wait are written back here so a
+  // credential added while waiting cannot survive in the stored row.
+  const persistSafeArgs = (): void => {
+    if (persist) deps.store!.updateToolCall(persistId, { args: safeArgs });
+  };
+  // Held until after the pre-tool hook wait so late credentials mask it.
+  let approvalNote: string | null = null;
+  let approvalNoteEntry: AgentMessage | null = null;
+  const pushApprovalNote = (): void => {
+    if (!approvalNote) return;
+    approvalNoteEntry = {
+      role: 'user',
+      content: redactText(approvalNote, { secrets: resolvedSecrets }),
+    };
+    history.push(approvalNoteEntry);
+  };
+  // Rewrite the pushed entry with the final set after execution.
+  const reRedactApprovalNote = (): void => {
+    if (approvalNoteEntry && approvalNote) {
+      approvalNoteEntry.content = redactText(approvalNote, { secrets: resolvedSecrets });
+    }
+  };
   safeEmit(deps.emit, {
     type: 'tool_call',
     callId,
     messageId: ctx.messageId,
     tool: toolName,
-    args,
+    args: safeArgs,
     risk,
   });
 
@@ -111,7 +178,9 @@ export async function executeToolCall(
   });
 
   if (permission.decision === 'deny') {
-    const output = `Permission denied: ${permission.reason}`;
+    const output = redactText(`Permission denied: ${permission.reason}`, {
+      secrets: resolvedSecrets,
+    });
     if (persist) {
       deps.store!.updateToolCall(persistId, { status: 'denied', result: output, durationMs: 0 });
     }
@@ -131,33 +200,45 @@ export async function executeToolCall(
     if (persist) {
       deps.store!.updateToolCall(persistId, { status: 'awaiting_approval' });
     }
-    const reason = permission.reason;
+    const reason = redactText(permission.reason, { secrets: resolvedSecrets });
     safeEmit(deps.emit, {
       type: 'approval_required',
       callId,
       tool: toolName,
-      args,
+      args: safeArgs,
       reason,
     });
     const approval = await deps.requestApproval(
       {
         callId,
         tool: toolName,
-        args,
+        args: safeArgs,
         reason,
         createdAt: new Date().toISOString(),
+        // Server-only originals so an "always allow" rule proposes from the
+        // real command, not the redacted copy clients see. The registry
+        // strips this from every client serialization.
+        ruleArgs: args,
       },
       deps.signal,
     );
+    // The approval wait may have spanned a credential change: refresh
+    // before the denial output below and before hook payloads are built.
+    refreshSecrets();
     safeEmit(deps.emit, { type: 'approval_resolved', callId, decision: approval.decision });
     if (approval.decision !== 'allow') {
       const comment = approval.comment?.trim();
-      const output = comment
-        ? `Permission denied by the user: ${comment}. Do not retry the same action without changing your approach or asking for clarification.`
-        : 'Permission denied by the user. Do not retry the same action without changing your approach or asking for clarification.';
+      const output = redactText(
+        comment
+          ? `Permission denied by the user: ${comment}. Do not retry the same action without changing your approach or asking for clarification.`
+          : 'Permission denied by the user. Do not retry the same action without changing your approach or asking for clarification.',
+        { secrets: resolvedSecrets },
+      );
+      refreshSafeArgs();
       if (persist) {
         deps.store!.updateToolCall(persistId, {
           status: 'denied',
+          args: safeArgs,
           result: output,
           durationMs: 0,
         });
@@ -173,21 +254,18 @@ export async function executeToolCall(
       history.push({ role: 'tool', toolCallId: callId, name: toolName, content: output });
       return { aborted: false, counted: false, history };
     }
+    refreshSafeArgs();
     if (persist) {
-      deps.store!.updateToolCall(persistId, { status: 'running' });
+      deps.store!.updateToolCall(persistId, { status: 'running', args: safeArgs });
     }
     if (approval.comment?.trim()) {
-      // An approval note arrives alongside the result, like Claude Code.
-      history.push({
-        role: 'user',
-        content: `[Note attached to your approval of ${toolName}] ${approval.comment.trim()}`,
-      });
+      approvalNote = `[Note attached to your approval of ${toolName}] ${approval.comment.trim()}`;
     }
   }
 
   // preToolUse hooks fire last: a call already denied by rules or the
   // user should not wake external systems, but a hook can still stop it.
-  const hookPayload = { callId, tool: toolName, args };
+  const hookPayload = { callId, tool: toolName, args: safeArgs };
   if (deps.hooks && deps.hooks.preToolUse.length > 0) {
     const verdict = await firePreToolUseHooks(deps.hooks.preToolUse, hookPayload, {
       signal: deps.signal,
@@ -195,8 +273,14 @@ export async function executeToolCall(
       sessionId: deps.sessionId,
       fetchImpl: deps.hookFetch,
     });
+    // Same refresh after the hook wait, before the denial reason below.
+    refreshSecrets();
+    refreshSafeArgs();
+    persistSafeArgs();
     if (verdict.blocked) {
-      const output = `Permission denied: ${verdict.reason}`;
+      const output = redactText(`Permission denied: ${verdict.reason}`, {
+        secrets: resolvedSecrets,
+      });
       if (persist) {
         deps.store!.updateToolCall(persistId, {
           status: 'denied',
@@ -212,11 +296,13 @@ export async function executeToolCall(
         output,
         durationMs: 0,
       });
+      pushApprovalNote();
       history.push({ role: 'tool', toolCallId: callId, name: toolName, content: output });
       return { aborted: false, counted: false, history };
     }
   }
 
+  pushApprovalNote();
   if (toolName === 'ask_user' && persist) {
     deps.store!.updateToolCall(persistId, { status: 'waiting' });
   }
@@ -234,10 +320,6 @@ export async function executeToolCall(
   // A timed-out tool must not keep running as a zombie: it gets its own
   // controller, aborted when the timeout wins the race (or the run aborts),
   // and killed outright once the race settles.
-  // A getter resolves fresh per call so credentials added mid-run join the
-  // redaction set without waiting for the next run.
-  const resolvedSecrets =
-    typeof deps.secrets === 'function' ? deps.secrets() : (deps.secrets ?? []);
   const toolController = new AbortController();
   const onOuterAbort = () => toolController.abort();
   deps.signal.addEventListener('abort', onOuterAbort, { once: true });
@@ -258,7 +340,7 @@ export async function executeToolCall(
         todos: ctx.todos,
         sandbox: deps.sandbox,
         agents: deps.agents,
-        secrets: resolvedSecrets,
+        secrets: () => refreshSecrets(), // live: bash resolves at redaction time
         store: deps.store,
         emit: deps.emit,
         setTodos: ctx.setTodos,
@@ -281,6 +363,11 @@ export async function executeToolCall(
     toolController.abort();
   }
   const durationMs = Math.round(performance.now() - toolStartedAt);
+  // Execution itself is a wait too: refresh once more so a credential
+  // added while the tool ran still masks its result and data blob.
+  refreshSecrets();
+  refreshSafeArgs();
+  reRedactApprovalNote();
   // Redact before anything downstream: the store, the transcript and the model
   // all receive this text. Explicit file reads are exempt because the user
   // asked to see exactly that content, unless the file is credential-shaped.
@@ -301,6 +388,7 @@ export async function executeToolCall(
   if (persist) {
     deps.store!.updateToolCall(persistId, {
       status: resultStatus,
+      args: safeArgs,
       result: output,
       data: safeData ?? null,
       durationMs,
@@ -333,7 +421,16 @@ export async function executeToolCall(
     try {
       await firePostToolUseHooks(
         deps.hooks.postToolUse,
-        { ...hookPayload, status: resultStatus, output, durationMs },
+        {
+          ...hookPayload,
+          // Rebuilt from the originals with the latest set: credentials
+          // added during the pre-hook wait or execution are covered here,
+          // not only in the pre-hook payload copy.
+          args: redactDeep(args, { secrets: resolvedSecrets }),
+          status: resultStatus,
+          output,
+          durationMs,
+        },
         {
           signal: deps.signal,
           runId: ctx.runId,

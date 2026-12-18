@@ -80,8 +80,8 @@ export async function runBash(options: {
   /** Data root for bash output logs; defaults to the resolved data dir. */
   dataDir?: string;
   sandbox?: { network: boolean };
-  /** Configured secret values masked out of captured output and the log file. */
-  secrets?: ReadonlyArray<string>;
+  /** Configured secret values masked out of captured output and the log file. A getter resolves at redaction time, after the command ran. */
+  secrets?: ReadonlyArray<string> | (() => ReadonlyArray<string>);
 }): Promise<BashRunResult> {
   const startedAt = performance.now();
   const cwd = resolveInsideWorkspace(options.workspace, options.cwd ?? '.');
@@ -192,7 +192,16 @@ export async function runBash(options: {
   // no secrets are configured, because the persisted log file is never
   // re-processed downstream. Exact configured secrets are masked on top, and
   // the caller redacts again as defense in depth (idempotent).
-  const redactionOptions = { secrets: options.secrets ?? [] };
+  let resolvedSecrets: unknown;
+  try {
+    resolvedSecrets =
+      typeof options.secrets === 'function' ? options.secrets() : (options.secrets ?? []);
+  } catch {
+    resolvedSecrets = [];
+  }
+  const redactionOptions = {
+    secrets: Array.isArray(resolvedSecrets) ? resolvedSecrets : [],
+  };
   stdout = redactText(stdout, redactionOptions);
   stderr = redactText(stderr, redactionOptions);
 

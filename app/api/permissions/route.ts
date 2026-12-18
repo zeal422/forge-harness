@@ -2,7 +2,19 @@ import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { ruleFromRecord, validateRuleInput } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
+import { collectConfiguredSecrets, redactText } from '@/lib/security/redact';
 export const maxDuration = 300;
+
+/** Redaction set for client-facing rule displays; stored patterns stay original for matching. */
+function displaySecrets(store: ReturnType<typeof getStore>): ReadonlyArray<string> {
+  try {
+    return collectConfiguredSecrets(store);
+  } catch {
+    // The collector never throws for store failures; this guards the
+    // contract so env secrets still mask if that ever changes.
+    return collectConfiguredSecrets();
+  }
+}
 
 const addSchema = z.object({
   tool: z.string().min(1).max(64),
@@ -16,15 +28,19 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const sessionId = searchParams.get('sessionId');
   const store = getStore();
+  const secrets = displaySecrets(store);
   const rules = store.listPermissionRules(sessionId).map((record) => ({
     id: record.id,
     tool: record.tool,
-    pattern: record.pattern,
+    pattern: redactText(record.pattern, { secrets }),
     effect: record.effect,
     scope: record.scope,
     sessionId: record.sessionId,
     createdAt: record.createdAt,
-    raw: ruleFromRecord(record.tool, record.pattern, record.effect)?.raw ?? null,
+    raw: (() => {
+      const raw = ruleFromRecord(record.tool, record.pattern, record.effect)?.raw ?? null;
+      return raw === null ? null : redactText(raw, { secrets });
+    })(),
   }));
   return json({ rules });
 }
@@ -67,7 +83,11 @@ export async function POST(req: Request) {
     }
     throw error;
   }
-  return json({ rule: record }, { status: 201 });
+  const secrets = displaySecrets(store);
+  return json(
+    { rule: { ...record, pattern: redactText(record.pattern, { secrets }) } },
+    { status: 201 },
+  );
 }
 
 export async function DELETE(req: Request) {

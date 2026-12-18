@@ -379,6 +379,55 @@ describe('child environment', () => {
   });
 });
 
+describe('runBash secret resolution', () => {
+  it('falls back to shape redaction when the secrets getter throws', async () => {
+    const result = await runBash({
+      command: 'printf sk-ant-api03-abcdefghij1234567890',
+      workspace,
+      signal: new AbortController().signal,
+      secrets: (() => {
+        throw new Error('getter boom');
+      }) as never,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('[redacted]');
+    expect(result.stdout).not.toContain('sk-ant-');
+    expect(result.outputPath).not.toBeNull();
+  });
+
+  it('skips non-string secret entries from the getter instead of throwing', async () => {
+    const secret = 'elementsecretvalue1';
+    const result = await runBash({
+      command: `printf ${secret}`,
+      workspace,
+      signal: new AbortController().signal,
+      secrets: (() => [null, undefined, 42, secret]) as never,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain(secret);
+    expect(result.stdout).toContain('[redacted]');
+    expect(fs.readFileSync(result.outputPath!, 'utf8')).not.toContain(secret);
+  });
+
+  it('resolves a live secrets getter at redaction time', async () => {
+    const secret = 'livesecretvalue123';
+    let current: string[] = [];
+    const timer = setTimeout(() => {
+      current = [secret];
+    }, 50);
+    const result = await runBash({
+      command: `sleep 0.3; printf ${secret}`,
+      workspace,
+      signal: new AbortController().signal,
+      secrets: () => current,
+    });
+    clearTimeout(timer);
+    expect(result.stdout).not.toContain(secret);
+    expect(result.stdout).toContain('[redacted]');
+    expect(fs.readFileSync(result.outputPath!, 'utf8')).not.toContain(secret);
+  });
+});
+
 describe('unknown command handling', () => {
   it('propagates the shell command-not-found exit code', async () => {
     const result = await runBash({

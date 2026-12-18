@@ -93,6 +93,16 @@ describe('workspace paths', () => {
     fs.rmSync(outside, { recursive: true, force: true });
   });
 
+  it('rejects a symlinked workspace root in resolution and creation', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-ws-out-'));
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'outside');
+    const linkedRoot = path.join(root, 'linked-session');
+    fs.symlinkSync(outside, linkedRoot, 'dir');
+    expect(() => resolveInsideWorkspace(linkedRoot, 'secret.txt')).toThrow(WorkspaceError);
+    expect(() => getWorkspacePath('linked-session')).toThrow(/symlinked workspace root/);
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
   it('computes relative display paths', () => {
     expect(relativeToWorkspace(workspace, path.join(workspace, 'a/b.txt'))).toBe(
       path.join('a', 'b.txt'),

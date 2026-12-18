@@ -53,13 +53,38 @@ export function refreshSystemSlot(history: AgentMessage[], ctx: PromptContext): 
   }
 }
 
+// Observed secrets per deps object: turn-boundary calls for one run share
+// the union, so a later throwing lookup still masks with retained values.
+const observedByDeps = new WeakMap<RunDeps, Set<string>>();
+
 /** Queued steering messages + finished background subagents, persisted and announced. */
 export async function collectTurnInputs(deps: RunDeps, persist: boolean): Promise<AgentMessage[]> {
   const injected: AgentMessage[] = [];
   const finished: FinishedSubagent[] = deps.backgroundSubagents
     ? await deps.backgroundSubagents.drainFinished()
     : [];
-  const secrets = typeof deps.secrets === 'function' ? deps.secrets() : deps.secrets;
+  // Forced refresh at this delivery boundary, guarded like the loop and
+  // tool execution: a throwing getter degrades to shape redaction only,
+  // never drops the injected results. Resolved only when there is a
+  // finished result to redact, so empty turn boundaries keep the cache.
+  let observed = observedByDeps.get(deps);
+  if (!observed) {
+    observed = new Set<string>();
+    observedByDeps.set(deps, observed);
+  }
+  if (finished.length > 0) {
+    try {
+      const raw = typeof deps.secrets === 'function' ? deps.secrets(true) : deps.secrets;
+      if (Array.isArray(raw)) {
+        for (const value of raw) {
+          if (typeof value === 'string') observed.add(value);
+        }
+      }
+    } catch {
+      // Fall through: the accumulated union below is the retained set.
+    }
+  }
+  const secrets = [...observed];
   for (const task of finished) {
     const body = task.ok
       ? `[Background subagent completed] ${task.description}\n\n${truncate(task.result, 20_000)}`
@@ -67,7 +92,7 @@ export async function collectTurnInputs(deps: RunDeps, persist: boolean): Promis
     // Background results are tool-shaped output: same redaction contract
     // as the late-result path in the session runner, whichever turn
     // boundary (or completion drain) delivers them.
-    injected.push({ role: 'user', content: redactText(body, { secrets: secrets ?? [] }) });
+    injected.push({ role: 'user', content: redactText(body, { secrets }) });
   }
   for (const content of deps.drainQueuedMessages?.() ?? []) {
     injected.push({ role: 'user', content });

@@ -63,10 +63,15 @@ export async function POST(req: Request, context: RouteContext) {
 
   let removedMessages = 0;
   if (wantsConversation) {
-    // A run may have started while files were being restored; refuse to cut
-    // the transcript underneath it.
+    // Second guard for the unsupported multi-process topology (the first
+    // check plus this synchronous section leave no await for a local run
+    // to start in between): if a run did claim the session, file restore
+    // above has already been applied, so refuse only the transcript cut.
     if (isSessionRunning(id)) {
-      return apiError('A run started during the rewind; nothing was changed.', 409);
+      return apiError(
+        'A run started during the rewind; files may already have been restored, but the conversation was not changed.',
+        409,
+      );
     }
     const truncated = store.truncateMessagesFrom(id, parsed.data.messageId);
     removedMessages = truncated.messages;

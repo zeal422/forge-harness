@@ -24,6 +24,10 @@ bun run check        # golden gate: verify + build  ← run before calling work 
 
 No commit hooks are installed in this tree. Run `bun run check` before committing.
 
+## Platform notes
+
+Workspace file preview proves containment from the opened file descriptor via `/proc/self/fd`, which exists on Linux. On macOS and Windows the preview route refuses every read with a 400 by design (fail closed); chat, tools and the rest of the UI are unaffected.
+
 ## Deployment on Vercel (hybrid, ephemeral)
 
 The same build runs on Vercel in a bounded hybrid mode. Local behavior is unchanged: detection (`lib/deploy-target.ts`) is `VERCEL` set to `1` with `VERCEL_ENV` not `development`, which only Vercel sets (enable system environment variables in the project settings, and select the Node.js runtime 22.13 or newer).
@@ -46,13 +50,13 @@ Deploy checklist:
 
 ## Secret redaction
 
-Tool output is redacted before it is stored, displayed or sent to the model (`lib/security/redact.ts`). The redactor masks credential-shaped values — provider key prefixes (`sk-…`, `gsk_…`, `AIza…`, `ghp_…`, `xox…-`, AWS `AKIA…`, JWTs), bearer/basic credentials, and assignments to secret-named keys (`OPENAI_API_KEY=…`, `"apiKey": "…"`, `DB_PASSWORD=…`) — plus every configured secret value exactly: provider env keys (read dynamically from the preset catalog), `FORGE_ACCESS_TOKEN`, `FORGE_SECRET_KEY` and stored provider credentials, refreshed during the run on a short TTL. The one exemption is `read_file`, and even that is lost for credential-shaped files such as `.env` or key files: their output is redacted like everything else.
+Tool output is redacted before it is stored, displayed or sent to the model (`lib/security/redact.ts`). The redactor masks credential-shaped values (provider key prefixes such as `sk-...`, `gsk_...`, `AIza...`, `ghp_...`, `xox...-`, AWS `AKIA...`, JWTs, bearer/basic credentials, and assignments to secret-named keys such as `OPENAI_API_KEY=...`, `"apiKey": "..."`, `DB_PASSWORD=...`) plus every configured secret value exactly: provider env keys (read dynamically from the preset catalog), `FORGE_ACCESS_TOKEN`, `FORGE_SECRET_KEY` and stored provider credentials, refreshed during the run on a short TTL. The one exemption is `read_file`, and even that is lost for credential-shaped files such as `.env` or key files: their output is redacted like everything else. Private-key blocks (PEM, OpenSSH and PGP armor) mask as whole blocks in any output, credential-file reads also mask bare long hex values, structured data masks values under credential-named fields whole, and tool arguments are redacted before persistence, events, approval payloads and hook payloads, with the secret set refreshed after approval and hook waits.
 
 Scope details that keep the guarantee airtight:
 
 - Shape redaction inside `runBash` is unconditional — stdout, stderr and the persisted log file are masked even when no secrets are configured, because the log file is never re-processed downstream.
 - The forge.json setup phase, subagent loops and late background subagent results never pass the tool choke point either, so they redact with the same helper and the same refreshed secret set (display forms only; raw commands still execute).
-- Digit-only assignment values under token-shaped keys pass through: `access_token_expires_at: 1734023456` or `max_tokens: 12800000` are timestamps and counters, not credentials. Keys that name real secrets (`password`, `secret`, `api_key`) stay masked even when the value is digits only.
+- Digit-only assignment values under known token counter/expiry shapes pass through: `access_token_expires_at: 1734023456` or `max_tokens: 12800000` are timestamps and counters, not credentials. Keys that name real secrets (`password`, `secret`, `api_key`) stay masked even when the value is digits only, as do digit values under other token-named keys.
 - Fake-secret tests live in `tests/security-redact.test.ts`; the runner-level paths are covered in `tests/agent/session-runner-features.test.ts`.
 
 ## Coverage policy: 98% gates with working-target headroom

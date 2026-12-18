@@ -17,7 +17,7 @@ import {
 } from './background';
 
 export { formatLateSubagentResult } from './background';
-import { getRunRegistry, type RunRegistry } from './run-registry';
+import { getRunRegistry } from './run-registry';
 import { collectConfiguredSecrets } from '../security/redact';
 import type { AgentEvent } from './types';
 import { runSetupPhase } from './setup-phase';
@@ -78,10 +78,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
   const runId = randomUUID();
   const run = registry.start(options.sessionId, runId);
   // Atomic persisted claim before any run effect beyond the local registry
-  // reservation. The supported topology is one process per database file
-  // (see docs/development.md), so the claim and the reservation agree on
-  // the owning run. The local reservation is released again when the claim
-  // loses or throws.
+  // reservation (one process per database file, see docs/development.md).
   let claimed: boolean;
   try {
     claimed = store.claimSessionRun(
@@ -105,9 +102,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
   const signal = run.controller.signal;
   const emit = options.emit;
 
-  // MCP clients and custom agents are per-run state: they live in locals and
-  // are always torn down below, so concurrent runs cannot leak tools into
-  // each other and a throw mid-setup can never leave the session locked.
+  // MCP clients and custom agents are per-run locals, always torn down below.
   let mcp: McpToolset | null = null;
   // Exactly one terminal event per claimed run, including pre-loop throws.
   let completionEmitted = false;
@@ -119,10 +114,8 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       try {
         store.appendMessage(options.sessionId, 'user', content);
       } catch (error) {
-        // Reporting the outcome matters more than persisting leftovers,
-        // but a failed insert must not vanish silently: the client was
-        // told this steering was accepted, so log loudly for the
-        // operator while the remaining leftovers still attempt.
+        // The client was told this steering was accepted, so a failed
+        // insert must log loudly instead of vanishing silently.
         console.error(
           `Failed to persist queued steering message for session ${options.sessionId}:`,
           error,
@@ -159,21 +152,18 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
 
   try {
     // Refreshed on a short TTL instead of once per run: credential decryption
-    // is the expensive part, and a credential added mid-run should join the
-    // redaction set without waiting for the next run. Shared by the setup
-    // phase, the agent loop, subagents and late background results.
+    // is the expensive part, and refreshes union prior values for rotation.
     let secretsCache: { at: number; values: ReadonlyArray<string> } | null = null;
-    const getConfiguredSecrets = (): ReadonlyArray<string> => {
+    const getConfiguredSecrets = (force = false): ReadonlyArray<string> => {
       const now = Date.now();
-      if (!secretsCache || now - secretsCache.at > 30_000) {
-        secretsCache = { at: now, values: collectConfiguredSecrets(store) };
+      if (!secretsCache || force || now - secretsCache.at > 30_000) {
+        const prior = secretsCache?.values ?? [];
+        const fresh = collectConfiguredSecrets(store);
+        secretsCache = { at: now, values: [...new Set([...prior, ...fresh])] };
       }
       return secretsCache.values;
     };
-    const configuredSecrets = getConfiguredSecrets();
-
-    // Project configuration drives everything below; invalid forge.json files
-    // keep their rules while the run continues with the other knobs defaulted.
+    // Project configuration drives everything below; invalid forge.json keeps rules, defaults other knobs.
     const loaded = loadForgeConfig(workspace);
 
     const sandboxPolicy =
@@ -181,15 +171,28 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
         ? { network: loaded.config.sandbox.network }
         : undefined;
 
+    // Plan mode never executes project config (MCP below, setup later).
+    const planMode = permissionMode === 'plan';
+    const hasProjectCommands =
+      Object.keys(loaded.config.mcpServers).length > 0 || loaded.config.sandbox.setup.length > 0;
+
+    // Seed the retained secret set before the first await (MCP startup):
+    // a credential rotated away during startup or client creation must
+    // stay masked in setup echoes and the setup bash log.
+    getConfiguredSecrets();
+
     // MCP tools connect before permission rules load so forge.json rules can
     // reference them by name; the per-run tool list travels through RunDeps.
-    if (Object.keys(loaded.config.mcpServers).length > 0) {
+    if (!planMode && Object.keys(loaded.config.mcpServers).length > 0) {
       mcp = await createMcpToolset(loaded.config.mcpServers, { workspace, signal });
     }
 
     const customAgents = loadCustomAgents(workspace);
     const dynamicToolNames = (mcp?.tools ?? []).map((tool) => tool.name);
     const agentWarnings = [...loaded.errors, ...customAgents.errors].slice(0, 10);
+    if (planMode && hasProjectCommands) {
+      agentWarnings.push('forge.json setup commands and MCP servers are skipped in plan mode.');
+    }
     if (agentWarnings.length > 0) {
       emit({ type: 'config_warning', messages: agentWarnings });
     }
@@ -228,14 +231,14 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
 
     // Codex-style setup phase: dependency installs run with the network on and
     // no namespace, then the agent loop starts under the sandbox policy.
-    if (loaded.config.sandbox.setup.length > 0) {
+    if (!planMode && loaded.config.sandbox.setup.length > 0) {
       await runSetupPhase(
         loaded.config.sandbox.setup,
         workspace,
         dataDir,
         signal,
         emit,
-        configuredSecrets,
+        () => getConfiguredSecrets(true), // forced: setup output must not lag the 30s TTL
       );
     }
 
@@ -433,9 +436,14 @@ export function queueSessionMessage(sessionId: string, content: string): boolean
   return getRunRegistry().queueUserMessage(sessionId, content);
 }
 
-export function getPendingInteractions(sessionId: string): {
-  approvals: ReturnType<RunRegistry['listPending']>['approvals'];
-  questions: ReturnType<RunRegistry['listPending']>['questions'];
-} {
-  return getRunRegistry().listPending(sessionId);
+export function getPendingInteractions(sessionId: string) {
+  let secrets: ReadonlyArray<string> = [];
+  try {
+    secrets = collectConfiguredSecrets(getStore());
+  } catch {
+    // Opening the store failed (the collector itself never throws): env
+    // secrets still mask pending args at response time.
+    secrets = collectConfiguredSecrets();
+  }
+  return getRunRegistry().listPending(sessionId, secrets);
 }

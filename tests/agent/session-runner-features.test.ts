@@ -123,6 +123,32 @@ describe('forge.json integration in startSessionRun', () => {
     expect(logs.length).toBeGreaterThan(0);
   });
 
+  it('skips forge.json setup and MCP startup in plan mode', async () => {
+    writeForgeConfig(
+      JSON.stringify({
+        sandbox: { setup: ['printf setup-ran > setup-marker.txt'] },
+        mcpServers: { demo: { command: process.execPath, args: [SERVER_SCRIPT] } },
+      }),
+    );
+    const seenTools: string[] = [];
+    const capturingLlm: LLMClient = {
+      async *stream(request: LLMRequest): AsyncGenerator<LLMChunk> {
+        seenTools.push(...request.tools.map((tool) => tool.function.name));
+        yield { type: 'text', delta: 'ok' };
+        yield { type: 'finish', reason: 'stop' };
+      },
+    };
+    const result = await startSessionRun(
+      runOptions({ permissionMode: 'plan', llmFactory: async () => capturingLlm }),
+    );
+    expect(result.status).toBe('completed');
+    expect(fs.existsSync(path.join(workspace, 'setup-marker.txt'))).toBe(false);
+    expect(seenTools.some((name) => name.startsWith('mcp_'))).toBe(false);
+    const warning = events.find((event) => event.type === 'config_warning') as
+      { messages: string[] } | undefined;
+    expect(warning?.messages.join('\n')).toContain('skipped in plan mode');
+  });
+
   it('writes setup logs under the run dataDir under the deployment predicate', async () => {
     writeForgeConfig(
       JSON.stringify({
@@ -186,6 +212,47 @@ describe('forge.json integration in startSessionRun', () => {
       }
     } finally {
       delete process.env.FORGE_ACCESS_TOKEN;
+    }
+  });
+
+  it('seeds secrets before startup awaits so rotated credentials mask setup output and log', async () => {
+    const oldSecret = 'rotatedsetupsecret1';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = oldSecret;
+    writeForgeConfig(
+      JSON.stringify({
+        sandbox: { setup: [`printf ${oldSecret}`] },
+      }),
+    );
+    try {
+      const result = await startSessionRun(
+        runOptions({
+          llmFactory: async () => {
+            // Rotation lands during a startup await after the seed point:
+            // the retained set must still mask the old credential below.
+            process.env.FORGE_ACCESS_TOKEN = 'rotatedinsetupsecret2';
+            return new RoutingLLM([{ text: 'ok' }], []);
+          },
+        }),
+      );
+      expect(result.status).toBe('completed');
+      const logs = events
+        .filter((event) => event.type === 'subagent_log' && event.callId === 'setup')
+        .map((event) => (event as { message: string }).message);
+      expect(logs.length).toBeGreaterThan(0);
+      for (const message of logs) {
+        expect(message).not.toContain(oldSecret);
+      }
+      const outputsDir = path.join(workspace, '.data', 'outputs');
+      const contents = fs
+        .readdirSync(outputsDir)
+        .map((name) => fs.readFileSync(path.join(outputsDir, name), 'utf8'))
+        .join('\n');
+      expect(contents).not.toContain(oldSecret);
+      expect(contents).toContain('[redacted]');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
     }
   });
 

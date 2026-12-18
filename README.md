@@ -16,7 +16,7 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 - **Mid-run steering**: messages sent while a run is active are queued and delivered at the next turn boundary; subagents can run in the background (max 3) with results injected into the conversation.
 - **Snapshots & rewind**: the workspace state is captured around mutating tool calls; every user message offers rewind of code, conversation, or both.
 - **HTTP hooks**: `preToolUse` (can block a call), `postToolUse` and `runEnd` hooks configured in `forge.json`.
-- **Sandboxed workspace**: each session gets its own directory, every path is resolved inside it, and symlink escapes are rejected. Optional bubblewrap namespace isolation with the network off and an unsandboxed setup phase for dependency installs.
+- **Sandboxed workspace**: each session gets its own directory, every path is resolved inside it, and symlink escapes are rejected. Optional bubblewrap namespace isolation with the network off and an unsandboxed setup phase for dependency installs outside plan mode.
 - **Multi-provider with BYOK & OAuth**: 22 provider presets covering major hosted APIs, local Ollama, and custom OpenAI-compatible endpoints. API keys are encrypted with AES-256-GCM before storage; Anthropic OAuth uses PKCE with a popup flow.
 - **Cost tracking**: published per-model pricing converted to an estimated USD cost alongside token stats; `forge.smallModel` routes compaction to a cheaper model.
 - **Headless mode**: `bun run exec "prompt"` drives a headless run from scripts.

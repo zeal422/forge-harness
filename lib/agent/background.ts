@@ -155,7 +155,7 @@ export async function deliverLateBackgroundResults(options: {
   tasks: BackgroundTaskQueue;
   sessionId: string;
   signal: AbortSignal;
-  secrets: () => ReadonlyArray<string>;
+  secrets: (force?: boolean) => ReadonlyArray<string>;
   appendUserMessage: (content: string) => void;
   emit: (event: AgentEvent) => void;
   /**
@@ -172,11 +172,27 @@ export async function deliverLateBackgroundResults(options: {
 }): Promise<void> {
   const { tasks, sessionId, signal, secrets, appendUserMessage, emit, onCancelPending } = options;
   if (tasks.size === 0) return;
+  // Observed values accumulate across deliveries in this call: a later
+  // throwing or non-array lookup still masks with the retained union.
+  const observedSecrets = new Set<string>();
   const deliver = (task: FinishedSubagent) => {
     // This lands verbatim in the persisted transcript, so it gets the
     // same redaction contract as a tool result before the store or UI
-    // ever sees it.
-    const safe = redactText(formatLateSubagentResult(task), { secrets: secrets() });
+    // ever sees it. Forced refresh (delivery follows long waits), guarded
+    // so a throwing getter degrades to shape redaction instead of
+    // dropping the delivery.
+    try {
+      const raw = secrets(true);
+      if (Array.isArray(raw)) {
+        for (const value of raw) {
+          if (typeof value === 'string') observedSecrets.add(value);
+        }
+      }
+    } catch {
+      // Fall through: the accumulated union below is the retained set.
+    }
+    const secretValues = [...observedSecrets];
+    const safe = redactText(formatLateSubagentResult(task), { secrets: secretValues });
     try {
       appendUserMessage(safe);
     } catch (error) {

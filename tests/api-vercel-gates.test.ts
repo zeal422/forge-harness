@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 vi.mock('@/lib/agent/session-compact', () => ({
   compactSessionHistory: async () => ({
@@ -21,6 +24,9 @@ import { POST as answerQuestion } from '@/app/api/questions/route';
 import { POST as importSession } from '@/app/api/sessions/import/route';
 import { PATCH as patchSession } from '@/app/api/sessions/[id]/route';
 import { POST as compactSession } from '@/app/api/sessions/[id]/compact/route';
+import { GET as listPermissions, POST as createPermission } from '@/app/api/permissions/route';
+import { POST as rewindSession } from '@/app/api/sessions/[id]/rewind/route';
+import { getWorkspacePath } from '@/lib/workspace';
 import { reconcileStaleSessionRun } from '@/lib/agent/session-runner';
 import { getRunRegistry } from '@/lib/agent/run-registry';
 import { getStore, resetStoreForTests } from '@/lib/db';
@@ -261,6 +267,92 @@ describe('Vercel registry-miss wording', () => {
     expect(question.status).toBe(404);
     await expect(question.text()).resolves.toContain('another instance');
   });
+
+  it('proposes always-allow rules from original ruleArgs, not redacted args', async () => {
+    const workspacesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-ws-'));
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = workspacesRoot;
+    const registry = getRunRegistry();
+    const session = getStore().createSession({ permissionMode: 'default' });
+    try {
+      registry.start(session.id, 'run-rule');
+      const promise = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-rule',
+          tool: 'bash',
+          args: { command: '[redacted] deploy prod' },
+          ruleArgs: { command: 'hunter2secretvalue99 deploy prod' },
+          reason: 'needs approval',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const res = await resolveApproval(
+        jsonRequest('http://localhost/api/approvals', {
+          callId: 'c-rule',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { savedRule: string | null };
+      expect(body.savedRule).toContain('[redacted] deploy prod*');
+      expect(body.savedRule).not.toContain('hunter2secretvalue99');
+      // Persistence keeps the original specifier so the rule still matches.
+      const persisted = getStore().listPermissionRules();
+      expect(persisted.some((rule) => rule.pattern === 'hunter2secretvalue99 deploy prod*')).toBe(
+        true,
+      );
+      await expect(promise).resolves.toEqual({ decision: 'allow' });
+    } finally {
+      registry.finish(session.id, 'completed');
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+      fs.rmSync(workspacesRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('returns no savedRule display when the redacted fetch args propose nothing', async () => {
+    const workspacesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-ws-'));
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = workspacesRoot;
+    const registry = getRunRegistry();
+    const session = getStore().createSession({ permissionMode: 'default' });
+    try {
+      registry.start(session.id, 'run-rule-null');
+      const promise = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-rule-null',
+          tool: 'fetch_url',
+          args: { url: 'https://[redacted]/' },
+          ruleArgs: { url: 'https://hunter2secretvalue99/' },
+          reason: 'needs approval',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const res = await resolveApproval(
+        jsonRequest('http://localhost/api/approvals', {
+          callId: 'c-rule-null',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { savedRule: string | null };
+      expect(body.savedRule).toBeNull();
+      const persisted = getStore().listPermissionRules();
+      expect(persisted.some((rule) => rule.pattern === 'domain:hunter2secretvalue99')).toBe(true);
+      await expect(promise).resolves.toEqual({ decision: 'allow' });
+    } finally {
+      registry.finish(session.id, 'completed');
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+      fs.rmSync(workspacesRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Vercel PATCH mode coercion', () => {
@@ -365,5 +457,102 @@ describe('session title whitespace', () => {
     );
     expect(res.status).toBe(400);
     expect(getStore().getSession(session.id)?.title).toBe(session.title);
+  });
+});
+
+describe('permission rule display redaction', () => {
+  it('redacts credential-bearing patterns in GET and POST responses only', async () => {
+    const secret = 'permsecretvalue123';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const created = await createPermission(
+        jsonRequest('http://localhost/api/permissions', {
+          tool: 'bash',
+          pattern: `${secret} deploy prod*`,
+          effect: 'allow',
+        }),
+      );
+      expect(created.status).toBe(201);
+      const createdBody = (await created.json()) as { rule: { pattern: string } };
+      expect(createdBody.rule.pattern).not.toContain(secret);
+      expect(
+        getStore()
+          .listPermissionRules()
+          .some((rule) => rule.pattern === `${secret} deploy prod*`),
+      ).toBe(true);
+
+      const listed = await listPermissions(
+        new Request('http://localhost/api/permissions', { method: 'GET' }),
+      );
+      expect(listed.status).toBe(200);
+      const listedBody = (await listed.json()) as {
+        rules: Array<{ pattern: string; raw: string | null }>;
+      };
+      expect(listedBody.rules.some((rule) => rule.pattern === `${secret} deploy prod*`)).toBe(
+        false,
+      );
+      expect(listedBody.rules.every((rule) => !(rule.raw ?? '').includes(secret))).toBe(true);
+      expect(
+        getStore()
+          .listPermissionRules()
+          .some((rule) => rule.pattern === `${secret} deploy prod*`),
+      ).toBe(true);
+
+      // Rotation: the credential leaves configuration, but the pattern
+      // display must stay masked in both pattern and raw.
+      delete process.env.FORGE_ACCESS_TOKEN;
+      const rotated = await listPermissions(
+        new Request('http://localhost/api/permissions', { method: 'GET' }),
+      );
+      const rotatedBody = (await rotated.json()) as {
+        rules: Array<{ pattern: string; raw: string | null }>;
+      };
+      expect(rotatedBody.rules.some((rule) => rule.pattern.includes(secret))).toBe(false);
+      expect(rotatedBody.rules.every((rule) => !(rule.raw ?? '').includes(secret))).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+});
+
+describe('code rewind with a deleted workspace root', () => {
+  it('restores captured root-level files after the workspace root is deleted', async () => {
+    const workspacesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-rewind-ws-'));
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = workspacesRoot;
+    try {
+      const store = getStore();
+      const session = store.createSession();
+      const anchor = store.appendMessage(session.id, 'user', 'before');
+      const later = store.appendMessage(session.id, 'assistant', 'after');
+      store.addSnapshot({
+        sessionId: session.id,
+        messageId: later.id,
+        files: [{ path: 'a.txt', existed: true, content: 'captured a' }],
+      });
+      const workspace = getWorkspacePath(session.id);
+      fs.writeFileSync(path.join(workspace, 'a.txt'), 'changed a');
+      fs.rmSync(workspace, { recursive: true, force: true });
+      expect(fs.existsSync(workspace)).toBe(false);
+
+      const res = await rewindSession(
+        jsonRequest(`http://localhost/api/sessions/${session.id}/rewind`, {
+          messageId: anchor.id,
+          mode: 'code',
+        }),
+        { params: Promise.resolve({ id: session.id }) },
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { restoredFiles: number; skippedPaths: string[] };
+      expect(body.restoredFiles).toBe(1);
+      expect(body.skippedPaths).toEqual([]);
+      expect(fs.readFileSync(path.join(workspace, 'a.txt'), 'utf8')).toBe('captured a');
+    } finally {
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+      fs.rmSync(workspacesRoot, { recursive: true, force: true });
+    }
   });
 });

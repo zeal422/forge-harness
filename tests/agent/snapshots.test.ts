@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -103,6 +103,223 @@ describe('restoreSnapshotFiles', () => {
     expect(fs.existsSync(path.join(workspace, 'created.txt'))).toBe(false);
     expect(read('edit.txt')).toBe('before');
     expect(fs.existsSync(path.resolve(workspace, '../escape.txt'))).toBe(false);
+  });
+
+  it('restores root-level and nested files when the workspace root was deleted', () => {
+    const goneRoot = path.join(workspace, 'gone-root');
+    const report = restoreSnapshotFiles(goneRoot, [
+      { path: 'a.txt', existed: true, content: 'root level' },
+      { path: 'sub/b.txt', existed: true, content: 'nested' },
+    ]);
+    expect(report).toEqual({ restored: 2, removed: 0, skipped: [] });
+    expect(fs.readFileSync(path.join(goneRoot, 'a.txt'), 'utf8')).toBe('root level');
+    expect(fs.readFileSync(path.join(goneRoot, 'sub', 'b.txt'), 'utf8')).toBe('nested');
+  });
+
+  it('refuses to restore or delete through a symlinked workspace root', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-rootlink-'));
+    fs.writeFileSync(path.join(outside, 'victim.txt'), 'outside original');
+    const linkedRoot = path.join(workspace, 'linked-root');
+    fs.symlinkSync(outside, linkedRoot, 'dir');
+    const report = restoreSnapshotFiles(linkedRoot, [
+      { path: 'pwned.txt', existed: true, content: 'written outside' },
+      { path: 'victim.txt', existed: false, content: null },
+    ]);
+    expect(report).toEqual({
+      restored: 0,
+      removed: 0,
+      skipped: ['pwned.txt', 'victim.txt'],
+    });
+    expect(fs.existsSync(path.join(outside, 'pwned.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(outside, 'victim.txt'), 'utf8')).toBe('outside original');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('skips entries under a substituted symlink parent even inside the workspace', () => {
+    fs.mkdirSync(path.join(workspace, 'other'));
+    fs.writeFileSync(path.join(workspace, 'other', 'victim.txt'), 'other original');
+    fs.symlinkSync(path.join(workspace, 'other'), path.join(workspace, 'linkdir'), 'dir');
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'linkdir/new.txt', existed: true, content: 'must not land in other' },
+      { path: 'linkdir/victim.txt', existed: false, content: null },
+    ]);
+    expect(report).toEqual({
+      restored: 0,
+      removed: 0,
+      skipped: ['linkdir/new.txt', 'linkdir/victim.txt'],
+    });
+    expect(fs.existsSync(path.join(workspace, 'other', 'new.txt'))).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, 'other', 'victim.txt'), 'utf8')).toBe(
+      'other original',
+    );
+  });
+
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+    'preserves the original entry when the replacement write fails',
+    () => {
+      const dir = path.join(workspace, 'sealed');
+      fs.mkdirSync(dir);
+      write('sealed/file.txt', 'original content');
+      fs.chmodSync(dir, 0o500);
+      try {
+        const report = restoreSnapshotFiles(workspace, [
+          { path: 'sealed/file.txt', existed: true, content: 'replacement' },
+        ]);
+        expect(report).toEqual({ restored: 0, removed: 0, skipped: ['sealed/file.txt'] });
+        expect(fs.readFileSync(path.join(dir, 'file.txt'), 'utf8')).toBe('original content');
+        expect(fs.readdirSync(dir)).toEqual(['file.txt']);
+      } finally {
+        fs.chmodSync(dir, 0o700);
+      }
+    },
+  );
+
+  it('preserves the original entry when temp writes make no progress', () => {
+    write('file.txt', 'original content');
+    const spy = vi.spyOn(fs, 'writeSync').mockReturnValue(0);
+    try {
+      const report = restoreSnapshotFiles(workspace, [
+        { path: 'file.txt', existed: true, content: 'replacement' },
+      ]);
+      expect(report).toEqual({ restored: 0, removed: 0, skipped: ['file.txt'] });
+      expect(read('file.txt')).toBe('original content');
+      expect(fs.readdirSync(workspace)).toEqual(['file.txt']);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses to write through a symlinked parent directory', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-out-'));
+    fs.symlinkSync(outside, path.join(workspace, 'linkdir'));
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'linkdir/created.txt', existed: true, content: 'attacker content' },
+    ]);
+    expect(report.restored).toBe(0);
+    expect(report.skipped).toEqual(['linkdir/created.txt']);
+    expect(fs.existsSync(path.join(outside, 'created.txt'))).toBe(false);
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('replaces a final-component symlink instead of writing through it', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-out-'));
+    const target = path.join(outside, 'victim.txt');
+    fs.writeFileSync(target, 'original');
+    fs.symlinkSync(target, path.join(workspace, 'link.txt'));
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'link.txt', existed: true, content: 'restored' },
+    ]);
+    expect(report.restored).toBe(1);
+    expect(read('link.txt')).toBe('restored');
+    expect(fs.lstatSync(path.join(workspace, 'link.txt')).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('refuses to delete through a symlinked parent directory', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-out-'));
+    fs.writeFileSync(path.join(outside, 'todelete.txt'), 'keep me');
+    fs.symlinkSync(outside, path.join(workspace, 'linkdir'));
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'linkdir/todelete.txt', existed: false, content: null },
+    ]);
+    expect(report.removed).toBe(0);
+    expect(report.skipped).toEqual(['linkdir/todelete.txt']);
+    expect(fs.readFileSync(path.join(outside, 'todelete.txt'), 'utf8')).toBe('keep me');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('replaces a hardlinked target instead of writing through the shared inode', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-out-'));
+    const target = path.join(outside, 'victim.txt');
+    fs.writeFileSync(target, 'original');
+    fs.linkSync(target, path.join(workspace, 'linked.txt'));
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'linked.txt', existed: true, content: 'OVERWRITTEN' },
+    ]);
+    expect(report.restored).toBe(1);
+    expect(read('linked.txt')).toBe('OVERWRITTEN');
+    expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('preserves permission bits when replacing a hardlinked file', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-out-'));
+    const target = path.join(outside, 'victim.txt');
+    fs.writeFileSync(target, 'original');
+    fs.linkSync(target, path.join(workspace, 'linked.txt'));
+    fs.chmodSync(path.join(workspace, 'linked.txt'), 0o600);
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'linked.txt', existed: true, content: 'OVERWRITTEN' },
+    ]);
+    expect(report.restored).toBe(1);
+    expect(fs.statSync(path.join(workspace, 'linked.txt')).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('restores permission bits masked by the umask on a hardlink replace', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-umask-'));
+    const target = path.join(outside, 'victim.txt');
+    fs.writeFileSync(target, 'original');
+    fs.linkSync(target, path.join(workspace, 'linked.txt'));
+    fs.chmodSync(path.join(workspace, 'linked.txt'), 0o666);
+    const previousUmask = process.umask(0o077);
+    try {
+      const report = restoreSnapshotFiles(workspace, [
+        { path: 'linked.txt', existed: true, content: 'OVERWRITTEN' },
+      ]);
+      expect(report.restored).toBe(1);
+    } finally {
+      process.umask(previousUmask);
+    }
+    expect(fs.statSync(path.join(workspace, 'linked.txt')).mode & 0o777).toBe(0o666);
+    expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    fs.rmSync(outside, { recursive: true, force: true });
+  });
+
+  it('skips a FIFO target instead of blocking on write', () => {
+    execFileSync('mkfifo', [path.join(workspace, 'pipe.txt')]);
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'pipe.txt', existed: true, content: 'x' },
+    ]);
+    expect(report).toEqual({ restored: 0, removed: 0, skipped: ['pipe.txt'] });
+  });
+
+  it('skips empty and dot restore paths without touching the workspace', () => {
+    write('keep.txt', 'keep');
+    // Both branches: delete entries (existed false) and restore entries
+    // (existed true with content) must leave the workspace untouched.
+    const report = restoreSnapshotFiles(workspace, [
+      { path: '', existed: false, content: null },
+      { path: '.', existed: false, content: null },
+      { path: '', existed: true, content: 'must not land anywhere' },
+      { path: '.', existed: true, content: 'must not land anywhere' },
+    ]);
+    expect(report).toEqual({ restored: 0, removed: 0, skipped: [] });
+    expect(read('keep.txt')).toBe('keep');
+    expect(fs.readdirSync(workspace)).toEqual(['keep.txt']);
+  });
+
+  it('does not count a missing delete target as removed', () => {
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'never-existed.txt', existed: false, content: null },
+    ]);
+    expect(report).toEqual({ restored: 0, removed: 0, skipped: [] });
+  });
+
+  it('unlinks a final symlink on delete without touching its target', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-out-'));
+    const target = path.join(outside, 'victim.txt');
+    fs.writeFileSync(target, 'original');
+    fs.symlinkSync(target, path.join(workspace, 'link.txt'));
+    const report = restoreSnapshotFiles(workspace, [
+      { path: 'link.txt', existed: false, content: null },
+    ]);
+    expect(report.removed).toBe(1);
+    expect(fs.existsSync(path.join(workspace, 'link.txt'))).toBe(false);
+    expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    fs.rmSync(outside, { recursive: true, force: true });
   });
 });
 

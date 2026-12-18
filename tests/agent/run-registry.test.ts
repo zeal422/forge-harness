@@ -145,6 +145,43 @@ describe('RunRegistry', () => {
     expect(registry.listPending('s1').approvals).toHaveLength(0);
   });
 
+  it('keeps ruleArgs server-only: pending lists strip it, peeks return it', () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    void registry.requestApproval(
+      's1',
+      { ...approval('c1'), ruleArgs: { command: 'hunter2secretvalue99 deploy' } },
+      new AbortController().signal,
+    );
+    const pending = registry.listPending('s1');
+    expect(JSON.stringify(pending)).not.toContain('hunter2secretvalue99');
+    expect(pending.approvals[0]).not.toHaveProperty('ruleArgs');
+    expect(registry.getPendingApproval('c1')?.ruleArgs).toEqual({
+      command: 'hunter2secretvalue99 deploy',
+    });
+    registry.finish('s1', 'completed');
+  });
+
+  it('redacts pending args and reason at response time with current secrets', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const secret = 'pendingsecretvalue99';
+    const promise = registry.requestApproval(
+      's1',
+      {
+        ...approval('c1'),
+        args: { command: `deploy ${secret}` },
+        reason: `needs approval for ${secret}`,
+      },
+      new AbortController().signal,
+    );
+    const pending = registry.listPending('s1', [secret]);
+    expect(JSON.stringify(pending.approvals[0]!.args)).not.toContain(secret);
+    expect(pending.approvals[0]!.reason).not.toContain(secret);
+    expect(registry.resolveApproval('c1', 'allow')).toBe(true);
+    await expect(promise).resolves.toEqual({ decision: 'allow' });
+  });
+
   it('peeks at pending approvals without resolving them', () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');

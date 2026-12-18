@@ -49,8 +49,8 @@ export interface RunDeps {
   promptImages?: AgentImage[];
   /** Custom agents from .forge/agents: listed in the prompt, callable by name. */
   agents?: readonly AgentConfig[];
-  /** Configured secrets for redaction: a snapshot, or a getter refreshed per tool call. */
-  secrets?: ReadonlyArray<string> | (() => ReadonlyArray<string>);
+  /** Configured secrets for redaction: a snapshot, or a getter; post-wait continuations pass force=true. */
+  secrets?: ReadonlyArray<string> | ((force?: boolean) => ReadonlyArray<string>);
   /** When set (custom agent), the run only sees these tools by name. */
   toolFilter?: ReadonlySet<string>;
   /** Extra system instructions for a custom agent run. */

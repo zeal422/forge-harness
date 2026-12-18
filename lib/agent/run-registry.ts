@@ -1,5 +1,6 @@
 import type { ApprovalRequest, QuestionRequest } from '../types';
 import type { PermissionRule } from './permissions';
+import { redactDeep, redactText } from '../security/redact';
 
 /** The outcome of an approval prompt: the decision plus an optional comment. */
 export interface ApprovalResponse {
@@ -202,6 +203,8 @@ export class RunRegistry {
           args: pending.args,
           reason: pending.reason,
           createdAt: pending.createdAt,
+          // Server-only: the approvals route proposes rules from these.
+          ruleArgs: pending.ruleArgs,
           sessionId: pending.sessionId,
         };
       }
@@ -249,11 +252,23 @@ export class RunRegistry {
     return false;
   }
 
-  listPending(sessionId: string): { approvals: ApprovalRequest[]; questions: QuestionRequest[] } {
+  listPending(
+    sessionId: string,
+    secrets: ReadonlyArray<string> = [],
+  ): { approvals: ApprovalRequest[]; questions: QuestionRequest[] } {
     const run = this.runs.get(sessionId);
     return {
+      // Response-time redaction with the caller's current secret set: a
+      // credential added while the approval sits pending must not ride
+      // out in the rehydrated list. Pending state itself is untouched.
       approvals: run
-        ? [...run.approvals.values()].map(({ resolve: _resolve, ...rest }) => rest)
+        ? [...run.approvals.values()].map(
+            ({ resolve: _resolve, ruleArgs: _ruleArgs, ...rest }) => ({
+              ...rest,
+              args: redactDeep(rest.args, { secrets }),
+              reason: redactText(rest.reason, { secrets }),
+            }),
+          )
         : [],
       questions: run
         ? [...run.questions.values()].map(({ resolve: _resolve, ...rest }) => rest)

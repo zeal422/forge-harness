@@ -133,6 +133,12 @@ export interface ApprovalRequest {
   args: Record<string, unknown>;
   reason: string;
   createdAt: string;
+  /**
+   * Server-only original arguments for "always allow" rule proposal.
+   * `args` above is the redacted copy shown to clients; this field is
+   * stripped from every client serialization (events and pending lists).
+   */
+  ruleArgs?: Record<string, unknown>;
 }
 
 export interface QuestionRequest {

@@ -149,6 +149,57 @@ describe('deliverLateBackgroundResults cancel grace', () => {
     expect(appended[0]).toContain('partial findings');
   });
 
+  it('uses the bare cancelled note when a grace-settled task produced no output', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start(
+      'empty task',
+      (signal) =>
+        new Promise<string>((resolve) => {
+          signal.addEventListener('abort', () => resolve('(no output)'), { once: true });
+        }),
+    );
+    const appended: string[] = [];
+    const promise = deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => [],
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    await promise;
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toContain('Cancelled: still running 30 seconds');
+    expect(appended[0]).not.toContain('Partial output');
+  });
+
+  it('uses the bare cancelled note when a grace-settled failure has no detail', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start(
+      'empty failure',
+      (signal) =>
+        new Promise<string>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('')), { once: true });
+        }),
+    );
+    const appended: string[] = [];
+    const promise = deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => [],
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    await vi.advanceTimersByTimeAsync(31_000);
+    await promise;
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toContain('Cancelled: still running 30 seconds');
+  });
+
   it('notes tasks still pending after the cancel grace expires', async () => {
     vi.useFakeTimers();
     const queue = new BackgroundTaskQueue();
@@ -290,5 +341,226 @@ describe('waitAll with an abort signal', () => {
       { description: 'abortable', ok: true, result: 'settled after abort' },
     ]);
     expect(queue.size).toBe(0);
+  });
+});
+
+describe('secret handling at background delivery boundaries', () => {
+  it('forces a secrets refresh when delivering late background results', async () => {
+    const secret = 'latebgsecretvalue1';
+    const queue = new BackgroundTaskQueue();
+    queue.start('done task', async () => `result ${secret}`);
+    const appended: string[] = [];
+    await deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: (force = false) => (force ? [secret] : []),
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).not.toContain(secret);
+    expect(appended[0]).toContain('[redacted]');
+  });
+
+  it('still delivers late results when the secrets getter throws', async () => {
+    const queue = new BackgroundTaskQueue();
+    queue.start('done task', async () => 'key sk-ant-api03-abcdefghij1234567890 done');
+    const appended: string[] = [];
+    await deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => {
+        throw new Error('getter boom');
+      },
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toContain('done task');
+    expect(appended[0]).not.toContain('sk-ant-');
+    expect(appended[0]).toContain('[redacted]');
+  });
+
+  it('retains observed secrets for later deliveries when the getter throws', async () => {
+    const secret = 'latebgretainedsecret1';
+    let calls = 0;
+    const queue = new BackgroundTaskQueue();
+    queue.start('one', async () => `first ${secret}`);
+    queue.start('two', async () => `second ${secret}`);
+    const appended: string[] = [];
+    await deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: () => {
+        calls += 1;
+        if (calls > 1) throw new Error('getter boom');
+        return [secret];
+      },
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    expect(appended).toHaveLength(2);
+    expect(appended[0]).not.toContain(secret);
+    expect(appended[1]).not.toContain(secret);
+    expect(appended[1]).toContain('[redacted]');
+  });
+
+  it('tolerates a non-array secrets return when delivering late results', async () => {
+    const queue = new BackgroundTaskQueue();
+    queue.start('done task', async () => 'findings sk-ant-api03-abcdefghij1234567890');
+    const appended: string[] = [];
+    await deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: (() => 42) as never,
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).not.toContain('sk-ant-');
+  });
+
+  it('skips non-string secret entries when delivering late results', async () => {
+    const secret = 'latebgsecretvalue2';
+    const queue = new BackgroundTaskQueue();
+    queue.start('done task', async () => `result ${secret}`);
+    const appended: string[] = [];
+    await deliverLateBackgroundResults({
+      tasks: queue,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+      secrets: (() => [null, secret]) as never,
+      appendUserMessage: (content) => appended.push(content),
+      emit: () => undefined,
+    });
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).not.toContain(secret);
+  });
+
+  it('forces a refresh and tolerates a throwing getter in collectTurnInputs', async () => {
+    const { collectTurnInputs } = await import('@/lib/agent/run-setup');
+    const secret = 'turninputsecret99';
+    const queue = new BackgroundTaskQueue();
+    queue.start('bg task', async () => `findings ${secret}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const forced = await collectTurnInputs(
+      {
+        sessionId: 's1',
+        prompt: 'go',
+        llm: { stream: async function* () {} } as never,
+        model: 'test-model',
+        permissionMode: 'auto',
+        workspace: '/tmp',
+        dataDir: '/tmp',
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestApproval: async () => ({ decision: 'allow' }) as never,
+        askUser: async () => '',
+        secrets: (force = false) => (force ? [secret] : []),
+        backgroundSubagents: queue,
+        drainQueuedMessages: () => [],
+      },
+      false,
+    );
+    expect(forced[0]!.content).not.toContain(secret);
+    expect(forced[0]!.content).toContain('[redacted]');
+
+    const queue2 = new BackgroundTaskQueue();
+    queue2.start('bg task', async () => 'findings sk-ant-api03-abcdefghij1234567890');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const degraded = await collectTurnInputs(
+      {
+        sessionId: 's1',
+        prompt: 'go',
+        llm: { stream: async function* () {} } as never,
+        model: 'test-model',
+        permissionMode: 'auto',
+        workspace: '/tmp',
+        dataDir: '/tmp',
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestApproval: async () => ({ decision: 'allow' }) as never,
+        askUser: async () => '',
+        secrets: () => {
+          throw new Error('getter boom');
+        },
+        backgroundSubagents: queue2,
+        drainQueuedMessages: () => [],
+      },
+      false,
+    );
+    expect(degraded).toHaveLength(1);
+    expect(degraded[0]!.content).not.toContain('sk-ant-');
+    expect(degraded[0]!.content).toContain('[redacted]');
+
+    const queue3 = new BackgroundTaskQueue();
+    queue3.start('bg task', async () => 'findings sk-ant-api03-abcdefghij1234567890');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const nonArray = await collectTurnInputs(
+      {
+        sessionId: 's1',
+        prompt: 'go',
+        llm: { stream: async function* () {} } as never,
+        model: 'test-model',
+        permissionMode: 'auto',
+        workspace: '/tmp',
+        dataDir: '/tmp',
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestApproval: async () => ({ decision: 'allow' }) as never,
+        askUser: async () => '',
+        secrets: (() => 42) as never,
+        backgroundSubagents: queue3,
+        drainQueuedMessages: () => [],
+      },
+      false,
+    );
+    expect(nonArray).toHaveLength(1);
+    expect(nonArray[0]!.content).not.toContain('sk-ant-');
+  });
+
+  it('retains turn-input secrets across calls for the same deps when the getter throws', async () => {
+    const { collectTurnInputs } = await import('@/lib/agent/run-setup');
+    const secret = 'turnretainedsecret9';
+    let broken = false;
+    const depsObj = {
+      sessionId: 's1',
+      prompt: 'go',
+      llm: { stream: async function* () {} },
+      model: 'test-model',
+      permissionMode: 'auto',
+      workspace: '/tmp',
+      dataDir: '/tmp',
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      requestApproval: async () => ({ decision: 'allow' }),
+      askUser: async () => '',
+      secrets: (() => {
+        if (broken) throw new Error('getter boom');
+        return [null, secret];
+      }) as never,
+      drainQueuedMessages: () => [],
+    } as never;
+    const mutable = depsObj as unknown as { backgroundSubagents: unknown };
+
+    const queue1 = new BackgroundTaskQueue();
+    queue1.start('bg task', async () => `one ${secret}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    mutable.backgroundSubagents = queue1;
+    const first = await collectTurnInputs(depsObj, false);
+    expect(first[0]!.content).not.toContain(secret);
+
+    broken = true;
+    const queue2 = new BackgroundTaskQueue();
+    queue2.start('bg task', async () => `two ${secret}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    mutable.backgroundSubagents = queue2;
+    const second = await collectTurnInputs(depsObj, false);
+    expect(second[0]!.content).not.toContain(secret);
+    expect(second[0]!.content).toContain('[redacted]');
   });
 });

@@ -17,8 +17,8 @@ export interface ToolContext {
   todos: TodoItem[];
   /** Namespace sandbox policy for bash; absent means run unsandboxed. */
   sandbox?: { network: boolean };
-  /** Configured secret values redacted from bash and web output. */
-  secrets?: ReadonlyArray<string>;
+  /** Configured secret values redacted from bash and web output. A getter resolves live at each redaction point. */
+  secrets?: ReadonlyArray<string> | (() => ReadonlyArray<string>);
   /** Store for tools that resolve provider credentials themselves (web search). */
   store?: HarnessStore;
   /** Custom agents from .forge/agents, resolvable by the subagent tool. */

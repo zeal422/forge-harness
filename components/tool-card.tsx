@@ -143,15 +143,15 @@ function QuestionInline({
   onAnswer,
 }: {
   question: QuestionRequest;
-  onAnswer: (answer: string) => void;
+  onAnswer: (answer: string, optionId?: string) => void;
 }) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
-  const submit = async (answer: string) => {
+  const submit = async (answer: string, optionId?: string) => {
     if (!answer.trim()) return;
     setBusy(true);
     try {
-      await onAnswer(answer.trim());
+      await onAnswer(answer.trim(), optionId);
     } finally {
       setBusy(false);
     }
@@ -165,12 +165,12 @@ function QuestionInline({
           <p className="text-fg mt-1 text-xs leading-relaxed">{question.question}</p>
           {question.options?.length ? (
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {question.options.map((option) => (
+              {question.options.map((option, index) => (
                 <button
-                  key={option}
+                  key={question.optionIds?.[index] ?? option}
                   type="button"
                   disabled={busy}
-                  onClick={() => submit(option)}
+                  onClick={() => submit(option, question.optionIds?.[index])}
                   className="border-line-strong bg-surface-3 hover:border-blue/50 hover:text-blue rounded-md border px-2 py-1 text-[11px] text-[#d5dee6] transition-colors disabled:opacity-50"
                 >
                   {option}
@@ -219,7 +219,7 @@ export interface ToolCardProps {
     always?: boolean,
     comment?: string,
   ) => Promise<void>;
-  onAnswer: (callId: string, answer: string) => Promise<void>;
+  onAnswer: (callId: string, answer: string, optionId?: string) => Promise<void>;
 }
 
 export function ToolCard({
@@ -302,7 +302,10 @@ export function ToolCard({
         />
       ) : null}
       {showQuestion && question ? (
-        <QuestionInline question={question} onAnswer={(answer) => onAnswer(call.id, answer)} />
+        <QuestionInline
+          question={question}
+          onAnswer={(answer, optionId) => onAnswer(call.id, answer, optionId)}
+        />
       ) : null}
 
       {expanded ? (

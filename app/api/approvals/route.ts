@@ -5,7 +5,8 @@ import { proposeRule, type PermissionRule } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
 import { getWorkspacePath } from '@/lib/workspace';
 import { isVercelDeployment } from '@/lib/deploy-target';
-import { collectConfiguredSecrets, redactText } from '@/lib/security/redact';
+import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
+import { redactText } from '@/lib/security/redact';
 export const maxDuration = 300;
 
 const schema = z.object({
@@ -83,7 +84,7 @@ export async function POST(req: Request) {
           ? proposeRule(pending.tool, pending.args, getWorkspacePath(pending.sessionId))
           : null;
         savedRule = displayProposal
-          ? redactText(displayProposal.raw, { secrets: collectConfiguredSecrets(getStore()) })
+          ? redactText(displayProposal.raw, { secrets: collectGuardedSecrets() })
           : null;
       } catch {
         savedRule = null;

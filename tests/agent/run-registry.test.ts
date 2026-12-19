@@ -73,9 +73,9 @@ describe('RunRegistry', () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
     const promise = registry.requestQuestion('s1', question('q1'), new AbortController().signal);
-    expect(registry.answerQuestion('q1', 'red')).toBe(true);
+    expect(registry.answerQuestion('q1', 'red')).toBe('resolved');
     await expect(promise).resolves.toBe('red');
-    expect(registry.answerQuestion('missing', 'blue')).toBe(false);
+    expect(registry.answerQuestion('missing', 'blue')).toBe('not-found');
   });
 
   it('expires approvals and questions after the timeout', async () => {
@@ -256,5 +256,233 @@ describe('queued steering messages', () => {
     registry.start('s1', 'r1');
     registry.finish('s1', 'completed');
     expect(registry.queueUserMessage('s1', 'hi')).toBe(false);
+  });
+});
+
+describe('question option ids and scoped answers', () => {
+  const signal = () => new AbortController().signal;
+
+  function pendingWith(
+    registry: RunRegistry,
+    sessionId: string,
+    request: QuestionRequest,
+    displayOptions?: string[],
+  ): Promise<string> {
+    return registry.requestQuestion(sessionId, request, signal(), displayOptions);
+  }
+
+  it('redacts pending questions at listing while preserving ids and stored state', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const secret = 'pendingquestionsecret1';
+    const promise = pendingWith(
+      registry,
+      's1',
+      {
+        callId: 'q1',
+        question: `which ${secret}?`,
+        options: [`opt ${secret}`, 'plain'],
+        optionIds: ['oid-1', 'oid-2'],
+        createdAt: new Date().toISOString(),
+      },
+      [`opt [redacted]`, 'plain'],
+    );
+    const pending = registry.listPending('s1', [secret]);
+    expect(pending.questions[0]!.question).not.toContain(secret);
+    expect(pending.questions[0]!.options?.[0]).not.toContain(secret);
+    expect(pending.questions[0]!.options?.[1]).toBe('plain');
+    expect(pending.questions[0]!.optionIds).toEqual(['oid-1', 'oid-2']);
+    expect(pending.questions[0]).not.toHaveProperty('displayOptions');
+    // Stored state is untouched: answering by id still resolves the raw option.
+    expect(registry.answerQuestion('q1', 'ignored', 'oid-1')).toBe('resolved');
+    await expect(promise).resolves.toBe(`opt ${secret}`);
+  });
+
+  it('resolves colliding redacted labels distinctly by option id regardless of length', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const first = 'alpha-secret-value-111';
+    const second = 'beta-secret-value-222';
+    const promise = pendingWith(
+      registry,
+      's1',
+      {
+        callId: 'q1',
+        question: 'pick',
+        options: [`key=${first}`, `key=${second}`],
+        optionIds: ['oid-first', 'oid-second'],
+        createdAt: new Date().toISOString(),
+      },
+      ['key=[redacted]', 'key=[redacted]'],
+    );
+    // The submitted label exceeds the literal limit, but the id decides.
+    expect(registry.answerQuestion('q1', 'x'.repeat(9_000), 'oid-second')).toBe('resolved');
+    await expect(promise).resolves.toBe(`key=${second}`);
+  });
+
+  it('falls back to the literal answer for malformed or unknown ids', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const malformed: unknown[] = ['', 42, {}, 'x'.repeat(200), 'unknown-id'];
+    for (const [index, optionId] of malformed.entries()) {
+      const callId = `q-${index}`;
+      const promise = pendingWith(registry, 's1', {
+        ...question(callId),
+        options: ['raw-secret-option'],
+        optionIds: ['oid-real'],
+      });
+      expect(registry.answerQuestion(callId, 'literal answer', optionId)).toBe('resolved');
+      await expect(promise).resolves.toBe('literal answer');
+    }
+  });
+
+  it('resolves the literal redacted label for old clients, never the raw secret', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const secret = 'oldtabsecretvalue99';
+    const promise = pendingWith(registry, 's1', {
+      callId: 'q1',
+      question: 'pick',
+      options: [`code ${secret}`],
+      optionIds: ['oid-1'],
+      createdAt: new Date().toISOString(),
+    });
+    const redactedLabel = 'code [redacted]';
+    expect(registry.answerQuestion('q1', redactedLabel)).toBe('resolved');
+    await expect(promise).resolves.toBe(redactedLabel);
+  });
+
+  it('rejects over-long literals that are not display labels and keeps the question pending', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const promise = pendingWith(registry, 's1', question('q1'));
+    expect(registry.answerQuestion('q1', 'x'.repeat(8_001))).toBe('answer-too-long');
+    expect(registry.listPending('s1').questions).toHaveLength(1);
+    expect(registry.answerQuestion('q1', 'short enough')).toBe('resolved');
+    await expect(promise).resolves.toBe('short enough');
+  });
+
+  it('recovers expanded display labels through captured and current-secret labels', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const secret = 'abc123';
+    const rawOption = Array.from({ length: 800 }, () => secret).join(' ');
+    const expanded = rawOption.split(secret).join('[redacted]');
+    expect(expanded.length).toBeGreaterThan(8_000);
+
+    // Captured-label recovery needs no current secrets.
+    const captured = pendingWith(
+      registry,
+      's1',
+      {
+        callId: 'q-captured',
+        question: 'pick',
+        options: [rawOption],
+        optionIds: ['oid-1'],
+        createdAt: new Date().toISOString(),
+      },
+      [expanded],
+    );
+    expect(registry.answerQuestion('q-captured', expanded)).toBe('resolved');
+    await expect(captured).resolves.toBe(expanded);
+
+    // Current-secrets recovery covers labels without a captured copy.
+    const current = pendingWith(registry, 's1', {
+      callId: 'q-current',
+      question: 'pick',
+      options: [rawOption],
+      optionIds: ['oid-1'],
+      createdAt: new Date().toISOString(),
+    });
+    expect(registry.answerQuestion('q-current', expanded, undefined, [secret])).toBe('resolved');
+    await expect(current).resolves.toBe(expanded);
+
+    // Whitespace-padded submissions still match on trimmed equality.
+    const padded = pendingWith(
+      registry,
+      's1',
+      {
+        callId: 'q-padded',
+        question: 'pick',
+        options: [rawOption],
+        optionIds: ['oid-1'],
+        createdAt: new Date().toISOString(),
+      },
+      [expanded],
+    );
+    const submitted = `  ${expanded}  `;
+    expect(registry.answerQuestion('q-padded', submitted)).toBe('resolved');
+    await expect(padded).resolves.toBe(submitted);
+  });
+
+  it('recovers labels issued by a listing after secrets rotate again', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const secret = 'abc123';
+    const rawOption = Array.from({ length: 800 }, () => secret).join(' ');
+    const promise = pendingWith(
+      registry,
+      's1',
+      {
+        callId: 'q-rehydrated',
+        question: 'pick',
+        options: [rawOption],
+        optionIds: ['oid-1'],
+        createdAt: new Date().toISOString(),
+      },
+      [rawOption],
+    );
+    const issued = registry.listPending('s1', [secret]).questions[0]!.options![0]!;
+    expect(issued.length).toBeGreaterThan(8_000);
+    // A repeat listing issues the same label without duplicating retention.
+    expect(registry.listPending('s1', [secret]).questions[0]!.options![0]).toBe(issued);
+    expect(registry.listPending('s1', [secret]).questions[0]).not.toHaveProperty('issuedLabels');
+    // After rotation the label matches neither captured nor current labels.
+    expect(registry.answerQuestion('q-rehydrated', issued, undefined, [])).toBe('resolved');
+    await expect(promise).resolves.toBe(issued);
+  });
+
+  it('binds answers to the addressed session when call ids collide across runs', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    registry.start('s2', 'r2');
+    const first = pendingWith(registry, 's1', {
+      callId: 'shared',
+      question: 'one',
+      options: ['first-raw'],
+      optionIds: ['oid-first'],
+      createdAt: new Date().toISOString(),
+    });
+    const second = pendingWith(registry, 's2', {
+      callId: 'shared',
+      question: 'two',
+      options: ['second-raw'],
+      optionIds: ['oid-second'],
+      createdAt: new Date().toISOString(),
+    });
+    // A mismatched session resolves nothing and leaves both pendings intact.
+    expect(registry.answerQuestion('shared', 'nope', 'oid-second', [], 'ghost')).toBe('not-found');
+    expect(registry.listPending('s1').questions).toHaveLength(1);
+    expect(registry.listPending('s2').questions).toHaveLength(1);
+    // Scoped by session and id resolves only the addressed question.
+    expect(registry.answerQuestion('shared', 'label', 'oid-second', [], 's2')).toBe('resolved');
+    await expect(second).resolves.toBe('second-raw');
+    expect(registry.listPending('s1').questions).toHaveLength(1);
+    // Scoped free text resolves the addressed session too.
+    expect(registry.answerQuestion('shared', 'free text', undefined, [], 's1')).toBe('resolved');
+    await expect(first).resolves.toBe('free text');
+  });
+
+  it('keeps the legacy global scan when no session is supplied', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    registry.start('s2', 'r2');
+    const first = pendingWith(registry, 's1', question('shared'));
+    const second = pendingWith(registry, 's2', question('shared'));
+    expect(registry.answerQuestion('shared', 'legacy')).toBe('resolved');
+    await expect(first).resolves.toBe('legacy');
+    expect(registry.listPending('s2').questions).toHaveLength(1);
+    registry.finish('s2', 'completed');
+    await expect(second).resolves.toBe('');
   });
 });

@@ -118,12 +118,15 @@ describe('transcript helpers', () => {
       callId: 'q1',
       question: 'Which file?',
       options: ['a', 'b'],
+      optionIds: ['oid-a', 'oid-b'],
       createdAt: '2026-01-01T00:00:00.000Z',
     };
-    expect(hydratePending({ approvals: [approval], questions: [question] })).toEqual({
+    const hydrated = hydratePending({ approvals: [approval], questions: [question] });
+    expect(hydrated).toEqual({
       approvals: { a1: approval },
       questions: { q1: question },
     });
+    expect(hydrated.questions.q1?.optionIds).toEqual(['oid-a', 'oid-b']);
     expect(hydratePending()).toEqual({ approvals: {}, questions: {} });
   });
 });

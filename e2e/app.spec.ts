@@ -307,6 +307,7 @@ test('collects user answers for questions', async ({ page }) => {
   expect(answerResponse.status()).toBe(200);
   expect(answerResponse.request().postDataJSON()).toEqual({
     callId,
+    sessionId: session.id,
     answer: 'red',
   });
 });

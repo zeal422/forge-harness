@@ -108,6 +108,27 @@ describe('Vercel auto-only creation gate', () => {
       'default',
     );
   });
+
+  it('redacts title and system prompt in the creation response', async () => {
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
+    const secret = 'createsessionsecret99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const res = await createViaRoute({
+        title: `plan ${secret}`,
+        systemPrompt: `prompt ${secret}`,
+      });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { session: SessionDetail };
+      expect(body.session.title).toBe('plan [redacted]');
+      expect(body.session.systemPrompt).toBe('prompt [redacted]');
+      expect(getStore().getSession(body.session.id)!.title).toContain(secret);
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
 });
 
 describe('Vercel run-start gate', () => {

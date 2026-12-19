@@ -174,17 +174,22 @@ export function useSessionRefresh({
   );
 
   const answer = useCallback(
-    async (callId: string, text: string) => {
+    async (callId: string, text: string, optionId?: string) => {
       try {
         await apiFetch('/api/questions', {
           method: 'POST',
-          body: JSON.stringify({ callId, answer: text }),
+          body: JSON.stringify({
+            callId,
+            ...(sessionId ? { sessionId } : {}),
+            answer: text,
+            ...(optionId ? { optionId } : {}),
+          }),
         });
       } catch (error) {
         showToast(error instanceof Error ? error.message : 'Failed to submit answer.');
       }
     },
-    [showToast],
+    [showToast, sessionId],
   );
 
   // Overlapping refreshes (save then reload) must apply newest-first only:

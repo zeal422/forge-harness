@@ -104,8 +104,9 @@ describe('compactHistory', () => {
       keepRecent: 1,
       summarizer: async () => 'S'.repeat(20_000),
     });
-    // The capped 8,000-char summary still busts a 1,000-char budget, so the
-    // result is a post-summary rejection with no success summary.
+    // The returned summary is the full text on the compacted path and null
+    // on this over-budget path; only the history candidate keeps the 8,000
+    // cap that still busts a 1,000-char budget here.
     expect(result.status).toBe('over-budget');
     if (result.status === 'over-budget') {
       expect(result.reason).toBe('post-summary-over-budget');
@@ -114,6 +115,33 @@ describe('compactHistory', () => {
     expect(result.summary).toBeNull();
     expect(result.charsAfter).toBe(historyChars(result.messages));
     expect(result.messages[1]?.content.length).toBeLessThan(9_000);
+  });
+
+  it('returns the full summary while the history candidate keeps the 8,000 slice', async () => {
+    const sentinel = 'SENTINELCROSSING8000X';
+    const messages: AgentMessage[] = [system()];
+    for (let index = 0; index < 30; index += 1) {
+      messages.push({ role: 'user', content: `message-${index} ${'x'.repeat(10_000)}` });
+    }
+    const fullSummary = `${'A'.repeat(7_990)}${sentinel}${'B'.repeat(5_000)}`;
+    const result = await compactHistory(messages, {
+      maxChars: 70_000,
+      keepRecent: 6,
+      summarizer: async () => fullSummary,
+    });
+    expect(result.status).toBe('compacted');
+    if (result.status !== 'compacted') return;
+    // The returned summary is whole, sentinel intact for caller redaction.
+    expect(result.summary).toBe(fullSummary);
+    expect(result.summary).toContain(sentinel);
+    expect(result.summary.length).toBeGreaterThan(8_000);
+    // The model-facing candidate keeps only the 8,000-capped slice.
+    const candidateContent = result.messages[1]?.content ?? '';
+    expect(candidateContent).not.toContain(sentinel);
+    expect(candidateContent).toContain('A'.repeat(7_990));
+    expect(candidateContent).toContain(sentinel.slice(0, 10));
+    expect(result.charsAfter).toBe(historyChars(result.messages));
+    expect(result.charsAfter).toBeLessThanOrEqual(70_000);
   });
 
   it('never starts the kept window on a tool result', async () => {

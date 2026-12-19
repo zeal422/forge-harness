@@ -9,6 +9,8 @@ import {
   historyChars,
 } from './compaction';
 import { historyFromMessages } from './loop';
+import { collectGuardedSecrets } from './run-secrets';
+import { redactText } from '../security/redact';
 import type { LLMClient } from './types';
 import { createLLMClientFor } from '../providers/llm-factory';
 
@@ -137,6 +139,10 @@ export async function compactSessionHistory(options: {
     };
   }
 
+  // Seed retained secrets before provider creation can wait (OAuth refresh):
+  // a credential rotated away during creation must still mask attempt errors.
+  collectGuardedSecrets(store);
+
   let llm: LLMClient;
   try {
     llm = options.llmFactory
@@ -154,7 +160,9 @@ export async function compactSessionHistory(options: {
       overBudget: refreshed.overBudget,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
-      error: error instanceof Error ? error.message : String(error),
+      error: redactText(error instanceof Error ? error.message : String(error), {
+        secrets: collectGuardedSecrets(store),
+      }),
     };
   }
 
@@ -164,7 +172,22 @@ export async function compactSessionHistory(options: {
 
   let summaryText = '';
   try {
-    summaryText = (await summarizer(droppedHistory)).trim().slice(0, 8_000);
+    // Only the summarizer input is redacted; `droppedHistory` above stays
+    // raw so every size decision keeps one stored-row basis. Every content
+    // redacts here because the summarizer transcript renders contents
+    // verbatim to the provider, including ordinary user and assistant text.
+    const summarizerSecrets = collectGuardedSecrets(store);
+    const summarizerHistory = historyFromMessages(droppedRaw, summarizerSecrets).map((message) => ({
+      ...message,
+      content: redactText(message.content, { secrets: summarizerSecrets }),
+    }));
+    const rawSummary = (await summarizer(summarizerHistory)).trim();
+    // Redact before the 8,000 slice: slicing first would persist a
+    // fragment of any secret crossing the cap that redaction can no
+    // longer match.
+    summaryText = redactText(rawSummary, {
+      secrets: collectGuardedSecrets(store),
+    }).slice(0, 8_000);
   } catch {
     summaryText = '';
   }

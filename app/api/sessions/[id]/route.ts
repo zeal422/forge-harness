@@ -11,6 +11,7 @@ import {
 import { getProviderPreset } from '@/lib/providers/registry';
 import { resolveWorkspacesRoot } from '@/lib/workspace';
 import { fitSessionResponse } from '@/lib/session-response';
+import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 import { isVercelDeployment } from '@/lib/deploy-target';
 export const maxDuration = 300;
 
@@ -35,8 +36,11 @@ export async function GET(req: Request, context: RouteContext) {
     : (getStore().getSession(id) ?? session);
   // Pending approvals/questions survive page reloads in the registry; expose
   // them here so a client that re-opened a running session can still act.
-  const pending = getPendingInteractions(id);
-  return json(fitSessionResponse(current, pending));
+  // One snapshot feeds both pending listings and session serialization
+  // so the whole response masks with a consistent secret set.
+  const secrets = collectGuardedSecrets();
+  const pending = getPendingInteractions(id, secrets);
+  return json(fitSessionResponse(current, pending, 0, secrets));
 }
 
 export async function PATCH(req: Request, context: RouteContext) {
@@ -55,7 +59,7 @@ export async function PATCH(req: Request, context: RouteContext) {
   if (isVercelDeployment()) parsed.data.permissionMode = 'auto';
   const session = getStore().updateSession(id, parsed.data);
   if (!session) return apiError('Session not found', 404);
-  return json(fitSessionResponse(session));
+  return json(fitSessionResponse(session, undefined, 0, collectGuardedSecrets()));
 }
 
 export async function DELETE(req: Request, context: RouteContext) {

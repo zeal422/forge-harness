@@ -11,6 +11,7 @@ import { runAgentLoop, type RunResult } from './loop';
 import { createSubagentRunner } from './subagent';
 import {
   BackgroundTaskQueue,
+  backgroundSubagentStartLog,
   combineAbortSignals,
   deliverLateBackgroundResults,
   MAX_BACKGROUND_SUBAGENTS,
@@ -18,7 +19,8 @@ import {
 
 export { formatLateSubagentResult } from './background';
 import { getRunRegistry } from './run-registry';
-import { collectConfiguredSecrets } from '../security/redact';
+import { collectGuardedSecrets, createRunSecretGetter } from './run-secrets';
+import { redactText } from '../security/redact';
 import type { AgentEvent } from './types';
 import { runSetupPhase } from './setup-phase';
 import { createMcpToolset, type McpToolset } from '../tools/mcp';
@@ -150,19 +152,10 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     };
   }
 
+  // Hoisted above the try so the outer catch can redact with current secrets.
+  const getConfiguredSecrets = createRunSecretGetter(store);
+
   try {
-    // Refreshed on a short TTL instead of once per run: credential decryption
-    // is the expensive part, and refreshes union prior values for rotation.
-    let secretsCache: { at: number; values: ReadonlyArray<string> } | null = null;
-    const getConfiguredSecrets = (force = false): ReadonlyArray<string> => {
-      const now = Date.now();
-      if (!secretsCache || force || now - secretsCache.at > 30_000) {
-        const prior = secretsCache?.values ?? [];
-        const fresh = collectConfiguredSecrets(store);
-        secretsCache = { at: now, values: [...new Set([...prior, ...fresh])] };
-      }
-      return secretsCache.values;
-    };
     // Project configuration drives everything below; invalid forge.json keeps rules, defaults other knobs.
     const loaded = loadForgeConfig(workspace);
 
@@ -173,8 +166,12 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
 
     // Plan mode never executes project config (MCP below, setup later).
     const planMode = permissionMode === 'plan';
+    const configuredHooks = Object.values(loaded.config.hooks).some((list) => list.length > 0);
+    const hooks = planMode ? { preToolUse: [], postToolUse: [], runEnd: [] } : loaded.config.hooks;
     const hasProjectCommands =
-      Object.keys(loaded.config.mcpServers).length > 0 || loaded.config.sandbox.setup.length > 0;
+      Object.keys(loaded.config.mcpServers).length > 0 ||
+      loaded.config.sandbox.setup.length > 0 ||
+      configuredHooks;
 
     // Seed the retained secret set before the first await (MCP startup):
     // a credential rotated away during startup or client creation must
@@ -191,7 +188,9 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     const dynamicToolNames = (mcp?.tools ?? []).map((tool) => tool.name);
     const agentWarnings = [...loaded.errors, ...customAgents.errors].slice(0, 10);
     if (planMode && hasProjectCommands) {
-      agentWarnings.push('forge.json setup commands and MCP servers are skipped in plan mode.');
+      agentWarnings.push(
+        'forge.json setup commands, MCP servers, and HTTP hooks are skipped in plan mode.',
+      );
     }
     if (agentWarnings.length > 0) {
       emit({ type: 'config_warning', messages: agentWarnings });
@@ -210,7 +209,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
         ? await options.llmFactory(providerId)
         : await createLLMClientFor(store, providerId);
     } catch (error) {
-      const message = errorMessage(error);
+      const message = redactText(errorMessage(error), { secrets: getConfiguredSecrets(true) });
       emit({ type: 'error', message, fatal: true });
       completionEmitted = true;
       emit({
@@ -257,7 +256,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       allowedTools: run.allowedTools,
       permissionRules,
       dynamicTools: mcp?.tools ?? [],
-      hooks: loaded.config.hooks,
+      hooks,
       sandbox: sandboxPolicy,
       agents: customAgents.agents,
       secrets: getConfiguredSecrets,
@@ -286,23 +285,25 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       smallModel: loaded.config.smallModel,
       requestApproval: (request, approvalSignal) =>
         registry.requestApproval(options.sessionId, request, approvalSignal),
-      askUser: (question, questionOptions, callId) =>
+      askUser: (question, questionOptions, callId, optionIds, displayOptions) =>
         registry.requestQuestion(
           options.sessionId,
           {
             callId: callId!,
             question,
             options: questionOptions,
+            optionIds,
             createdAt: new Date().toISOString(),
           },
           signal,
+          displayOptions,
         ),
       allowedTools: run.allowedTools,
       permissionRules,
       runScopedRules: () => registry.getScopedRules(options.sessionId),
       drainQueuedMessages: () => registry.drainQueuedMessages(options.sessionId),
       backgroundSubagents: backgroundTasks,
-      runSubagent: async ({ description, prompt, maxTurns, background, agent }) => {
+      runSubagent: async ({ description, prompt, maxTurns, background, agent, callId }) => {
         if (background) {
           const ok = backgroundTasks.start(description, (taskSignal) =>
             // Per-task runner on a combined signal: the parent abort stops
@@ -318,8 +319,11 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
           }
           emit({
             type: 'subagent_log',
-            callId: description,
-            message: `Background subagent started: ${description}`,
+            ...backgroundSubagentStartLog({
+              callId,
+              description,
+              secrets: getConfiguredSecrets(true),
+            }),
           });
           return `Subagent "${description}" started in the background. Its result will arrive as a message when it completes.`;
         }
@@ -327,7 +331,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       },
       agents: customAgents.agents,
       dynamicTools: mcp?.tools ?? [],
-      hooks: loaded.config.hooks,
+      hooks,
       sandbox: sandboxPolicy,
       secrets: getConfiguredSecrets,
     });
@@ -370,7 +374,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     // Anything thrown between registry.start() and here (workspace mkdir,
     // SQLite busy, MCP connect, setup phase) must still release the session;
     // otherwise every later run would fail with "already active" forever.
-    const message = errorMessage(error);
+    const message = redactText(errorMessage(error), { secrets: getConfiguredSecrets(true) });
     try {
       emit({ type: 'error', message, fatal: true });
     } catch {
@@ -436,14 +440,6 @@ export function queueSessionMessage(sessionId: string, content: string): boolean
   return getRunRegistry().queueUserMessage(sessionId, content);
 }
 
-export function getPendingInteractions(sessionId: string) {
-  let secrets: ReadonlyArray<string> = [];
-  try {
-    secrets = collectConfiguredSecrets(getStore());
-  } catch {
-    // Opening the store failed (the collector itself never throws): env
-    // secrets still mask pending args at response time.
-    secrets = collectConfiguredSecrets();
-  }
-  return getRunRegistry().listPending(sessionId, secrets);
+export function getPendingInteractions(sessionId: string, secrets?: ReadonlyArray<string>) {
+  return getRunRegistry().listPending(sessionId, secrets ?? collectGuardedSecrets());
 }

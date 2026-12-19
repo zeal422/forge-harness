@@ -145,5 +145,7 @@ export interface QuestionRequest {
   callId: string;
   question: string;
   options?: string[];
+  /** Stable opaque ids parallel to `options`, for redacted-label round trips. */
+  optionIds?: string[];
   createdAt: string;
 }

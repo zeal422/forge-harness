@@ -30,7 +30,7 @@ export interface ChatViewProps {
     always?: boolean,
     comment?: string,
   ) => Promise<void>;
-  onAnswer: (callId: string, answer: string) => Promise<void>;
+  onAnswer: (callId: string, answer: string, optionId?: string) => Promise<void>;
   onSuggestion: (text: string) => void;
   /** Rewind handler; null when unavailable (no session / running). */
   onRewind?:

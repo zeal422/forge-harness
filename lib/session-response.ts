@@ -6,6 +6,8 @@ import type {
   SessionSummary,
 } from './types';
 import { isVercelDeployment } from './deploy-target';
+import { redactStoredToolCall } from './agent/run-secrets';
+import { redactText } from './security/redact';
 
 /**
  * Closed-budget session serialization for Vercel mode. The platform caps
@@ -158,6 +160,47 @@ export function sessionWrapperOverheadBytes(
 }
 
 /**
+ * Redacts stored title, system prompt, todos, context-summary contents,
+ * `meta.error` strings, and tool calls on targeted shallow copies.
+ * Tool-call rows always copy through the shared helper; unchanged todos,
+ * images, ordinary bodies, and other subtrees stay shared by reference,
+ * and the input detail is never mutated. This walk touches only in-scope
+ * strings, never whole-message bodies or image data.
+ */
+export function redactedSessionCopy(
+  detail: SessionDetail,
+  secrets: ReadonlyArray<string>,
+): SessionDetail {
+  return {
+    ...detail,
+    title: redactText(detail.title, { secrets }),
+    systemPrompt:
+      detail.systemPrompt === null ? null : redactText(detail.systemPrompt, { secrets }),
+    todos: detail.todos.map((todo) => {
+      const content = redactText(todo.content, { secrets });
+      return content === todo.content ? todo : { ...todo, content };
+    }),
+    messages: detail.messages.map((message) => {
+      const content = message.content.startsWith('<context-summary>')
+        ? redactText(message.content, { secrets })
+        : message.content;
+      const redactedError =
+        message.meta.error === undefined ? undefined : redactText(message.meta.error, { secrets });
+      const meta =
+        redactedError !== undefined && redactedError !== message.meta.error
+          ? { ...message.meta, error: redactedError }
+          : message.meta;
+      const toolCalls = message.toolCalls.map((call) => redactStoredToolCall(call, secrets));
+      return content === message.content &&
+        meta === message.meta &&
+        toolCalls.every((call, index) => call === message.toolCalls[index])
+        ? message
+        : { ...message, content, meta, toolCalls };
+    }),
+  };
+}
+
+/**
  * Fits one session response (the `{ session, pending }` GET shape; pass no
  * pending for PATCH, rewind, and import shapes) into the response budget.
  * `wrapperOverheadBytes` accounts for route fields serialized around the
@@ -167,12 +210,17 @@ export function fitSessionResponse(
   detail: SessionDetail,
   pending?: PendingInteractions,
   wrapperOverheadBytes = 0,
+  secrets?: ReadonlyArray<string>,
 ): { session: SessionDetail; pending?: PendingInteractions } {
+  // With secrets supplied (including an empty array) the session is
+  // redacted on copies in both deployment modes; without them the
+  // previous return-the-input and working-clone behavior is unchanged.
+  const source = secrets === undefined ? detail : redactedSessionCopy(detail, secrets);
   if (!isVercelDeployment()) {
-    return pending === undefined ? { session: detail } : { session: detail, pending };
+    return pending === undefined ? { session: source } : { session: source, pending };
   }
 
-  const fitted = structuredClone(detail);
+  const fitted = structuredClone(source);
   const fittedPending: PendingInteractions | undefined = pending
     ? structuredClone(pending)
     : undefined;
@@ -337,9 +385,22 @@ export function fitSessionResponse(
 }
 
 /** Fits a session-list response into the same budget, dropping oldest last. */
-export function fitSessionList(summaries: SessionSummary[]): SessionSummary[] {
-  if (!isVercelDeployment()) return summaries;
-  const fitted = structuredClone(summaries);
+export function fitSessionList(
+  summaries: SessionSummary[],
+  secrets?: ReadonlyArray<string>,
+): SessionSummary[] {
+  // With secrets supplied (including an empty array) titles redact on
+  // copies in both deployment modes; without them the previous
+  // return-the-input and working-clone behavior is unchanged.
+  const source =
+    secrets === undefined
+      ? summaries
+      : summaries.map((summary) => {
+          const title = redactText(summary.title, { secrets });
+          return title === summary.title ? summary : { ...summary, title };
+        });
+  if (!isVercelDeployment()) return source;
+  const fitted = structuredClone(source);
   for (const summary of fitted) {
     summary.title = sliceString(summary.title, 200);
     summary.model = sliceString(summary.model, 120);

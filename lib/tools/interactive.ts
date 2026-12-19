@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isVercelDeployment } from '../deploy-target';
+import { resolveSecrets } from '../agent/run-secrets';
+import { redactText } from '../security/redact';
 import type { TodoItem } from '../types';
 import {
   ToolInputError,
@@ -23,7 +25,9 @@ const todoSchema = z.object({
 
 const askSchema = z.object({
   question: z.string().min(1),
-  options: z.array(z.string().min(1)).max(6).optional(),
+  // Capped at creation so the answer route's 8,000-char literal limit can
+  // never strand a valid option.
+  options: z.array(z.string().min(1).max(8_000)).max(6).optional(),
 });
 
 const subagentSchema = z.object({
@@ -109,13 +113,25 @@ export const askUserTool: ToolDefinition = {
         'ask_user is unavailable in Vercel mode, which is auto-only. Proceed with the best available interpretation.',
       );
     }
+    // Resolve before registration: the live getter seeds the collector's
+    // retained set, which keeps these labels masked in later listings
+    // even after a credential rotates away.
+    const secrets = resolveSecrets(ctx.secrets);
+    const optionIds = parsed.data.options?.map(() => randomUUID());
+    const displayOptions = parsed.data.options?.map((option) => redactText(option, { secrets }));
     ctx.emit({
       type: 'question',
       callId: ctx.callId,
-      question: parsed.data.question,
-      options: parsed.data.options,
+      question: redactText(parsed.data.question, { secrets }),
+      options: displayOptions,
+      ...(optionIds ? { optionIds } : {}),
     });
-    const answer = await ctx.askUser(parsed.data.question, parsed.data.options);
+    const answer = await ctx.askUser(
+      parsed.data.question,
+      parsed.data.options,
+      optionIds,
+      displayOptions,
+    );
     const trimmed = answer.trim();
     return text(
       trimmed ? `User answered: ${trimmed}` : 'The user dismissed the question without answering.',
@@ -173,16 +189,23 @@ export const subagentTool: ToolDefinition = {
         );
       }
     }
+    // Caller-owned union across both emissions: a finish-time resolution
+    // failure must still mask secrets the start emission observed.
+    const observedSecrets = resolveSecrets(ctx.secrets);
+    const redactLog = (message: string) => redactText(message, { secrets: observedSecrets });
     ctx.emit({
       type: 'subagent_log',
       callId: ctx.callId,
-      message: `Starting subagent: ${parsed.data.description}${
-        parsed.data.agent ? ` (${parsed.data.agent})` : ''
-      }${parsed.data.background ? ' (background)' : ''}`,
+      message: redactLog(
+        `Starting subagent: ${parsed.data.description}${
+          parsed.data.agent ? ` (${parsed.data.agent})` : ''
+        }${parsed.data.background ? ' (background)' : ''}`,
+      ),
     });
     const result = await ctx.runSubagent({
       description: parsed.data.description,
       prompt: parsed.data.prompt,
+      callId: ctx.callId,
       maxTurns: parsed.data.maxTurns,
       background: parsed.data.background,
       agent: parsed.data.agent,
@@ -198,10 +221,13 @@ export const subagentTool: ToolDefinition = {
         started: result.startsWith('Subagent "'),
       });
     }
+    for (const value of resolveSecrets(ctx.secrets)) {
+      if (!observedSecrets.includes(value)) observedSecrets.push(value);
+    }
     ctx.emit({
       type: 'subagent_log',
       callId: ctx.callId,
-      message: `Subagent finished: ${parsed.data.description}`,
+      message: redactLog(`Subagent finished: ${parsed.data.description}`),
     });
     return text(result.trim() || 'The subagent finished without returning a summary.', {
       description: parsed.data.description,

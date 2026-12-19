@@ -288,7 +288,7 @@ describe('runAgentLoop', () => {
     const stored = store.getSession(sessionId)!.messages;
     expect(JSON.stringify(stored)).not.toContain(secret);
   });
-  it('forces a secrets refresh only when a turn has calls or text', async () => {
+  it('forces a secrets refresh at rebuild and once more for text turns', async () => {
     let forced = 0;
     const countingGetter = (force = false): ReadonlyArray<string> => {
       if (force) forced += 1;
@@ -297,11 +297,11 @@ describe('runAgentLoop', () => {
     llm = new ScriptedLLM([{ text: '' }]);
     const emptyResult = await runAgentLoop(deps({ llm, secrets: countingGetter }));
     expect(emptyResult.status).toBe('completed');
-    expect(forced).toBe(0);
+    expect(forced).toBe(1);
     llm = new ScriptedLLM([{ text: 'hello' }]);
     const textResult = await runAgentLoop(deps({ llm, secrets: countingGetter }));
     expect(textResult.status).toBe('completed');
-    expect(forced).toBe(1);
+    expect(forced).toBe(3);
   });
   it('retains previously observed secrets when a later lookup throws', async () => {
     const secret = 'retainedsecretvalue9';

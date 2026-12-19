@@ -22,23 +22,22 @@ import {
   type PromptContext,
 } from './run-setup';
 import { executeToolCall } from './tool-execution';
+import { redactToolArgs } from './run-secrets';
 import { redactDeep, redactText } from '../security/redact';
 import type { RunDeps, RunResult } from './run-types';
 
 export type { RunDeps, RunResult } from './run-types';
 export { historyFromMessages } from './history';
 
-/**
- * Redacts one provider arguments string for outward serialization. Valid
- * JSON is parsed so field-aware redaction sees credential-named fields;
- * malformed JSON (providers do emit it) falls back to text redaction.
- */
+/** Redacts one provider arguments string; parsed objects get credential-aware redaction, malformed JSON is omitted. */
 function redactArgumentsString(argumentsJson: string, secrets: ReadonlyArray<string>): string {
   try {
     const parsed = JSON.parse(argumentsJson) as unknown;
-    return JSON.stringify(redactDeep(parsed, { secrets }));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? JSON.stringify(redactToolArgs(parsed as Record<string, unknown>, secrets))
+      : '[redacted] malformed tool arguments omitted';
   } catch {
-    return redactText(argumentsJson, { secrets });
+    return '[redacted] malformed tool arguments omitted';
   }
 }
 
@@ -83,6 +82,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   let promptPersisted = false;
   let finalText = '';
   const observedSecrets = new Set<string>();
+  const forcedSecrets = () => resolveRunSecrets(deps, true, observedSecrets);
   let currentMessageId: string | null = null;
   let todos: TodoItem[] = [];
 
@@ -123,7 +123,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       const session = deps.store.getSession(deps.sessionId);
       if (!session) throw new Error(`Session not found: ${deps.sessionId}`);
       todos = session.todos;
-      history = historyFromMessages(session.messages);
+      history = historyFromMessages(session.messages, forcedSecrets());
       const promptMeta: MessageMeta = deps.promptImages?.length
         ? {
             images: deps.promptImages.map((image) => ({
@@ -182,7 +182,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         safeEmit(deps.emit, {
           type: 'compaction',
           droppedMessages: compacted.droppedMessages,
-          summary: compacted.summary.slice(0, 4000),
+          summary: redactText(compacted.summary, { secrets: forcedSecrets() }).slice(0, 4000),
         });
       }
 
@@ -319,8 +319,9 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           todos,
           setTodos: (next) => {
             todos = next;
-            if (persist) deps.store?.setTodos(deps.sessionId, next);
-            safeEmit(deps.emit, { type: 'todo_update', todos: next });
+            const redactedTodos = redactDeep(next, { secrets: forcedSecrets() });
+            if (persist) deps.store?.setTodos(deps.sessionId, redactedTodos);
+            safeEmit(deps.emit, { type: 'todo_update', todos: redactedTodos });
           },
           captureSnapshot: () => {
             if (!turnCapture) turnCapture = captureSnapshotState(deps.workspace);
@@ -359,7 +360,8 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       status = turns >= maxTurns ? 'max_turns' : 'completed';
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = redactText(rawMessage, { secrets: forcedSecrets() });
     if (deps.signal.aborted) {
       status = 'aborted';
     } else {
@@ -374,8 +376,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           meta: { ...(messageRow?.meta ?? {}), error: message },
         });
       } else if (persist && promptPersisted) {
-        // Failure landed before an assistant placeholder existed: persist
-        // an empty row carrying the error so reloads show why it stopped.
+        // Pre-placeholder failure: persist an empty row carrying the error for reloads.
         try {
           deps.store?.appendMessage(deps.sessionId, 'assistant', '', {
             model: deps.model,

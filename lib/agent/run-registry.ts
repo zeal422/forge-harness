@@ -17,7 +17,13 @@ interface PendingApproval extends ApprovalRequest {
 interface PendingQuestion extends QuestionRequest {
   sessionId: string;
   resolve: (answer: string) => void;
+  /** Labels exactly as emitted, kept server-side for old-tab recovery. */
+  displayOptions?: string[];
+  /** Labels issued by later listings, retained for the same recovery. */
+  issuedLabels?: string[];
 }
+
+export type AnswerQuestionResult = 'resolved' | 'not-found' | 'answer-too-long';
 
 export interface ActiveRun {
   sessionId: string;
@@ -216,6 +222,7 @@ export class RunRegistry {
     sessionId: string,
     request: QuestionRequest,
     signal: AbortSignal,
+    displayOptions?: string[],
   ): Promise<string> {
     const run = this.runs.get(sessionId);
     if (!run || run.status !== 'running') return Promise.resolve('');
@@ -234,6 +241,7 @@ export class RunRegistry {
         ...request,
         sessionId,
         resolve: finish,
+        ...(displayOptions ? { displayOptions } : {}),
       };
       run.questions.set(request.callId, pending);
       signal.addEventListener('abort', onAbort, { once: true });
@@ -241,17 +249,68 @@ export class RunRegistry {
     });
   }
 
-  answerQuestion(callId: string, answer: string): boolean {
-    for (const run of this.runs.values()) {
-      const pending = run.questions.get(callId);
-      if (pending) {
-        pending.resolve(answer);
-        return true;
+  answerQuestion(
+    callId: string,
+    answer: string,
+    optionId?: unknown,
+    secrets?: ReadonlyArray<string>,
+    sessionId?: string,
+  ): AnswerQuestionResult {
+    // A supplied session scopes the lookup to that session's single active
+    // run with no global fallback, so a callId reused by another run can
+    // never receive this answer. Omitted sessionId keeps the legacy
+    // global first-match scan for pre-update tabs.
+    let pending: PendingQuestion | undefined;
+    if (sessionId !== undefined) {
+      pending = this.runs.get(sessionId)?.questions.get(callId);
+    } else {
+      for (const run of this.runs.values()) {
+        pending = run.questions.get(callId);
+        if (pending) break;
       }
     }
-    return false;
+    if (!pending) return 'not-found';
+    // A matching stable ID resolves the exact raw option regardless of
+    // label length; malformed IDs simply fail this step and fall through
+    // to the literal paths, never mapping a label to a raw option.
+    if (typeof optionId === 'string' && pending.optionIds) {
+      const index = pending.optionIds.indexOf(optionId);
+      const rawOption = index >= 0 ? pending.options?.[index] : undefined;
+      if (rawOption !== undefined) {
+        pending.resolve(rawOption);
+        return 'resolved';
+      }
+    }
+    if (answer.length <= 8_000) {
+      pending.resolve(answer);
+      return 'resolved';
+    }
+    // Old-tab recovery: an expanded display label over the literal limit
+    // resolves as the literal submitted text (never mapped to raw), from
+    // either the captured emission labels or current-secrets labels.
+    const trimmed = answer.trim();
+    const currentLabels = (pending.options ?? []).map((option) =>
+      redactText(option, { secrets: secrets ?? [] }),
+    );
+    const labels = [
+      ...(pending.displayOptions ?? []),
+      ...currentLabels,
+      ...(pending.issuedLabels ?? []),
+    ];
+    if (labels.some((label) => label.trim() === trimmed)) {
+      pending.resolve(answer);
+      return 'resolved';
+    }
+    return 'answer-too-long';
   }
 
+  /**
+   * Lists pending interactions with response-time redaction. Listing also
+   * retains each question's currently-redacted labels server-side so a
+   * client that received a label can still answer after a later rotation;
+   * treat listing as issuance, not a pure read. Retained labels dedupe and
+   * are discarded with the pending question.
+   */
   listPending(
     sessionId: string,
     secrets: ReadonlyArray<string> = [],
@@ -271,7 +330,31 @@ export class RunRegistry {
           )
         : [],
       questions: run
-        ? [...run.questions.values()].map(({ resolve: _resolve, ...rest }) => rest)
+        ? [...run.questions.values()].map((pendingQuestion) => {
+            const {
+              resolve: _resolve,
+              displayOptions: _displayOptions,
+              issuedLabels: _issuedLabels,
+              ...rest
+            } = pendingQuestion;
+            const options = rest.options?.map((option) => redactText(option, { secrets }));
+            // Retain issued labels server-side: a later secret change can
+            // make this exact label match neither the captured emission
+            // labels nor current-secrets labels at answer time.
+            if (options) {
+              pendingQuestion.issuedLabels ??= [];
+              for (const label of options) {
+                if (!pendingQuestion.issuedLabels.includes(label)) {
+                  pendingQuestion.issuedLabels.push(label);
+                }
+              }
+            }
+            return {
+              ...rest,
+              question: redactText(rest.question, { secrets }),
+              options,
+            };
+          })
         : [],
     };
   }

@@ -209,9 +209,7 @@ describe('loop branch sweep', () => {
     const tool = store.getSession(sessionId)!.messages.flatMap((message) => message.toolCalls)[0]!;
     expect(tool.result).toContain('dismissed');
     const answered = events.find((event) => event.type === 'question_answered');
-    expect(answered).toMatchObject({
-      answer: 'The user dismissed the question without answering.',
-    });
+    expect(answered).toMatchObject({ answer: '' });
   });
 
   it('does not emit a usage event when the provider omits usage', async () => {

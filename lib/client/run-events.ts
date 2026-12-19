@@ -193,6 +193,7 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
             callId: event.callId,
             question: event.question,
             options: event.options,
+            optionIds: event.optionIds,
             createdAt: nowIso(),
           },
         },

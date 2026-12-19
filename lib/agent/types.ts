@@ -93,7 +93,13 @@ export type AgentEvent =
       reason: string;
     }
   | { type: 'approval_resolved'; callId: string; decision: 'allow' | 'deny' }
-  | { type: 'question'; callId: string; question: string; options?: string[] }
+  | {
+      type: 'question';
+      callId: string;
+      question: string;
+      options?: string[];
+      optionIds?: string[];
+    }
   | { type: 'question_answered'; callId: string; answer: string }
   | {
       type: 'user_message';

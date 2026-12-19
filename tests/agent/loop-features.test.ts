@@ -375,6 +375,115 @@ describe('cost tracking (gap 8)', () => {
   });
 });
 
+describe('compaction event redaction', () => {
+  function seedCompactionHistory(): void {
+    for (let index = 0; index < 5; index += 1) {
+      store.appendMessage(sessionId, 'user', `old-large-${index} ${'z'.repeat(2_000)}`);
+      store.appendMessage(sessionId, 'assistant', `old-reply-${index} ${'y'.repeat(2_000)}`);
+    }
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(
+        sessionId,
+        index % 2 === 0 ? 'user' : 'assistant',
+        `small-${index} with a little padding`,
+      );
+    }
+  }
+
+  it('redacts the emitted summary while history keeps the raw text', async () => {
+    const secret = 'compactionemitsecret99';
+    seedCompactionHistory();
+    llm = new ScriptedLLM([{ text: 'final answer' }]);
+    const result = await runAgentLoop(
+      deps({
+        summarizer: async () => `condensed ${secret} summary`,
+        secrets: [secret],
+        maxHistoryChars: 20_000,
+      }),
+    );
+    expect(result.status).toBe('completed');
+    const event = events.find((item) => item.type === 'compaction') as
+      | {
+          summary: string;
+        }
+      | undefined;
+    expect(event).toBeDefined();
+    expect(event!.summary).not.toContain(secret);
+    expect(event!.summary).toContain('[redacted]');
+    // The model-facing history candidate keeps the raw summary.
+    const historyText = JSON.stringify(llm.requests[0]?.messages ?? []);
+    expect(historyText).toContain(secret);
+  });
+
+  it('leaves no fragment of a secret crossing the 4,000 and 8,000 caps', async () => {
+    const secret = `SECRET${'x'.repeat(5_000)}`;
+    seedCompactionHistory();
+    llm = new ScriptedLLM([{ text: 'final answer' }]);
+    const summary = `${'A'.repeat(3_900)}${secret}${'B'.repeat(1_000)}`;
+    const result = await runAgentLoop(
+      deps({ summarizer: async () => summary, secrets: [secret], maxHistoryChars: 20_000 }),
+    );
+    expect(result.status).toBe('completed');
+    const event = events.find((item) => item.type === 'compaction') as
+      | {
+          summary: string;
+        }
+      | undefined;
+    expect(event).toBeDefined();
+    expect(event!.summary).not.toContain('SECRET');
+    expect(event!.summary).not.toContain(secret.slice(0, 2_000));
+    expect(event!.summary).toContain('[redacted]');
+    expect(event!.summary.length).toBeLessThanOrEqual(4_000);
+    const historyText = JSON.stringify(llm.requests[0]?.messages ?? []);
+    expect(historyText).toContain('SECRET');
+  });
+});
+
+describe('assistant_end argument redaction', () => {
+  it('masks generic assignments in credential-path arguments', async () => {
+    const hex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const content = `MY_SETTING=opaque-value-123\nENCRYPTION_KEY=${hex}`;
+    llm = new ScriptedLLM([
+      { calls: [call('w1', 'write_file', { path: '.env', content })] },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ secrets: [] }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as {
+      toolCalls: Array<{ arguments: string }>;
+    };
+    expect(JSON.stringify(assistantEnd.toolCalls)).not.toContain('opaque-value-123');
+    expect(JSON.stringify(assistantEnd.toolCalls)).not.toContain(hex);
+    expect(fs.readFileSync(path.join(workspace, '.env'), 'utf8')).toBe(content);
+  });
+
+  it('omits malformed credential-path arguments instead of forwarding them', async () => {
+    const hex = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    llm = new ScriptedLLM([
+      {
+        calls: [
+          {
+            id: 'w-bad',
+            name: 'write_file',
+            arguments: `{"path":".env","content":"MY_SETTING=opaque-value-123 ENCRYPTION_KEY=${hex}`,
+          },
+          { id: 'w-arr', name: 'write_file', arguments: '["opaque-value-123"]' },
+          { id: 'w-null', name: 'write_file', arguments: 'null' },
+        ],
+      },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(deps({ secrets: [] }));
+    expect(result.status).toBe('completed');
+    const assistantEnd = events.find((event) => event.type === 'assistant_end') as {
+      toolCalls: Array<{ arguments: string }>;
+    };
+    for (const toolCall of assistantEnd.toolCalls) {
+      expect(toolCall.arguments).toBe('[redacted] malformed tool arguments omitted');
+    }
+  });
+});
+
 describe('HTTP hooks in the loop (gap 2)', () => {
   it('blocks a tool call when preToolUse denies', async () => {
     llm = new ScriptedLLM([

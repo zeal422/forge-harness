@@ -90,6 +90,34 @@ describe('fitSessionResponse closed budget', () => {
     expect(listed[0]!.stats).not.toHaveProperty('junk');
   });
 
+  it('redacts title and system prompt on copies without mutating the input', () => {
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
+    const secret = 'storedtitlesecret99';
+    const detail = baseDetail({
+      title: `plan ${secret} now`,
+      systemPrompt: `prompt ${secret} password=hunter2hunter2`,
+    });
+    const fitted = fitSessionResponse(detail, undefined, 0, [secret]);
+    expect(fitted.session.title).toBe('plan [redacted] now');
+    expect(fitted.session.systemPrompt).toBe('prompt [redacted] password=[redacted]');
+    expect(detail.title).toBe(`plan ${secret} now`);
+    expect(detail.systemPrompt).toBe(`prompt ${secret} password=hunter2hunter2`);
+
+    const summary = {
+      ...baseDetail(),
+      title: `plan ${secret} now`,
+      messages: undefined,
+      todos: undefined,
+      systemPrompt: undefined,
+    } as never;
+    const listed = fitSessionList([summary], [secret]);
+    expect(listed[0]!.title).toBe('plan [redacted] now');
+    expect((summary as { title: string }).title).toBe(`plan ${secret} now`);
+    // Without secrets the legacy paths keep their previous references.
+    expect(fitSessionList([summary])[0]).toBe(summary);
+    expect(fitSessionResponse(detail).session).toBe(detail);
+  });
+
   it('caps pending counts and truncates pending strings', () => {
     setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
     const detail = baseDetail();

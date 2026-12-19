@@ -5,6 +5,7 @@ import { restoreSnapshotFiles } from '@/lib/agent/snapshots';
 import { getStore } from '@/lib/db';
 import { getWorkspacePath } from '@/lib/workspace';
 import { fitSessionResponse, sessionWrapperOverheadBytes } from '@/lib/session-response';
+import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -91,6 +92,11 @@ export async function POST(req: Request, context: RouteContext) {
   };
   return json({
     ...result,
-    session: fitSessionResponse(detail!, undefined, sessionWrapperOverheadBytes(result)).session,
+    session: fitSessionResponse(
+      detail!,
+      undefined,
+      sessionWrapperOverheadBytes(result),
+      collectGuardedSecrets(),
+    ).session,
   });
 }

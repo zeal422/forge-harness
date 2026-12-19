@@ -14,7 +14,7 @@ The mode is selected per session in the composer and sent with every run.
 
 - `default` is the recommended mode for interactive work: the agent can read, search and browse, but every write or command shows an approval card first.
 - `auto` is for trusted, repetitive tasks where you want zero interruptions.
-- `plan` makes the session read-only, which suits code review, architecture questions and dry-run planning. It also skips `forge.json` setup commands and MCP server startup, because project config is itself code execution; a warning is shown when they are skipped. In `default` and `auto` modes those commands do run from the workspace config, so only send prompts in trusted checkouts.
+- `plan` makes the session read-only, which suits code review, architecture questions and dry-run planning. It also skips `forge.json` setup commands, MCP server startup, and HTTP hooks, because project config is itself code execution; a warning is shown when any of them are skipped. In `default` and `auto` modes those commands and hooks do run from the workspace config, so only send prompts in trusted checkouts. Saved project rules remain untouched in every mode. Hooks in trusted modes are trusted config: they can reach any configured http(s) destination including localhost and private addresses, and payloads carry redacted arguments and output plus non-secret metadata. Restricting hook destinations needs a separate opt-in design.
 
 ## Decision order
 

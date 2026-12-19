@@ -3,7 +3,8 @@ import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/
 import { getStore } from '@/lib/db';
 import { getProviderPreset } from '@/lib/providers/registry';
 import { isVercelDeployment } from '@/lib/deploy-target';
-import { fitSessionList } from '@/lib/session-response';
+import { fitSessionList, fitSessionResponse } from '@/lib/session-response';
+import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 export const maxDuration = 300;
 
 const createSchema = z.object({
@@ -16,7 +17,7 @@ const createSchema = z.object({
 
 export async function GET() {
   const sessions = getStore().listSessions();
-  return json({ sessions: fitSessionList(sessions) });
+  return json({ sessions: fitSessionList(sessions, collectGuardedSecrets()) });
 }
 
 export async function POST(req: Request) {
@@ -33,5 +34,5 @@ export async function POST(req: Request) {
   // across instances, so created sessions are coerced instead of refused.
   if (isVercelDeployment()) parsed.data.permissionMode = 'auto';
   const session = getStore().createSession(parsed.data);
-  return json({ session }, { status: 201 });
+  return json(fitSessionResponse(session, undefined, 0, collectGuardedSecrets()), { status: 201 });
 }

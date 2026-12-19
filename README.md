@@ -15,14 +15,14 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 - **Permission system**: `auto`, `default` (approval before writes and shell) and `plan` (read-only). Approvals support "allow once", "always allow" and an optional comment that is fed back to the model. "Always allow" remembers a scoped rule such as a command prefix, a directory or a domain, never the bare tool.
 - **Mid-run steering**: messages sent while a run is active are queued and delivered at the next turn boundary; subagents can run in the background (max 3) with results injected into the conversation.
 - **Snapshots & rewind**: the workspace state is captured around mutating tool calls; every user message offers rewind of code, conversation, or both.
-- **HTTP hooks**: `preToolUse` (can block a call), `postToolUse` and `runEnd` hooks configured in `forge.json`.
+- **HTTP hooks**: `preToolUse` (can block a call), `postToolUse` and `runEnd` hooks configured in `forge.json`. Plan mode skips hooks along with setup commands and MCP startup. In `default` and `auto` modes hooks are trusted workspace config, payloads carry redacted arguments and output, and localhost hooks remain supported (destination restriction is future work).
 - **Sandboxed workspace**: each session gets its own directory, every path is resolved inside it, and symlink escapes are rejected. Optional bubblewrap namespace isolation with the network off and an unsandboxed setup phase for dependency installs outside plan mode.
 - **Multi-provider with BYOK & OAuth**: 22 provider presets covering major hosted APIs, local Ollama, and custom OpenAI-compatible endpoints. API keys are encrypted with AES-256-GCM before storage; Anthropic OAuth uses PKCE with a popup flow.
 - **Cost tracking**: published per-model pricing converted to an estimated USD cost alongside token stats; `forge.smallModel` routes compaction to a cheaper model.
 - **Headless mode**: `bun run exec "prompt"` drives a headless run from scripts.
 - **Slash commands**: `/help`, `/compact` (persisted history compaction), `/export`, `/mode`, `/model`, `/provider`, `/abort` and `/init` (generate an AGENTS.md for the workspace) in the composer.
 - **Persistent history**: SQLite stores sessions, messages, tool calls, diffs, token usage, todos, permission rules and snapshots. Reload the page and the run is still there.
-- **Context compaction**: histories are held to a 160,000-character budget (message content plus tool-call names and arguments). Older messages are summarized, oversized tool results and assistant texts are trimmed with markers, and retained user messages, tool-call arguments, and tool pairs stay intact. If history still cannot fit, the run stops before the model call with an actionable error instead of sending an over-budget request. Manual `/compact` persists the reduction and warns when the result is still over budget.
+- **Context compaction**: histories are held to a 160,000-character budget (message content plus tool-call names and arguments). Older messages are summarized, oversized tool results and assistant texts are trimmed with markers, and retained user messages, tool-call arguments, and tool pairs stay intact. If history still cannot fit, the run stops before the model call with an actionable error instead of sending an over-budget request. Manual `/compact` persists the reduction and warns when the result is still over budget. Client-facing compaction summaries are redacted copies.
 - **Live UI**: chat timeline, collapsible tool cards with args, output and diffs, inline approvals, question cards, file tree with code preview, todo tracker, run statistics and a context meter.
 - **Quality gates**: TypeScript strict mode, ESLint 9, Prettier, Vitest with enforced 98% coverage thresholds, Playwright e2e, accessibility checks and visual baselines.
 
@@ -148,7 +148,7 @@ A `forge.json` at the workspace root configures a session's project:
 
 - **permissions**: allow/deny rules evaluated before the mode logic; deny always wins.
 - **smallModel**: cheaper model for compaction summaries on the same provider.
-- **hooks**: HTTP hooks fired around tool calls and runs (5s timeout). A `preToolUse` hook blocks the call when it answers non-2xx or `{"decision":"deny","reason":"..."}`.
+- **hooks**: HTTP hooks fired around tool calls and runs (5s timeout). A `preToolUse` hook blocks the call when it answers non-2xx or `{"decision":"deny","reason":"..."}`. Hooks are trusted workspace config in `default` and `auto` modes and are skipped in plan mode; payloads carry redacted arguments and output.
 - **mcpServers**: stdio MCP servers whose tools join the registry as `mcp_<server>_<tool>` with a conservative write risk.
 - **sandbox**: `namespace` mode runs bash under bubblewrap (filesystem read-only except the workspace, network off unless `network: true`); `setup` commands run unsandboxed with network before the loop, the Codex-style install-then-lock-down pattern. When bubblewrap is unavailable the command runs with the software sandbox and the output says so.
 
@@ -183,28 +183,28 @@ While a run is active the composer stays available. Press **Steer** (or Enter) t
 
 ## API
 
-| Method   | Route                                  | Description                                                                                                                                    |
-| -------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/api/sessions`                        | List sessions with stats.                                                                                                                      |
-| `POST`   | `/api/sessions`                        | Create a session.                                                                                                                              |
-| `GET`    | `/api/sessions/:id`                    | Session detail, messages and tool calls.                                                                                                       |
-| `PATCH`  | `/api/sessions/:id`                    | Rename, change model, mode or system prompt.                                                                                                   |
-| `DELETE` | `/api/sessions/:id`                    | Delete the session and its workspace.                                                                                                          |
-| `POST`   | `/api/sessions/:id/messages`           | Start a run; returns an SSE stream. Queues while a run is active (steering).                                                                   |
-| `POST`   | `/api/sessions/:id/abort`              | Abort the active run.                                                                                                                          |
-| `POST`   | `/api/sessions/:id/rewind`             | `messageId` plus mode `code`, `conversation`, or `both`.                                                                                       |
-| `POST`   | `/api/sessions/:id/compact`            | Summarize and drop older messages now; the summary persists in the store                                                                       |
-| `GET`    | `/api/sessions/:id/export`             | Download the transcript as Markdown, or `?format=json` for a re-importable payload.                                                            |
-| `POST`   | `/api/sessions/import`                 | Restore a session from the JSON export; validates every field and regenerates ids.                                                             |
-| `POST`   | `/api/approvals`                       | `{ callId, decision, always?, comment? }`; `always` saves a rule                                                                               |
-| `POST`   | `/api/questions`                       | `{ callId, answer }`                                                                                                                           |
-| `GET`    | `/api/permissions?sessionId=`          | Saved permission rules.                                                                                                                        |
-| `POST`   | `/api/permissions`                     | `{ tool, pattern?, effect, scope? }`                                                                                                           |
-| `DELETE` | `/api/permissions?id=`                 | Remove a saved rule.                                                                                                                           |
-| `GET`    | `/api/workspace?sessionId=`            | Workspace file tree.                                                                                                                           |
-| `GET`    | `/api/workspace/file?sessionId=&path=` | File content for preview.                                                                                                                      |
-| `GET`    | `/api/config`                          | Models, modes and model health.                                                                                                                |
-| `GET`    | `/api/health`                          | Self-hosting probe: database, LLM credential config, stranded credential count, gate and secret booleans, schema versions, sweeper, timestamp. |
+| Method   | Route                                  | Description                                                                                                                                               |
+| -------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET`    | `/api/sessions`                        | List sessions with stats.                                                                                                                                 |
+| `POST`   | `/api/sessions`                        | Create a session.                                                                                                                                         |
+| `GET`    | `/api/sessions/:id`                    | Session detail, messages and tool calls.                                                                                                                  |
+| `PATCH`  | `/api/sessions/:id`                    | Rename, change model, mode or system prompt.                                                                                                              |
+| `DELETE` | `/api/sessions/:id`                    | Delete the session and its workspace.                                                                                                                     |
+| `POST`   | `/api/sessions/:id/messages`           | Start a run; returns an SSE stream. Queues while a run is active (steering).                                                                              |
+| `POST`   | `/api/sessions/:id/abort`              | Abort the active run.                                                                                                                                     |
+| `POST`   | `/api/sessions/:id/rewind`             | `messageId` plus mode `code`, `conversation`, or `both`.                                                                                                  |
+| `POST`   | `/api/sessions/:id/compact`            | Summarize and drop older messages now; the summary persists in the store                                                                                  |
+| `GET`    | `/api/sessions/:id/export`             | Download the transcript as Markdown, or `?format=json` for a re-importable payload.                                                                       |
+| `POST`   | `/api/sessions/import`                 | Restore a session from the JSON export; validates every field and regenerates ids.                                                                        |
+| `POST`   | `/api/approvals`                       | `{ callId, decision, always?, comment? }`; `always` saves a rule                                                                                          |
+| `POST`   | `/api/questions`                       | `{ callId, sessionId?, answer, optionId? }` (`sessionId` optional only for pre-update tabs; option selections send `optionId`, free-text answers omit it) |
+| `GET`    | `/api/permissions?sessionId=`          | Saved permission rules.                                                                                                                                   |
+| `POST`   | `/api/permissions`                     | `{ tool, pattern?, effect, scope? }`                                                                                                                      |
+| `DELETE` | `/api/permissions?id=`                 | Remove a saved rule.                                                                                                                                      |
+| `GET`    | `/api/workspace?sessionId=`            | Workspace file tree.                                                                                                                                      |
+| `GET`    | `/api/workspace/file?sessionId=&path=` | File content for preview.                                                                                                                                 |
+| `GET`    | `/api/config`                          | Models, modes and model health.                                                                                                                           |
+| `GET`    | `/api/health`                          | Self-hosting probe: database, LLM credential config, stranded credential count, gate and secret booleans, schema versions, sweeper, timestamp.            |
 
 ## Development
 

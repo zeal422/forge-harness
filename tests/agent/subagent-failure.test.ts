@@ -367,3 +367,37 @@ describe('subagent failure propagation', () => {
     expect(appended[0]).toContain('partial findings');
   });
 });
+
+describe('subagent runner hook honoring', () => {
+  it('fires no hooks for a plan-mode runner carrying empty plan hooks', async () => {
+    // The parent subagent tool is permission-denied in plan mode, so hook
+    // honoring is pinned here: the runner receives exactly the empty
+    // hook lists the session runner computes for plan mode.
+    fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed-content', 'utf8');
+    const hookCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        hookCalls.push(String(input));
+        return new Response('{}', { status: 200 });
+      }),
+    );
+    try {
+      const llm = new ScriptedLLM([
+        { calls: [call('read-1', 'read_file', { path: 'seed.txt' })] },
+        { text: 'read done' },
+      ]);
+      const runner = makeRunner(llm, {
+        permissionMode: 'plan',
+        allowedTools: new Set(['read_file']),
+        hooks: { preToolUse: [], postToolUse: [], runEnd: [] },
+      });
+      const output = await runner({ description: 'reader', prompt: 'read the seed' });
+      expect(output).toBe('read done');
+      expect(hookCalls).toEqual([]);
+      expect(JSON.stringify(llm.requests[1]?.messages ?? [])).toContain('seed-content');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

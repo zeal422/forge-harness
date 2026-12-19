@@ -3,6 +3,8 @@ import { getStore } from '@/lib/db';
 import type { ChatMessage, ToolCallRecord } from '@/lib/types';
 import { formatDuration } from '@/lib/utils';
 import { getBootId, isVercelDeployment } from '@/lib/deploy-target';
+import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
+import { redactedSessionCopy } from '@/lib/session-response';
 export const maxDuration = 300;
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -59,6 +61,9 @@ export async function GET(req: Request, context: RouteContext) {
   const { id } = await context.params;
   const session = getStore().getSession(id);
   if (!session) return apiError('Session not found.', 404);
+  // Exports serialize the shared redacted copy; stored rows stay untouched.
+  const secrets = collectGuardedSecrets();
+  const redacted = redactedSessionCopy(session, secrets);
 
   // Machine-readable form for re-import; the default stays the readable
   // markdown transcript.
@@ -67,14 +72,14 @@ export async function GET(req: Request, context: RouteContext) {
       format: 'forge-session',
       version: 1,
       session: {
-        title: session.title,
+        title: redacted.title,
         model: session.model,
         providerId: session.providerId,
         permissionMode: session.permissionMode,
-        systemPrompt: session.systemPrompt,
-        todos: session.todos,
+        systemPrompt: redacted.systemPrompt,
+        todos: redacted.todos,
       },
-      messages: session.messages.map((message) => ({
+      messages: redacted.messages.map((message) => ({
         role: message.role,
         content: message.content,
         meta: message.meta,
@@ -100,7 +105,7 @@ export async function GET(req: Request, context: RouteContext) {
   }
 
   const lines = [
-    `# ${session.title}`,
+    `# ${redacted.title}`,
     '',
     `- Model: ${session.model}`,
     `- Permission mode: ${session.permissionMode}`,
@@ -109,7 +114,7 @@ export async function GET(req: Request, context: RouteContext) {
     '',
     '---',
     '',
-    ...session.messages.flatMap((message) => [messageSection(message), '---', '']),
+    ...redacted.messages.flatMap((message) => [messageSection(message), '---', '']),
   ];
   const markdown = lines.join('\n').replace(/\n{3,}/g, '\n\n');
   const filename = `forge-session-${session.id.slice(0, 8)}.md`;
@@ -121,7 +126,6 @@ export async function GET(req: Request, context: RouteContext) {
     headers: {
       'Content-Type': 'text/markdown; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
-      ...(isVercelDeployment() ? { 'x-forge-boot-id': getBootId() } : {}),
     },
   });
 }

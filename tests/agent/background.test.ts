@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BackgroundTaskQueue,
+  backgroundSubagentStartLog,
   combineAbortSignals,
   deliverLateBackgroundResults,
   MAX_BACKGROUND_SUBAGENTS,
@@ -323,6 +324,31 @@ describe('combineAbortSignals fallback', () => {
   });
 });
 
+describe('backgroundSubagentStartLog', () => {
+  const secret = 'startlogsecretvalue99';
+
+  it('keys the log by the real call id and redacts the description', () => {
+    const log = backgroundSubagentStartLog({
+      callId: 'tool-call-1',
+      description: `research ${secret}`,
+      secrets: [secret],
+    });
+    expect(log.callId).toBe('tool-call-1');
+    expect(log.message).toContain('[redacted]');
+    expect(JSON.stringify(log)).not.toContain(secret);
+  });
+
+  it('falls back to the redacted description when no call id is supplied', () => {
+    const log = backgroundSubagentStartLog({
+      description: `research ${secret}`,
+      secrets: [secret],
+    });
+    expect(log.callId).not.toContain(secret);
+    expect(log.callId).toContain('[redacted]');
+    expect(log.message).toBe(`Background subagent started: ${log.callId}`);
+  });
+});
+
 describe('waitAll with an abort signal', () => {
   it('collects tasks that settle after the abort', async () => {
     const queue = new BackgroundTaskQueue();
@@ -562,5 +588,45 @@ describe('secret handling at background delivery boundaries', () => {
     const second = await collectTurnInputs(depsObj, false);
     expect(second[0]!.content).not.toContain(secret);
     expect(second[0]!.content).toContain('[redacted]');
+  });
+});
+
+describe('waitAll timer cleanup', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('leaves no timers after a fast-settling task resolves waitAll', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start('fast', async () => 'now');
+    const waiting = queue.waitAll(5_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(waiting).resolves.toEqual([{ description: 'fast', ok: true, result: 'now' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no timers after the wait times out', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start('stuck', () => new Promise<string>(() => {}));
+    const waiting = queue.waitAll(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(waiting).resolves.toEqual([]);
+    expect(queue.size).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('leaves no timers after the abort-grace wait settles with two advances', async () => {
+    vi.useFakeTimers();
+    const queue = new BackgroundTaskQueue();
+    queue.start('stuck', () => new Promise<string>(() => {}));
+    const controller = new AbortController();
+    controller.abort();
+    const waiting = queue.waitAll(1_000, controller.signal);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(waiting).resolves.toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

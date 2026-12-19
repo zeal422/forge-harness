@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -400,6 +400,290 @@ describe('pending interaction rehydration', () => {
       await expect(promise).resolves.toEqual({ decision: 'allow' });
     } finally {
       registry.finish(sessionId, 'completed');
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
+  it('redacts pending questions configured after registration', async () => {
+    const secret = 'pendingquestionenvsec99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    delete process.env.FORGE_ACCESS_TOKEN;
+    const registry = getRunRegistry();
+    registry.start(sessionId, 'r-question-pending');
+    try {
+      const promise = registry.requestQuestion(
+        sessionId,
+        {
+          callId: 'q-env-pending',
+          question: `which ${secret}?`,
+          options: [`opt ${secret}`],
+          optionIds: ['oid-1'],
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+        [`opt [redacted]`],
+      );
+      process.env.FORGE_ACCESS_TOKEN = secret;
+      const pending = getPendingInteractions(sessionId);
+      expect(pending.questions[0]!.question).not.toContain(secret);
+      expect(pending.questions[0]!.options?.[0]).not.toContain(secret);
+      expect(pending.questions[0]!.optionIds).toEqual(['oid-1']);
+      expect(registry.answerQuestion('q-env-pending', 'label', 'oid-1', [secret], sessionId)).toBe(
+        'resolved',
+      );
+      await expect(promise).resolves.toBe(`opt ${secret}`);
+    } finally {
+      registry.finish(sessionId, 'completed');
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
+  it('keeps masking a pending question after its secret rotates away', async () => {
+    const secret = 'rotatedquestionsec99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    const { collectConfiguredSecrets } = await import('@/lib/security/redact');
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    collectConfiguredSecrets();
+    const registry = getRunRegistry();
+    registry.start(sessionId, 'r-question-rotated');
+    try {
+      const promise = registry.requestQuestion(
+        sessionId,
+        {
+          callId: 'q-rotated',
+          question: `which ${secret}?`,
+          options: [`opt ${secret}`],
+          optionIds: ['oid-9'],
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      delete process.env.FORGE_ACCESS_TOKEN;
+      const pending = getPendingInteractions(sessionId);
+      expect(pending.questions[0]!.question).not.toContain(secret);
+      expect(pending.questions[0]!.options?.[0]).not.toContain(secret);
+      expect(pending.questions[0]!.optionIds).toEqual(['oid-9']);
+      expect(registry.answerQuestion('q-rotated', 'label', 'oid-9', [], sessionId)).toBe(
+        'resolved',
+      );
+      await expect(promise).resolves.toBe(`opt ${secret}`);
+    } finally {
+      registry.finish(sessionId, 'completed');
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+});
+
+describe('fatal error redaction', () => {
+  it('redacts runner factory errors with forced current secrets', async () => {
+    const secret = 'runnerfactorysecret99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const result = await startSessionRun({
+        sessionId,
+        prompt: 'boom please',
+        emit,
+        store,
+        workspace,
+        dataDir: path.join(workspace, '.data'),
+        llmFactory: async () => {
+          throw new Error(`factory exploded with ${secret}`);
+        },
+      });
+      expect(result.status).toBe('error');
+      expect(result.error).not.toContain(secret);
+      expect(result.error).toContain('[redacted]');
+      expect(JSON.stringify(events)).not.toContain(secret);
+      const completed = events.find((event) => event.type === 'run_completed') as {
+        error?: string;
+      };
+      expect(completed.error).not.toContain(secret);
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
+  it('redacts loop errors in events, the result, and persisted meta.error', async () => {
+    const secret = 'loopstreamsecretvalue99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    const exploding: LLMClient = {
+      async *stream() {
+        throw new Error(`stream died ${secret}`);
+      },
+    };
+    try {
+      const result = await startSessionRun({
+        sessionId,
+        prompt: 'stream please',
+        emit,
+        store,
+        workspace,
+        dataDir: path.join(workspace, '.data'),
+        llmFactory: async () => exploding,
+      });
+      expect(result.status).toBe('error');
+      expect(result.error).not.toContain(secret);
+      expect(result.error).toContain('[redacted]');
+      expect(JSON.stringify(events)).not.toContain(secret);
+      const metaErrors = store
+        .getSession(sessionId)!
+        .messages.map((message) => message.meta.error)
+        .filter((value) => value !== undefined);
+      expect(metaErrors.length).toBeGreaterThan(0);
+      for (const value of metaErrors) expect(value).not.toContain(secret);
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
+  it('leaves benign error text byte-identical', async () => {
+    const exploding: LLMClient = {
+      async *stream() {
+        throw new Error('plain benign failure 123');
+      },
+    };
+    const result = await startSessionRun({
+      sessionId,
+      prompt: 'benign please',
+      emit,
+      store,
+      workspace,
+      dataDir: path.join(workspace, '.data'),
+      llmFactory: async () => exploding,
+    });
+    expect(result.error).toBe('plain benign failure 123');
+  });
+});
+
+describe('plan mode session runner pins', () => {
+  it('denies the subagent tool before execution and fires no hooks', async () => {
+    const hookCalls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      hookCalls.push(String(input));
+      return new Response('{}', { status: 200 });
+    });
+    fs.writeFileSync(
+      path.join(workspace, 'forge.json'),
+      JSON.stringify({
+        hooks: {
+          preToolUse: ['http://127.0.0.1:1/pre'],
+          postToolUse: ['http://127.0.0.1:1/post'],
+          runEnd: ['http://127.0.0.1:1/end'],
+        },
+      }),
+      'utf8',
+    );
+    try {
+      const result = await startSessionRun({
+        sessionId,
+        prompt: 'delegate in plan',
+        permissionMode: 'plan',
+        emit,
+        store,
+        workspace,
+        dataDir: path.join(workspace, '.data'),
+        llmFactory: async () =>
+          new ScriptedLLM([
+            {
+              calls: [
+                {
+                  id: 'sub-plan',
+                  name: 'subagent',
+                  arguments: JSON.stringify({ description: 'look', prompt: 'inspect' }),
+                },
+              ],
+            },
+            { text: 'understood' },
+          ]),
+      });
+      expect(result.status).toBe('completed');
+      const tool = store
+        .getSession(sessionId)!
+        .messages.flatMap((message) => message.toolCalls)
+        .find((call) => call.id === 'sub-plan');
+      expect(tool?.status).toBe('denied');
+      expect(hookCalls).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('emits no skipped-hooks warning for an empty plan-mode config', async () => {
+    const result = await startSessionRun({
+      sessionId,
+      prompt: 'plain plan run',
+      permissionMode: 'plan',
+      emit,
+      store,
+      workspace,
+      dataDir: path.join(workspace, '.data'),
+      llmFactory: async () => new ScriptedLLM([{ text: 'ok' }]),
+    });
+    expect(result.status).toBe('completed');
+    const warnings = events.filter((event) => event.type === 'config_warning');
+    expect(JSON.stringify(warnings)).not.toContain('skipped in plan mode');
+  });
+
+  it('redacts todo_update events and persisted todos while prompt todos stay raw', async () => {
+    const secret = 'todosecretvalue9999';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    const requests: LLMRequest[] = [];
+    const capturing: LLMClient = {
+      async *stream(request: LLMRequest): AsyncGenerator<LLMChunk> {
+        requests.push(request);
+        const responses = [
+          {
+            calls: [
+              {
+                id: 'todo-1',
+                name: 'todo_write',
+                arguments: JSON.stringify({
+                  todos: [{ content: `handle ${secret}`, status: 'in_progress' }],
+                }),
+              },
+            ],
+          },
+          { text: 'noted' },
+        ];
+        const response = responses[requests.length - 1] ?? { text: 'done' };
+        if ('text' in response && response.text) yield { type: 'text', delta: response.text };
+        for (const call of 'calls' in response ? (response.calls ?? []) : [])
+          yield { type: 'tool_call', call };
+        yield {
+          type: 'usage',
+          usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+        };
+        yield { type: 'finish', reason: 'stop' };
+      },
+    };
+    try {
+      const result = await startSessionRun({
+        sessionId,
+        prompt: 'track the secret task',
+        emit,
+        store,
+        workspace,
+        dataDir: path.join(workspace, '.data'),
+        llmFactory: async () => capturing,
+      });
+      expect(result.status).toBe('completed');
+      const todoEvent = events.find((event) => event.type === 'todo_update');
+      expect(JSON.stringify(todoEvent)).not.toContain(secret);
+      expect(JSON.stringify(todoEvent)).toContain('[redacted]');
+      const persisted = store.getSession(sessionId)!;
+      expect(JSON.stringify(persisted.todos)).not.toContain(secret);
+      // The in-run prompt list still carries the raw todo for the model.
+      const secondRequest = requests[1]!;
+      expect(JSON.stringify(secondRequest.messages)).toContain(secret);
+    } finally {
       if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
       else process.env.FORGE_ACCESS_TOKEN = previous;
     }

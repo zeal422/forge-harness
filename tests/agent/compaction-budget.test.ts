@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { compactSessionHistory } from '@/lib/agent/session-compact';
+import { HarnessStore } from '@/lib/db';
 import {
   compactHistory,
   contextSummaryContent,
@@ -341,5 +346,39 @@ describe('compactHistory budget contract', () => {
     ).rejects.toThrow(RangeError);
     const zero = await compactHistory(messages, { maxChars: 0, summarizer });
     expect(zero.status).toBe('over-budget');
+  });
+});
+
+describe('manual compaction provider-creation errors', () => {
+  it('redacts a credential rotated away during provider creation', async () => {
+    const secretA = 'creationrotatedsecretA9';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secretA;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-compact-create-'));
+    const store = new HarnessStore(path.join(dir, 'test.db'));
+    try {
+      const session = store.createSession();
+      store.appendMessage(session.id, 'user', 'original prompt');
+      for (let index = 0; index < 15; index += 1) {
+        store.appendMessage(session.id, 'user', `old-${index} ${'v'.repeat(400)}`);
+      }
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace: dir,
+        llmFactory: async () => {
+          process.env.FORGE_ACCESS_TOKEN = 'creationrotatedsecretB9';
+          throw new Error(`provider failed with ${secretA}`);
+        },
+      });
+      expect(result).toMatchObject({ ok: false, reason: 'error' });
+      expect(result.error).not.toContain(secretA);
+      expect(result.error).toContain('[redacted]');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

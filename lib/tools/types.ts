@@ -25,10 +25,17 @@ export interface ToolContext {
   agents?: readonly AgentConfig[];
   emit: (event: AgentEvent) => void;
   setTodos: (todos: TodoItem[]) => void;
-  askUser: (question: string, options?: string[]) => Promise<string>;
+  askUser: (
+    question: string,
+    options?: string[],
+    optionIds?: string[],
+    displayOptions?: string[],
+  ) => Promise<string>;
   runSubagent?: (input: {
     description: string;
     prompt: string;
+    /** Owning tool call id, so background logs attach to the tool card. */
+    callId?: string;
     maxTurns?: number;
     /** True runs the subagent detached; the tool returns immediately. */
     background?: boolean;

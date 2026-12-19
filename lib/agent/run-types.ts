@@ -34,7 +34,13 @@ export interface RunDeps {
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
   requestApproval: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>;
-  askUser: (question: string, options?: string[], callId?: string) => Promise<string>;
+  askUser: (
+    question: string,
+    options?: string[],
+    callId?: string,
+    optionIds?: string[],
+    displayOptions?: string[],
+  ) => Promise<string>;
   maxTurns?: number;
   toolTimeoutMs?: number;
   runId?: string;

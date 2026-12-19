@@ -5,13 +5,9 @@ import { DEFAULT_TOOL_TIMEOUT_MS, type RunDeps } from './run-types';
 import type { ToolDefinition, ToolResult } from '../tools/types';
 import { firePostToolUseHooks, firePreToolUseHooks } from './hooks';
 import { evaluatePermission, specifierForTool } from './permissions';
+import { hasCredentialPathArg, hasCredentialPathData, redactToolArgs } from './run-secrets';
 import { safeEmit } from './history';
-import {
-  isCredentialPath,
-  redactDeep,
-  redactText,
-  REDACTION_EXEMPT_TOOLS,
-} from '../security/redact';
+import { redactDeep, redactText, REDACTION_EXEMPT_TOOLS } from '../security/redact';
 
 export interface ToolExecutionContext {
   deps: RunDeps;
@@ -97,11 +93,11 @@ export async function executeToolCall(
   // SSE events, approval payloads and HTTP hook payloads. Everything
   // outward gets the redacted copy; the tool itself still runs the
   // original arguments, and permission evaluation keeps the originals too.
-  const safeArgs = redactDeep(args, { secrets: resolvedSecrets });
+  const safeArgs = redactToolArgs(args, resolvedSecrets);
   // Refreshes mutate this object in place: the pending approval holds this
   // reference, so listPending sees the re-redacted args after a wait.
   const refreshSafeArgs = (): Record<string, unknown> => {
-    const fresh = redactDeep(args, { secrets: resolvedSecrets });
+    const fresh = redactToolArgs(args, resolvedSecrets);
     for (const key of Object.keys(safeArgs)) delete safeArgs[key];
     Object.assign(safeArgs, fresh);
     return safeArgs;
@@ -344,7 +340,8 @@ export async function executeToolCall(
         store: deps.store,
         emit: deps.emit,
         setTodos: ctx.setTodos,
-        askUser: (question, options) => deps.askUser(question, options, callId),
+        askUser: (question, options, optionIds, displayOptions) =>
+          deps.askUser(question, options, callId, optionIds, displayOptions),
         runSubagent: deps.runSubagent,
       }),
       timeoutPromise,
@@ -374,10 +371,9 @@ export async function executeToolCall(
   // Credential files mask every assignment value: shape patterns alone miss
   // generic .env keys and credential-bearing URLs when those secrets were
   // never configured in Forge.
-  const resultPath = (result.data as { path?: unknown } | undefined)?.path;
-  const resultIsCredential = typeof resultPath === 'string' && isCredentialPath(resultPath);
-  const redactionOptions = { secrets: resolvedSecrets, maskAllAssignments: resultIsCredential };
-  const exempt = REDACTION_EXEMPT_TOOLS.has(toolName) && !resultIsCredential;
+  const credentialContext = hasCredentialPathData(result.data) || hasCredentialPathArg(args);
+  const redactionOptions = { secrets: resolvedSecrets, maskAllAssignments: credentialContext };
+  const exempt = REDACTION_EXEMPT_TOOLS.has(toolName) && !credentialContext;
   const output = truncate(
     exempt ? result.output : redactText(result.output, redactionOptions),
     60_000,
@@ -407,7 +403,7 @@ export async function executeToolCall(
     safeEmit(deps.emit, {
       type: 'question_answered',
       callId,
-      answer: result.output.replace(/^User answered:\s*/i, ''),
+      answer: output.startsWith('User answered:') ? output.slice(14).trimStart() : '',
     });
   }
   history.push({
@@ -423,12 +419,11 @@ export async function executeToolCall(
         deps.hooks.postToolUse,
         {
           ...hookPayload,
-          // Rebuilt from the originals with the latest set: credentials
-          // added during the pre-hook wait or execution are covered here,
-          // not only in the pre-hook payload copy.
-          args: redactDeep(args, { secrets: resolvedSecrets }),
+          // Rebuilt from originals with the latest set, so credentials added during waits are covered.
+          args: redactToolArgs(args, resolvedSecrets),
           status: resultStatus,
-          output,
+          // Redact the full output before truncating so no secret splits at the cap boundary.
+          output: truncate(redactText(result.output, redactionOptions), 60_000),
           durationMs,
         },
         {

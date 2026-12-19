@@ -8,6 +8,7 @@ import {
 } from '@/lib/api';
 import { effectiveBodyLimit, isVercelDeployment } from '@/lib/deploy-target';
 import { fitSessionResponse, sessionWrapperOverheadBytes } from '@/lib/session-response';
+import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 import { getStore } from '@/lib/db';
 import { normalizeImportedSessionFields } from '@/lib/import-normalization';
 import { getProviderPreset } from '@/lib/providers/registry';
@@ -289,6 +290,7 @@ export async function POST(req: Request) {
         store.getSession(session.id)!,
         undefined,
         sessionWrapperOverheadBytes({ ok: true, session: {} }),
+        collectGuardedSecrets(store),
       ).session,
     },
     { status: 201 },

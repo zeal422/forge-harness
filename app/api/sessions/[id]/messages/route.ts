@@ -9,6 +9,8 @@ import {
 import { MAX_MESSAGE_BODY_BYTES, sanitizeImages } from '@/lib/agent/images';
 import { effectiveBodyLimit, getBootId, isVercelDeployment } from '@/lib/deploy-target';
 import type { AgentEvent } from '@/lib/agent/types';
+import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
+import { redactText } from '@/lib/security/redact';
 import { getStore } from '@/lib/db';
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -139,11 +141,10 @@ export async function POST(req: Request, context: RouteContext) {
     },
   })
     .catch((error) => {
-      emit({
-        type: 'error',
-        message: error instanceof Error ? error.message : String(error),
-        fatal: true,
+      const message = redactText(error instanceof Error ? error.message : String(error), {
+        secrets: collectGuardedSecrets(),
       });
+      emit({ type: 'error', message, fatal: true });
     })
     .finally(() => {
       clearInterval(heartbeat);

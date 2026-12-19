@@ -37,6 +37,37 @@ describe('runSetupPhase secret freshness', () => {
   });
 });
 
+describe('runSetupPhase throwing getter', () => {
+  it('masks later setup output with the retained union when the getter throws', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-throw-'));
+    const secret = 'setupunionsecret999';
+    const events: AgentEvent[] = [];
+    let resolutions = 0;
+    try {
+      await runSetupPhase(
+        [`printf ${secret}`],
+        workspace,
+        workspace,
+        new AbortController().signal,
+        (event) => events.push(event),
+        () => {
+          resolutions += 1;
+          if (resolutions === 1) return [secret];
+          throw new Error('getter down');
+        },
+      );
+      const messages = events.flatMap((event) =>
+        event.type === 'subagent_log' ? [event.message] : [],
+      );
+      expect(messages.length).toBeGreaterThan(0);
+      for (const message of messages) expect(message).not.toContain(secret);
+      expect(messages.at(-1)).toContain('[redacted]');
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('runSetupPhase abort handling', () => {
   it('runs nothing when the signal is already aborted', async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-'));

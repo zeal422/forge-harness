@@ -84,29 +84,44 @@ export class BackgroundTaskQueue {
   /** Waits for everything to settle (bounded), returning all results. */
   async waitAll(timeoutMs: number, signal?: AbortSignal): Promise<FinishedSubagent[]> {
     const results: FinishedSubagent[] = [];
-    const timeout = (ms: number) =>
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error('Background subagents did not finish in time.')), ms);
+    // Each race owns its timer handle and clears it in `finally`, so a
+    // settled race never leaves a stray timer holding the process alive
+    // until the full timeout expires.
+    const timeout = (ms: number) => {
+      let handle: NodeJS.Timeout | undefined;
+      const promise = new Promise<never>((_, reject) => {
+        handle = setTimeout(
+          () => reject(new Error('Background subagents did not finish in time.')),
+          ms,
+        );
       });
+      return { promise, clear: () => clearTimeout(handle) };
+    };
     if (this.pending.size === 0) return results;
+    const first = timeout(timeoutMs);
     try {
       await Promise.race([
         Promise.allSettled([...this.pending.values()].map((task) => task.promise)),
-        timeout(timeoutMs),
+        first.promise,
       ]);
     } catch {
       // Timed out; collect whatever settled and leave the rest pending for
       // the caller to cancel or keep waiting on.
+    } finally {
+      first.clear();
     }
     if (signal?.aborted) {
+      const second = timeout(timeoutMs);
       try {
         await Promise.race([
           Promise.allSettled([...this.pending.values()].map((task) => task.promise)),
-          timeout(timeoutMs),
+          second.promise,
         ]);
       } catch {
         // Still pending after abort grace; their promises resolve once the
         // signals tear the nested loops down. Report what we have.
+      } finally {
+        second.clear();
       }
     }
     for (const [key, task] of [...this.pending]) {
@@ -123,6 +138,23 @@ export class BackgroundTaskQueue {
     }
     return results;
   }
+}
+
+/**
+ * Start-log payload for a detached subagent. The real tool call id keys
+ * the log to its card; the redacted description is only a defensive
+ * fallback for callers that cannot supply one.
+ */
+export function backgroundSubagentStartLog(input: {
+  callId?: string;
+  description: string;
+  secrets: ReadonlyArray<string>;
+}): { callId: string; message: string } {
+  const redactedDescription = redactText(input.description, { secrets: input.secrets });
+  return {
+    callId: input.callId ?? redactedDescription,
+    message: `Background subagent started: ${redactedDescription}`,
+  };
 }
 
 /** First-abort-wins signal combination (manual fallback where AbortSignal.any is absent). */

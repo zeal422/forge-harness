@@ -149,6 +149,134 @@ describe('forge.json integration in startSessionRun', () => {
     expect(warning?.messages.join('\n')).toContain('skipped in plan mode');
   });
 
+  it('runs no project hooks in plan mode but fires them in auto mode', async () => {
+    const hookConfig = {
+      sandbox: { setup: ['printf setup-ran > setup-marker.txt'] },
+      mcpServers: { demo: { command: process.execPath, args: [SERVER_SCRIPT] } },
+      hooks: {
+        preToolUse: ['http://127.0.0.1:1/pre'],
+        postToolUse: ['http://127.0.0.1:1/post'],
+        runEnd: ['http://127.0.0.1:1/end'],
+      },
+    };
+    fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed-content', 'utf8');
+    const readResponses = () => [
+      { calls: [call('read-1', 'read_file', { path: 'seed.txt' })] },
+      { text: 'read it' },
+    ];
+
+    const planHookCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        planHookCalls.push(String(input));
+        return new Response('{}', { status: 200 });
+      }),
+    );
+    try {
+      writeForgeConfig(JSON.stringify(hookConfig));
+      const planResult = await startSessionRun(
+        runOptions({
+          permissionMode: 'plan',
+          llmFactory: async () => new RoutingLLM(readResponses(), []),
+        }),
+      );
+      expect(planResult.status).toBe('completed');
+      expect(planHookCalls).toEqual([]);
+      expect(fs.existsSync(path.join(workspace, 'setup-marker.txt'))).toBe(false);
+      const readResult = events.find(
+        (event) =>
+          event.type === 'tool_result' &&
+          (event as { output?: string }).output?.includes('seed-content'),
+      );
+      expect(readResult).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const warning = events.find((event) => event.type === 'config_warning') as
+      { messages: string[] } | undefined;
+    expect(warning?.messages.join('\n')).toContain('HTTP hooks are skipped in plan mode');
+
+    events.length = 0;
+    const autoHookCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        autoHookCalls.push(String(input));
+        return new Response(JSON.stringify({ decision: 'allow' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    try {
+      writeForgeConfig(
+        JSON.stringify({
+          hooks: {
+            preToolUse: ['http://127.0.0.1:1/pre'],
+            postToolUse: ['http://127.0.0.1:1/post'],
+            runEnd: ['http://127.0.0.1:1/end'],
+          },
+        }),
+      );
+      const secondSession = store.createSession({ model: 'test-model' }).id;
+      const autoResult = await startSessionRun(
+        runOptions({
+          sessionId: secondSession,
+          permissionMode: 'auto',
+          llmFactory: async () => new RoutingLLM(readResponses(), []),
+        }),
+      );
+      expect(autoResult.status).toBe('completed');
+      expect(autoHookCalls.some((url) => url.endsWith('/pre'))).toBe(true);
+      expect(autoHookCalls.some((url) => url.endsWith('/post'))).toBe(true);
+      expect(autoHookCalls.some((url) => url.endsWith('/end'))).toBe(true);
+      const autoWarnings = events.filter((event) => event.type === 'config_warning');
+      expect(JSON.stringify(autoWarnings)).not.toContain('skipped in plan mode');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('carries the real tool call id on background subagent logs with a redacted message', async () => {
+    const secret = 'backgroundlogsecret99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const llm = new RoutingLLM(
+        [
+          {
+            calls: [
+              call('sub-bg-1', 'subagent', {
+                description: `BG research ${secret}`,
+                prompt: 'look around',
+                background: true,
+              }),
+            ],
+          },
+          { text: 'main done' },
+        ],
+        [{ text: 'sub summary' }],
+      );
+      const result = await startSessionRun(
+        runOptions({ permissionMode: 'auto', llmFactory: async () => llm }),
+      );
+      expect(result.status).toBe('completed');
+      const started = events.find(
+        (event) =>
+          event.type === 'subagent_log' &&
+          (event as { message: string }).message.startsWith('Background subagent started:'),
+      ) as { callId: string; message: string } | undefined;
+      expect(started).toBeDefined();
+      expect(started!.callId).toBe('sub-bg-1');
+      expect(started!.message).toContain('[redacted]');
+      expect(JSON.stringify(started)).not.toContain(secret);
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
   it('writes setup logs under the run dataDir under the deployment predicate', async () => {
     writeForgeConfig(
       JSON.stringify({

@@ -631,3 +631,148 @@ describe('compactSessionHistory', () => {
     }
   });
 });
+
+describe('manual compaction summary redaction', () => {
+  function seedDroppable(session: { id: string }, unit: string): void {
+    store.appendMessage(session.id, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(session.id, 'user', `old-${index} ${unit.repeat(500)}`);
+    }
+    for (let index = 0; index < 3; index += 1) {
+      store.appendMessage(session.id, 'user', `tail-${index}`);
+    }
+  }
+
+  it('redacts the summary before persisting and returning it', async () => {
+    const secret = 'manualcompactsecret99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const session = store.createSession();
+      seedDroppable(session, 'z');
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace,
+        llmFactory: async () => ({ stream: scriptedList(`condensed ${secret} summary`) }),
+      });
+      expect(result.ok).toBe(true);
+      expect(result.summary).not.toContain(secret);
+      expect(result.summary).toContain('[redacted]');
+      expect(result.charsAfter).toBeLessThan(result.charsBefore);
+      const persisted = store.getSession(session.id)!;
+      const summaryMessage = persisted.messages.find((m) =>
+        m.content.includes('<context-summary>'),
+      );
+      expect(summaryMessage?.content).not.toContain(secret);
+      expect(summaryMessage?.content).toContain('[redacted]');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
+  it('redacts before the 8,000 slice so no boundary fragment persists', async () => {
+    const secret = 'crossingsecretvalue12345678901234567890';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const session = store.createSession();
+      seedDroppable(session, 'w'.repeat(4));
+      const summaryText = `${'A'.repeat(7_980)}${secret}${'B'.repeat(500)}`;
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace,
+        llmFactory: async () => ({ stream: scriptedList(summaryText) }),
+      });
+      expect(result.ok).toBe(true);
+      expect(result.summary).not.toContain(secret);
+      expect(result.summary).not.toContain(secret.slice(0, 20));
+      expect(result.summary).toContain('[redacted]');
+      expect(result.summary!.length).toBeLessThanOrEqual(8_000);
+      const persisted = store.getSession(session.id)!;
+      const summaryMessage = persisted.messages.find((m) =>
+        m.content.includes('<context-summary>'),
+      );
+      expect(summaryMessage?.content).not.toContain(secret.slice(0, 20));
+      expect(summaryMessage?.content).toContain('[redacted]');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
+  it('redacts configured tokens from the summarizer request transcript', async () => {
+    const secret = 'summarizertranscriptsecret1';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const session = store.createSession();
+      store.appendMessage(session.id, 'user', 'original prompt');
+      store.appendMessage(session.id, 'user', `operator note ${secret}`);
+      const toolMessage = store.appendMessage(session.id, 'assistant', 'running checks');
+      const record = store.addToolCall({
+        sessionId: session.id,
+        messageId: toolMessage.id,
+        tool: 'bash',
+        args: { command: 'echo check' },
+        status: 'success',
+      });
+      store.updateToolCall(record.id, { status: 'success', result: `output ${secret}` });
+      for (let index = 0; index < 13; index += 1) {
+        store.appendMessage(session.id, 'user', `old-${index} ${'z'.repeat(500)}`);
+      }
+      for (let index = 0; index < 3; index += 1) {
+        store.appendMessage(session.id, 'user', `tail-${index}`);
+      }
+      let transcript = '';
+      const capture = async function* (request: LLMRequest): AsyncGenerator<LLMChunk> {
+        transcript = String(request.messages[1]?.content ?? '');
+        yield { type: 'text', delta: 'condensed safely' };
+      };
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace,
+        llmFactory: async () => ({ stream: capture }),
+      });
+      expect(result.ok).toBe(true);
+      expect(transcript).not.toContain(secret);
+      expect(transcript).toContain('[redacted]');
+      // Redaction happens on the summarizer copy only; kept rows are untouched
+      // (the dropped token-bearing rows leave through compaction itself).
+      const persisted = store.getSession(session.id)!;
+      expect(persisted.messages[0]!.content).toBe('original prompt');
+      expect(persisted.messages.at(-1)!.content).toBe('tail-2');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+
+  it('redacts LLM client creation errors', async () => {
+    const secret = 'compactclientsecret99';
+    const previous = process.env.FORGE_ACCESS_TOKEN;
+    process.env.FORGE_ACCESS_TOKEN = secret;
+    try {
+      const session = store.createSession();
+      seedDroppable(session, 'z');
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace,
+        llmFactory: async () => {
+          throw new Error(`no client ${secret}`);
+        },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toBe('error');
+      expect(result.error).not.toContain(secret);
+      expect(result.error).toContain('[redacted]');
+    } finally {
+      if (previous === undefined) delete process.env.FORGE_ACCESS_TOKEN;
+      else process.env.FORGE_ACCESS_TOKEN = previous;
+    }
+  });
+});

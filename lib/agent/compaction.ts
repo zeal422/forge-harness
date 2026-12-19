@@ -226,7 +226,9 @@ export async function compactHistory(
   try {
     const raw = await options.summarizer(dropped, options.signal);
     if (!raw.trim()) throw new Error('Summarizer returned an empty summary.');
-    summary = raw.trim().slice(0, 8_000);
+    // The returned summary stays whole so callers can redact before any
+    // slicing of their own; only the history candidate below is capped.
+    summary = raw.trim();
   } catch (error) {
     // Abort is not a summarizer failure to paper over with the fallback:
     // rethrow so the caller settles as aborted instead of compacted.
@@ -240,7 +242,9 @@ export async function compactHistory(
 
   const candidate: AgentMessage[] = [
     messages[0]!,
-    { role: 'user', content: contextSummaryContent(summary) },
+    // The 8,000 cap protects history size only; the returned `summary`
+    // stays whole for caller-side redaction-before-slicing.
+    { role: 'user', content: contextSummaryContent(summary.slice(0, 8_000)) },
     ...keptTail,
   ];
   const trimmedFinal = trimCandidate(candidate, maxChars);

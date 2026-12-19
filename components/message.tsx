@@ -21,7 +21,7 @@ export interface MessageProps {
     always?: boolean,
     comment?: string,
   ) => Promise<void>;
-  onAnswer: (callId: string, answer: string) => Promise<void>;
+  onAnswer: (callId: string, answer: string, optionId?: string) => Promise<void>;
   /** Present when the session supports rewind; null hides the menu. */
   onRewind?:
     ((messageId: string, mode: 'code' | 'conversation' | 'both') => void | Promise<void>) | null;

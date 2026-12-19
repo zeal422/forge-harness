@@ -127,19 +127,18 @@ function maskPrivateKeyBlocks(input: string): string {
 }
 
 /**
- * Secret-named assignments; only the value masks. Key quantifiers are capped
- * ({0,40}: unbounded backtracks quadratically, 22s vs 23ms on 120k). Quoted
- * values scan to their closing quote; unterminated quotes mask to end.
+ * Secret-named assignments; only the value masks. Key quantifiers are capped ({0,40}: unbounded backtracks quadratically, 22s vs 23ms on 120k).
+ * Quoted values scan to their closing quote; unterminated quotes mask to end.
  */
 const ASSIGNMENT_PATTERN =
   /([\w./-]{0,40}(?:api[-_]?key|apikey|secret|client[-_]?secret|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|token|password|passwd|pwd|authorization|private[-_]?key)[\w-]{0,40}["']?\s*(?:=|:|=>)\s*)(?:(["'])((?:\\[\s\S]|\\$|[^\\])*?)(\2|$)|([^\s"'`]{1,}))/gi;
 
 /**
- * Whole-line assignments for credential-shaped files (shape patterns miss
- * generic keys like `ENCRYPTION_KEY=`); the digit prefix tolerates line numbers.
+ * Whole-line assignments for credential-shaped files (shape patterns miss generic keys); digit, diff-marker, and comment prefixes tolerated.
+ * Single leading space run and lookahead-guarded line numbers: adjacent quantifiers and digit/key splits backtracked quadratically.
  */
 const ENV_ASSIGNMENT_PATTERN =
-  /((?:^|\n)(?:[ \t]*\d+[ \t]*)?(?:[ \t]*(?:export[ \t]+)?[\w.-]+[ \t]*=[ \t]*))(?:(["'])((?:\\[\s\S]|\\$|[^\\])*?)(\2|$)|([^\r\n]*))/g;
+  /((?:^|\n)[ \t]*(?:\d+(?=[ \t+\-#:]|export[ \t])[ \t:]*)?(?:(?:[+\-]{1,2}[ \t]*)?(?:#+[ \t]*)?|(?:#+[ \t]*)(?:[+\-]{1,2}[ \t]*)?)(?:export[ \t]+)?[\w.-]+[ \t]*=[ \t]*)(?:(["'])((?:\\[\s\S]|\\$|[^\\])*?)(\2|$)|([^\r\n]*))/g;
 
 /**
  * True only for known token counter/expiry shapes (`max_tokens`,
@@ -202,56 +201,58 @@ function redactTextInternal(input: string, options: RedactionOptions, depth: num
     /\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi,
     (_match, scheme) => `${scheme} ${REDACTED}`,
   );
-  output = output.replace(
-    ASSIGNMENT_PATTERN,
-    (
-      match,
-      prefix: string,
-      quote: string | undefined,
-      quoted: string | undefined,
-      closing: string | undefined,
-      bare: string | undefined,
-    ) => {
-      const value = quoted ?? bare ?? '';
-      // Metadata assignments describe a token rather than being one.
-      // Legitimate values pass through, but credential-bearing content
-      // nested in the value (assignments, secrets, URL passwords) masks.
-      if (isTokenMetadataName(prefix)) {
-        // Depth-capped: deeply nested assignments mask the remaining value.
-        const nested =
-          depth >= 8 && value ? REDACTED : redactTextInternal(value, options, depth + 1);
-        const safeValue = maskUrlPasswords(nested);
-        if (safeValue === value) return match;
-        if (quote === undefined) return `${prefix}${safeValue}`;
-        return closing ? `${prefix}${quote}${safeValue}${quote}` : `${prefix}${quote}${safeValue}`;
-      }
-      // Short quoted strings are prose, not credentials.
-      if (quoted !== undefined && value.length < 8) return match;
-      // Known counter/expiry shapes keep digit values readable.
-      if (isDigitTokenCounter(prefix, value)) {
-        return match;
-      }
-      // Short bare values mask only after strong credential keys (a short
-      // malformed-JSON password still masks); generic keys and benign
-      // status/scheme words (SECRET=unset, Bearer) keep prose readable.
-      if (
-        bare !== undefined &&
-        value.length < 8 &&
-        (!/(?:password|passwd|pwd|secret|api[-_]?key|apikey|authorization|private[-_]?key|credential)/i.test(
-          prefix,
-        ) ||
-          /^(?:bearer|basic|unset|missing|none|null|false|true|off|on|empty|absent|unknown)$/i.test(
-            value,
-          ))
-      ) {
-        return match;
-      }
-      // Quoted values keep quotes; bare assignments do not. Unterminated
-      // quotes mask to end of input with no invented closing quote.
-      if (quote === undefined) return `${prefix}${REDACTED}`;
-      return closing ? `${prefix}${quote}${REDACTED}${quote}` : `${prefix}${quote}${REDACTED}`;
-    },
-  );
+  // Keyword gate: every assignment alternative contains one of these, so clean strings skip the scan.
+  if (/key|secret|token|password|passwd|pwd|authorization/i.test(output))
+    output = output.replace(
+      ASSIGNMENT_PATTERN,
+      (
+        match,
+        prefix: string,
+        quote: string | undefined,
+        quoted: string | undefined,
+        closing: string | undefined,
+        bare: string | undefined,
+      ) => {
+        const value = quoted ?? bare ?? '';
+        // Metadata assignments describe a token rather than being one.
+        // Legitimate values pass through, but credential-bearing content
+        // nested in the value (assignments, secrets, URL passwords) masks.
+        if (isTokenMetadataName(prefix)) {
+          // Depth-capped: deeply nested assignments mask the remaining value.
+          const nested =
+            depth >= 8 && value ? REDACTED : redactTextInternal(value, options, depth + 1);
+          const safeValue = maskUrlPasswords(nested);
+          if (safeValue === value) return match;
+          if (quote === undefined) return `${prefix}${safeValue}`;
+          return `${prefix}${quote}${safeValue}${closing ? quote : ''}`;
+        }
+        // Short quoted strings are prose, not credentials.
+        if (quoted !== undefined && value.length < 8) return match;
+        // Known counter/expiry shapes keep digit values readable.
+        if (isDigitTokenCounter(prefix, value)) {
+          return match;
+        }
+        // Short bare values mask only after strong credential keys (a short
+        // malformed-JSON password still masks); generic keys and benign
+        // status/scheme words (SECRET=unset, Bearer) keep prose readable.
+        if (
+          bare !== undefined &&
+          value.length < 8 &&
+          (!/(?:password|passwd|pwd|secret|api[-_]?key|apikey|authorization|private[-_]?key|credential)/i.test(
+            prefix,
+          ) ||
+            /^(?:bearer|basic|unset|missing|none|null|false|true|off|on|empty|absent|unknown)$/i.test(
+              value,
+            ))
+        ) {
+          return match;
+        }
+        // Quoted values keep quotes; bare assignments do not. Unterminated
+        // quotes mask to end of input with no invented closing quote.
+        if (quote === undefined) return `${prefix}${REDACTED}`;
+        return closing ? `${prefix}${quote}${REDACTED}${quote}` : `${prefix}${quote}${REDACTED}`;
+      },
+    );
   if (options.maskAllAssignments) {
     output = output.replace(
       ENV_ASSIGNMENT_PATTERN,
@@ -267,9 +268,8 @@ function redactTextInternal(input: string, options: RedactionOptions, depth: num
         return value.trim() ? `${prefix}${REDACTED}` : match;
       },
     );
-    // Bare hex secrets are invisible above. Scoped to credential-file reads
-    // so commit SHAs survive. Only contiguous hex runs mask: values split
-    // by spaces, newlines, or colons can stay partly visible (deliberate).
+    // Bare hex secrets are invisible above; scoped to credential reads so SHAs survive.
+    // Only contiguous hex runs mask: split values can stay partly visible (deliberate).
     output = output.replace(/(?<![0-9A-Fa-f])(?:0[xX])?[0-9a-fA-F]{32,}(?![0-9A-Fa-f])/g, REDACTED);
   }
   return output;

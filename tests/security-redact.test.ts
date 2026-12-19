@@ -387,7 +387,7 @@ describe('redactText', () => {
         'ENCRYPTION_KEY=[redacted]',
         'export MY_SIGNING_VALUE=[redacted]',
         'EMPTY_VALUE=',
-        '# FOO=not-an-assignment',
+        '# FOO=[redacted]',
       ].join('\n'),
     );
     // Without the credential-file option, generic names stay readable.

@@ -44,11 +44,9 @@ class ScriptedLLM implements LLMClient {
     yield { type: 'finish', reason: response.calls?.length ? 'tool_calls' : 'stop' };
   }
 }
-
 function call(id: string, name: ToolName, args: Record<string, unknown>): ProviderToolCall {
   return { id, name, arguments: JSON.stringify(args) };
 }
-
 let workspace: string;
 let store: HarnessStore;
 let sessionId: string;
@@ -67,7 +65,6 @@ afterEach(() => {
   store.close();
   fs.rmSync(workspace, { recursive: true, force: true });
 });
-
 function deps(overrides: Partial<RunDeps> = {}): RunDeps {
   return {
     sessionId,
@@ -568,6 +565,9 @@ describe('runAgentLoop extras', () => {
     const tool = store.getSession(sessionId)!.messages.flatMap((message) => message.toolCalls)[0]!;
     expect(tool.status).toBe('error');
     expect(tool.result).toContain('Tool timed out.');
+    // The killed bash finalizes its log after the timeout error returns;
+    // wait for that write so afterEach cleanup removes the workspace.
+    await expect.poll(() => fs.existsSync(path.join(workspace, '.data', 'outputs'))).toBe(true);
   }, 15_000);
 
   it('emits a compaction event when history exceeds the budget', async () => {

@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunStats, SessionDetail, SessionSummary, TodoItem } from '../../types';
 import { EMPTY_STATS } from '../../types';
-import { mapMessage, mapSession, mapToolCall, mapTodos, now, parseJson } from '../mappers';
+import {
+  mapMessage,
+  mapSession,
+  mapToolCall,
+  mapTodos,
+  nextSessionUpdatedAt,
+  now,
+  parseJson,
+  rollbackQuietly,
+} from '../mappers';
 import type { MessageRow, SessionRow, ToolRow } from '../rows';
 import type { CreateSessionInput, UpdateSessionInput } from '../types';
 
@@ -111,7 +120,7 @@ export function updateSession(
     input.permissionMode ?? current.permission_mode,
     input.systemPrompt === undefined ? current.system_prompt : input.systemPrompt,
     input.status ?? current.status,
-    now(),
+    nextSessionUpdatedAt(current.updated_at),
     id,
   );
   return getSession(db, id);
@@ -142,7 +151,7 @@ export function claimSessionRun(
       input.permissionMode ?? current.permission_mode,
       input.systemPrompt === undefined ? current.system_prompt : input.systemPrompt,
       owner,
-      now(),
+      nextSessionUpdatedAt(current.updated_at),
       id,
     );
   return Number(result.changes) > 0;
@@ -158,12 +167,16 @@ export function releaseSessionRun(
   owner: string,
   status: 'idle' | 'error',
 ): boolean {
+  const current = db
+    .prepare('SELECT updated_at FROM sessions WHERE id = ? AND run_owner = ?')
+    .get(id, owner) as unknown as { updated_at: string } | undefined;
+  if (!current) return false;
   const result = db
     .prepare(
       `UPDATE sessions SET status = ?, run_owner = NULL, updated_at = ?
        WHERE id = ? AND run_owner = ?`,
     )
-    .run(status, now(), id, owner);
+    .run(status, nextSessionUpdatedAt(current.updated_at), id, owner);
   return Number(result.changes) > 0;
 }
 
@@ -182,7 +195,7 @@ export function markSessionErrorIfUnchanged(
       `UPDATE sessions SET status = 'error', run_owner = NULL, updated_at = ?
        WHERE id = ? AND status = 'running' AND updated_at = ?`,
     )
-    .run(now(), id, observedUpdatedAt);
+    .run(nextSessionUpdatedAt(observedUpdatedAt), id, observedUpdatedAt);
   return Number(result.changes) > 0;
 }
 
@@ -197,21 +210,17 @@ export function deleteSession(db: DatabaseSync, id: string): boolean {
     db.exec('COMMIT');
     return Number(result.changes) > 0;
   } catch (error) {
-    if (db.isTransaction) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Preserve the original error below.
-      }
-    }
+    rollbackQuietly(db);
     throw error;
   }
 }
 
 export function setTodos(db: DatabaseSync, sessionId: string, todos: TodoItem[]): void {
+  const current = db.prepare('SELECT updated_at FROM sessions WHERE id = ?').get(sessionId) as
+    { updated_at: string } | undefined;
   db.prepare('UPDATE sessions SET todos_json = ?, updated_at = ? WHERE id = ?').run(
     JSON.stringify(todos),
-    now(),
+    current ? nextSessionUpdatedAt(current.updated_at) : now(),
     sessionId,
   );
 }
@@ -221,8 +230,8 @@ export function mergeStats(db: DatabaseSync, sessionId: string, stats: Partial<R
   db.exec('BEGIN IMMEDIATE');
   try {
     const row = db
-      .prepare('SELECT stats_json FROM sessions WHERE id = ?')
-      .get(sessionId) as unknown as { stats_json: string } | undefined;
+      .prepare('SELECT stats_json, updated_at FROM sessions WHERE id = ?')
+      .get(sessionId) as unknown as { stats_json: string; updated_at: string } | undefined;
     if (!row) {
       // Nothing to merge; release the reserved transaction before leaving.
       db.exec('COMMIT');
@@ -244,7 +253,7 @@ export function mergeStats(db: DatabaseSync, sessionId: string, stats: Partial<R
     };
     db.prepare('UPDATE sessions SET stats_json = ?, updated_at = ? WHERE id = ?').run(
       JSON.stringify(next),
-      now(),
+      nextSessionUpdatedAt(row.updated_at),
       sessionId,
     );
     db.exec('COMMIT');
@@ -257,20 +266,70 @@ export function mergeStats(db: DatabaseSync, sessionId: string, stats: Partial<R
 /**
  * Marks mid-flight leftovers from a restart as interrupted. Unowned
  * `running` rows always clear; owned rows clear only past the 300s stale
- * window, so a crashed process's fresh claim clears at next send, not boot.
+ * window (or beyond the small future logical-skew tolerance, so a
+ * backward clock jump cannot strand an abandoned claim). Each affected
+ * session advances exactly once from its persisted timestamp; sessions
+ * touched only because their tool calls were interrupted keep their
+ * status and owner.
  */
 export function cleanupStale(db: DatabaseSync): void {
-  db.prepare(
-    "UPDATE sessions SET status = 'error', run_owner = NULL WHERE status = 'running' AND run_owner IS NULL",
-  ).run();
+  const timestamp = now();
   const staleBefore = new Date(Date.now() - 300_000).toISOString();
-  db.prepare(
-    "UPDATE sessions SET status = 'error', run_owner = NULL WHERE status = 'running' AND updated_at < ?",
-  ).run(staleBefore);
-  db.prepare(
-    `UPDATE tool_calls SET status = 'interrupted',
-      result_json = COALESCE(result_json, 'Interrupted: the server restarted while this tool was running.'),
-      updated_at = ?
-     WHERE status IN ('running', 'awaiting_approval', 'waiting')`,
-  ).run(now());
+  const futureAfter = new Date(Date.now() + 5_000).toISOString();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rows = db
+      .prepare(
+        `SELECT id, updated_at, run_owner FROM sessions
+         WHERE status = 'running' AND (run_owner IS NULL OR updated_at < ? OR updated_at > ?)`,
+      )
+      .all(staleBefore, futureAfter) as unknown as Array<{
+      id: string;
+      updated_at: string;
+      run_owner: string | null;
+    }>;
+    const clearing = new Set(
+      rows
+        .filter(
+          (row) =>
+            row.run_owner === null || row.updated_at < staleBefore || row.updated_at > futureAfter,
+        )
+        .map((row) => row.id),
+    );
+    const touched = new Map(rows.map((row) => [row.id, row.updated_at]));
+    const toolRows = db
+      .prepare(
+        `SELECT DISTINCT session_id FROM tool_calls
+         WHERE status IN ('running', 'awaiting_approval', 'waiting')`,
+      )
+      .all() as unknown as Array<{ session_id: string }>;
+    for (const toolRow of toolRows) {
+      if (!touched.has(toolRow.session_id)) {
+        const sessionRow = db
+          .prepare('SELECT updated_at FROM sessions WHERE id = ?')
+          .get(toolRow.session_id) as unknown as { updated_at: string } | undefined;
+        if (sessionRow) touched.set(toolRow.session_id, sessionRow.updated_at);
+      }
+    }
+    for (const [id, previous] of touched) {
+      const next = nextSessionUpdatedAt(previous, timestamp);
+      if (clearing.has(id)) {
+        db.prepare(
+          "UPDATE sessions SET status = 'error', run_owner = NULL, updated_at = ? WHERE id = ?",
+        ).run(next, id);
+      } else {
+        db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(next, id);
+      }
+    }
+    db.prepare(
+      `UPDATE tool_calls SET status = 'interrupted',
+        result_json = COALESCE(result_json, 'Interrupted: the server restarted while this tool was running.'),
+        updated_at = ?
+       WHERE status IN ('running', 'awaiting_approval', 'waiting')`,
+    ).run(timestamp);
+    db.exec('COMMIT');
+  } catch (error) {
+    rollbackQuietly(db);
+    throw error;
+  }
 }

@@ -1,23 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { loadForgeConfig } from '../config';
 import { getStore, resolveDataDir, type HarnessStore } from '../db';
-import { isVercelDeployment } from '../deploy-target';
-import type { ApprovalRequest, PermissionMode, SessionDetail } from '../types';
+import type { PermissionMode } from '../types';
 import { getWorkspacePath } from '../workspace';
 import { errorMessage } from '../utils';
 import { collectPermissionRules } from './permissions';
 import type { LLMClient } from './types';
 import { runAgentLoop, type RunResult } from './loop';
-import { createSubagentRunner } from './subagent';
-import {
-  BackgroundTaskQueue,
-  backgroundSubagentStartLog,
-  combineAbortSignals,
-  deliverLateBackgroundResults,
-  MAX_BACKGROUND_SUBAGENTS,
-} from './background';
+import { createSessionRunSubagent } from './session-subagent';
+import { deliverLateBackgroundResults } from './background';
 
 export { formatLateSubagentResult } from './background';
+export { reconcileStaleSessionRun } from './session-stale';
 import { getRunRegistry } from './run-registry';
 import { collectGuardedSecrets, createRunSecretGetter } from './run-secrets';
 import { redactText } from '../security/redact';
@@ -88,7 +82,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       {
         model: options.model,
         providerId: options.providerId,
-        permissionMode: options.permissionMode,
+        permissionMode,
       },
       runId,
     );
@@ -241,8 +235,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       );
     }
 
-    const backgroundTasks = new BackgroundTaskQueue();
-    const subagentBase = {
+    const { backgroundTasks, runSubagent } = createSessionRunSubagent({
       sessionId: options.sessionId,
       llm,
       model,
@@ -251,17 +244,15 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       dataDir,
       signal,
       emit,
-      requestApproval: (request: ApprovalRequest, approvalSignal: AbortSignal) =>
-        registry.requestApproval(options.sessionId, request, approvalSignal),
       allowedTools: run.allowedTools,
       permissionRules,
       dynamicTools: mcp?.tools ?? [],
       hooks,
-      sandbox: sandboxPolicy,
-      agents: customAgents.agents,
-      secrets: getConfiguredSecrets,
-    };
-    const runSubagentImpl = createSubagentRunner(subagentBase);
+      sandboxPolicy,
+      customAgents: customAgents.agents,
+      getConfiguredSecrets,
+      registry,
+    });
 
     const result = await runAgentLoop({
       // The claimed run id is the loop run id: run_started, fallback call
@@ -285,11 +276,21 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       smallModel: loaded.config.smallModel,
       requestApproval: (request, approvalSignal) =>
         registry.requestApproval(options.sessionId, request, approvalSignal),
-      askUser: (question, questionOptions, callId, optionIds, displayOptions) =>
+      askUser: (
+        question,
+        questionOptions,
+        callId,
+        optionIds,
+        displayOptions,
+        interactionId,
+        toolCallInstanceId,
+      ) =>
         registry.requestQuestion(
           options.sessionId,
           {
-            callId: callId!,
+            callId,
+            interactionId,
+            toolCallInstanceId: toolCallInstanceId ?? callId,
             question,
             options: questionOptions,
             optionIds,
@@ -303,32 +304,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       runScopedRules: () => registry.getScopedRules(options.sessionId),
       drainQueuedMessages: () => registry.drainQueuedMessages(options.sessionId),
       backgroundSubagents: backgroundTasks,
-      runSubagent: async ({ description, prompt, maxTurns, background, agent, callId }) => {
-        if (background) {
-          const ok = backgroundTasks.start(description, (taskSignal) =>
-            // Per-task runner on a combined signal: the parent abort stops
-            // it like the shared runner, and cancelling the task at run
-            // end stops only this detached subagent.
-            createSubagentRunner({
-              ...subagentBase,
-              signal: combineAbortSignals([signal, taskSignal]),
-            })({ description, prompt, maxTurns, agent }),
-          );
-          if (!ok) {
-            return `Background subagent limit reached (${MAX_BACKGROUND_SUBAGENTS} concurrent). Run this one in the foreground instead.`;
-          }
-          emit({
-            type: 'subagent_log',
-            ...backgroundSubagentStartLog({
-              callId,
-              description,
-              secrets: getConfiguredSecrets(true),
-            }),
-          });
-          return `Subagent "${description}" started in the background. Its result will arrive as a message when it completes.`;
-        }
-        return runSubagentImpl({ description, prompt, maxTurns, agent });
-      },
+      runSubagent,
       agents: customAgents.agents,
       dynamicTools: mcp?.tools ?? [],
       hooks,
@@ -410,30 +386,6 @@ export function abortSessionRun(sessionId: string, runId?: string): boolean {
 
 export function isSessionRunning(sessionId: string): boolean {
   return getRunRegistry().isRunning(sessionId);
-}
-
-// Matches the pinned 300s route maxDuration: no hosted run can outlive it,
-// so persisted `running` untouched for longer is provably a killed run.
-const STALE_RUN_MS = 300_000;
-
-/**
- * Blocks only credibly active runs (fresh `running` under the Vercel age
- * rule); otherwise reconciles the observed record to `error`. Locally that
- * clears persisted `running` with no local run: supported topology is one process.
- */
-export function reconcileStaleSessionRun(session: SessionDetail): boolean {
-  if (session.status !== 'running') return false;
-  // A locally active run is credible by definition: never mark its
-  // session failed from a read path (detail GETs during the run would
-  // otherwise flip it mid-flight and clear its claim ownership).
-  if (getRunRegistry().isRunning(session.id)) return true;
-  if (isVercelDeployment() && Date.now() - Date.parse(session.updatedAt) <= STALE_RUN_MS) {
-    return true;
-  }
-  const store = getStore();
-  if (store.markSessionErrorIfUnchanged(session.id, session.updatedAt)) return false;
-  const current = store.getSession(session.id);
-  return current !== null && current.status === 'running';
 }
 
 export function queueSessionMessage(sessionId: string, content: string): boolean {

@@ -22,39 +22,12 @@ import {
   type PromptContext,
 } from './run-setup';
 import { executeToolCall } from './tool-execution';
-import { redactToolArgs } from './run-secrets';
-import { redactDeep, redactText } from '../security/redact';
+import { redactDeep, redactIncompleteCredentialTail, redactText } from '../security/redact';
+import { redactArgumentsString, resolveRunSecrets } from './loop-redaction';
 import type { RunDeps, RunResult } from './run-types';
 
 export type { RunDeps, RunResult } from './run-types';
 export { historyFromMessages } from './history';
-
-/** Redacts one provider arguments string; parsed objects get credential-aware redaction, malformed JSON is omitted. */
-function redactArgumentsString(argumentsJson: string, secrets: ReadonlyArray<string>): string {
-  try {
-    const parsed = JSON.parse(argumentsJson) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? JSON.stringify(redactToolArgs(parsed as Record<string, unknown>, secrets))
-      : '[redacted] malformed tool arguments omitted';
-  } catch {
-    return '[redacted] malformed tool arguments omitted';
-  }
-}
-
-/** Guarded resolution: observed values accumulate in the caller's set, so a later throwing lookup still returns this run's union. */
-function resolveRunSecrets(deps: RunDeps, force: boolean, observed: Set<string>): string[] {
-  try {
-    const raw = typeof deps.secrets === 'function' ? deps.secrets(force) : deps.secrets;
-    if (Array.isArray(raw)) {
-      for (const value of raw) {
-        if (typeof value === 'string') observed.add(value);
-      }
-    }
-  } catch {
-    // Fall through: the accumulated union below is the retained set.
-  }
-  return [...observed];
-}
 
 function zeroUsage(): TokenUsage {
   return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
@@ -182,7 +155,10 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         safeEmit(deps.emit, {
           type: 'compaction',
           droppedMessages: compacted.droppedMessages,
-          summary: redactText(compacted.summary, { secrets: forcedSecrets() }).slice(0, 4000),
+          summary: redactIncompleteCredentialTail(
+            redactText(compacted.summary, { secrets: forcedSecrets() }).slice(0, 4000),
+            forcedSecrets(),
+          ),
         });
       }
 
@@ -222,7 +198,10 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
             toolCalls.length > 0 || text.length > 0,
             observedSecrets,
           );
-          const redactedPartial = redactText(text, { secrets: abortSecrets });
+          const redactedPartial = redactIncompleteCredentialTail(
+            redactText(text, { secrets: abortSecrets }),
+            abortSecrets,
+          );
           if (redactedPartial) {
             safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedPartial });
           }
@@ -256,7 +235,10 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       // turn carries arguments or text; empty turns keep the cached path.
       const needsFreshSecrets = normalizedCalls.length > 0 || text.length > 0;
       const runSecrets = resolveRunSecrets(deps, needsFreshSecrets, observedSecrets);
-      const redactedText = redactText(text, { secrets: runSecrets });
+      const redactedText = redactIncompleteCredentialTail(
+        redactText(text, { secrets: runSecrets }),
+        runSecrets,
+      );
       if (redactedText) {
         safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedText });
       }

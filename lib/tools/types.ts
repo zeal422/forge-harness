@@ -11,6 +11,8 @@ export interface ToolResult {
 export interface ToolContext {
   sessionId: string;
   callId: string;
+  /** Durable instance id of this invocation; always set by tool-execution. */
+  toolCallInstanceId: string;
   workspace: string;
   dataDir: string;
   signal: AbortSignal;
@@ -27,15 +29,19 @@ export interface ToolContext {
   setTodos: (todos: TodoItem[]) => void;
   askUser: (
     question: string,
-    options?: string[],
-    optionIds?: string[],
-    displayOptions?: string[],
+    options: string[] | undefined,
+    optionIds: string[] | undefined,
+    displayOptions: string[] | undefined,
+    interactionId: string,
+    toolCallInstanceId: string | undefined,
   ) => Promise<string>;
   runSubagent?: (input: {
     description: string;
     prompt: string;
     /** Owning tool call id, so background logs attach to the tool card. */
     callId?: string;
+    /** Owning durable instance id, carried on background start logs. */
+    toolCallInstanceId?: string;
     maxTurns?: number;
     /** True runs the subagent detached; the tool returns immediately. */
     background?: boolean;

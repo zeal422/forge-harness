@@ -151,10 +151,12 @@ export class RunRegistry {
 
     return new Promise<ApprovalResponse>((resolve) => {
       const timerRef: { current?: NodeJS.Timeout } = {};
+      const key = request.interactionId;
       const finish = (response: ApprovalResponse) => {
         clearTimeout(timerRef.current);
         signal.removeEventListener('abort', onAbort);
-        run.approvals.delete(request.callId);
+        // Exact-object cleanup: a reused callId's newer entry must survive.
+        if (run.approvals.get(key) === pending) run.approvals.delete(key);
         resolve(response);
       };
       const onAbort = () => finish({ decision: 'deny' });
@@ -163,34 +165,36 @@ export class RunRegistry {
         sessionId,
         resolve: finish,
       };
-      run.approvals.set(request.callId, pending);
+      run.approvals.set(request.interactionId, pending);
       signal.addEventListener('abort', onAbort, { once: true });
       timerRef.current = setTimeout(() => finish({ decision: 'deny' }), this.approvalTimeoutMs);
     });
   }
 
   resolveApproval(
+    sessionId: string,
     callId: string,
+    interactionId: string,
     decision: 'allow' | 'deny',
     always = false,
     comment?: string,
     proposedRule?: PermissionRule | null,
   ): boolean {
-    for (const run of this.runs.values()) {
-      const pending = run.approvals.get(callId);
-      if (pending) {
-        if (always && decision === 'allow') {
-          // Remember the scoped rule (command prefix / directory / domain)
-          // for the rest of the run, not the bare tool: an "always allow"
-          // on `bash(git status*)` must never also cover `curl evil.sh`.
-          if (proposedRule) run.scopedRules.push(proposedRule);
-          else run.allowedTools.add(pending.tool);
-        }
-        pending.resolve({ decision, ...(comment ? { comment } : {}) });
-        return true;
-      }
+    const run = this.runs.get(sessionId);
+    if (!run) return false;
+    const pending = run.approvals.get(interactionId);
+    if (!pending || pending.callId !== callId || pending.interactionId !== interactionId) {
+      return false;
     }
-    return false;
+    if (always && decision === 'allow') {
+      // Remember the scoped rule (command prefix / directory / domain)
+      // for the rest of the run, not the bare tool: an "always allow"
+      // on `bash(git status*)` must never also cover `curl evil.sh`.
+      if (proposedRule) run.scopedRules.push(proposedRule);
+      else run.allowedTools.add(pending.tool);
+    }
+    pending.resolve({ decision, ...(comment ? { comment } : {}) });
+    return true;
   }
 
   /** Rules remembered by "always allow" decisions during this run. */
@@ -199,23 +203,27 @@ export class RunRegistry {
   }
 
   /** Looks up a still-pending approval without resolving it. */
-  getPendingApproval(callId: string): (ApprovalRequest & { sessionId: string }) | null {
-    for (const run of this.runs.values()) {
-      const pending = run.approvals.get(callId);
-      if (pending) {
-        return {
-          callId: pending.callId,
-          tool: pending.tool,
-          args: pending.args,
-          reason: pending.reason,
-          createdAt: pending.createdAt,
-          // Server-only: the approvals route proposes rules from these.
-          ruleArgs: pending.ruleArgs,
-          sessionId: pending.sessionId,
-        };
-      }
+  getPendingApproval(
+    sessionId: string,
+    callId: string,
+    interactionId: string,
+  ): (ApprovalRequest & { sessionId: string }) | null {
+    const pending = this.runs.get(sessionId)?.approvals.get(interactionId);
+    if (!pending || pending.callId !== callId || pending.interactionId !== interactionId) {
+      return null;
     }
-    return null;
+    return {
+      callId: pending.callId,
+      interactionId: pending.interactionId,
+      toolCallInstanceId: pending.toolCallInstanceId,
+      tool: pending.tool,
+      args: pending.args,
+      reason: pending.reason,
+      createdAt: pending.createdAt,
+      // Server-only: the approvals route proposes rules from these.
+      ruleArgs: pending.ruleArgs,
+      sessionId: pending.sessionId,
+    };
   }
 
   requestQuestion(
@@ -230,10 +238,11 @@ export class RunRegistry {
 
     return new Promise<string>((resolve) => {
       const timerRef: { current?: NodeJS.Timeout } = {};
+      const key = request.interactionId;
       const finish = (answer: string) => {
         clearTimeout(timerRef.current);
         signal.removeEventListener('abort', onAbort);
-        run.questions.delete(request.callId);
+        if (run.questions.get(key) === pending) run.questions.delete(key);
         resolve(answer);
       };
       const onAbort = () => finish('');
@@ -243,33 +252,26 @@ export class RunRegistry {
         resolve: finish,
         ...(displayOptions ? { displayOptions } : {}),
       };
-      run.questions.set(request.callId, pending);
+      run.questions.set(request.interactionId, pending);
       signal.addEventListener('abort', onAbort, { once: true });
       timerRef.current = setTimeout(() => finish(''), this.questionTimeoutMs);
     });
   }
 
   answerQuestion(
+    sessionId: string,
     callId: string,
+    interactionId: string,
     answer: string,
     optionId?: unknown,
     secrets?: ReadonlyArray<string>,
-    sessionId?: string,
   ): AnswerQuestionResult {
-    // A supplied session scopes the lookup to that session's single active
-    // run with no global fallback, so a callId reused by another run can
-    // never receive this answer. Omitted sessionId keeps the legacy
-    // global first-match scan for pre-update tabs.
-    let pending: PendingQuestion | undefined;
-    if (sessionId !== undefined) {
-      pending = this.runs.get(sessionId)?.questions.get(callId);
-    } else {
-      for (const run of this.runs.values()) {
-        pending = run.questions.get(callId);
-        if (pending) break;
-      }
+    // Scoped to one session's run and the exact interaction: a reused
+    // callId in another run/session can never receive this answer.
+    const pending = this.runs.get(sessionId)?.questions.get(interactionId);
+    if (!pending || pending.callId !== callId || pending.interactionId !== interactionId) {
+      return 'not-found';
     }
-    if (!pending) return 'not-found';
     // A matching stable ID resolves the exact raw option regardless of
     // label length; malformed IDs simply fail this step and fall through
     // to the literal paths, never mapping a label to a raw option.

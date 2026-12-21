@@ -22,11 +22,22 @@ This project pins Next.js 16.5.1 in `package.json`. Some Next.js conventions cha
 - Do not use subagents or delegate repo work unless the user explicitly asks for it in the current request. This rule governs agents working on this repo. It does not change the harness product's own subagent tool.
 - Grep and search results are leads, not proof. Open the cited code before making factual claims in code, docs, or commit messages. In reviews, list verified pre-existing findings separately and keep them report-only unless the current task includes fixes.
 - Verify every finding in a fix list against current code before fixing it. Skip invalid findings with a reason. Ask before product decisions.
+- Use invariant fixes for validated bug classes. When a verified review finding is an instance of a broader class (redaction or parser boundaries, state or evidence handoffs, queue and ordering races, runtime compatibility), add a deterministic seeded property, model, or invariant test on the shared helper or state machine in addition to the example regression. Keep fixed seeds, bounded iterations, and no new dependency. Skip this for a one-off local fix that a focused regression covers.
+- Triage reviews before editing. Unverified findings are hypotheses to reproduce or refute against current code. Before commit, only validated security, data-loss, runtime-incompatibility, or broken-behavior findings block. Defer P3 style, test-only, or docs cleanup unless it is a one-line fix. After one fresh final review returns no verified blockers, stop unless the user asks for another pass or a new blocker appears.
 - Read `LESSONS.md` before debugging a recurring failure or changing an area it covers, and check whether a past entry already names the guard. Forge loads it into runs automatically. Agents without that loader must open it explicitly.
 - Make surgical changes. Do not add drive-by refactors, new dependencies when the existing stack suffices, or configuration changes that hide errors. Do not lower coverage thresholds, raise file budgets, widen ignores, loosen validators, or skip tests to make a gate pass. Any narrow exception needs a why comment and a test.
 - Validate both directions at trust boundaries. Values constrained by the UI or a schema must be revalidated when they arrive from files, imports, command payloads, provider responses, or MCP results. Regression tests should include hostile input, not only values the controls emit.
 - Own every server and browser session you start. Check the port first with a health or root request. Never start a duplicate server on an occupied port. Stop only the process you started and verify the port is free. Leave a user-started server running. Close browser sessions you open. Never kill processes with broad patterns such as `pkill chrome` or `pkill next`.
 - In agent-written replies, docs, commit messages, and code comments, do not use em dashes. Use a period or comma instead. Use straight quotes, sentence-case headings, and plain words over AI vocabulary.
+
+## Verification claims
+
+- Inspection is not verification. Do not call a review, pass, or fix "verified", "complete", "clean", "safe to merge", or "high confidence" unless you list the commands actually run and their results. Reading files is static inspection and must be labeled as not executed.
+- A review report states its scope, commands executed with exact outcomes (test counts or exit codes), verified findings with a reproduction or exact trace, unverified suspicions, and what was not run. Without executed checks, attach no merge verdict.
+- An interrupted or unfinished pass is incomplete, not zero findings. Do not combine a partial pass into a clean result.
+- Do not relay another agent's review verdict unless its transcript shows the executed commands and results. Without that evidence, report it as static inspection only.
+- Security, parser, state-machine, race, and boundary reviews require executed targeted tests plus at least one concrete probe or invariant test. Reading call sites alone is not verification.
+- A fix is not verified until its regression test fails without the fix or a documented probe proves the guarded behavior; validated bug classes also need the seeded invariant test.
 
 ## Architecture
 
@@ -94,6 +105,9 @@ The codebase uses comments to explain why code must stay the way it is. Follow t
 
 - Place tests with the area they cover. Use `tests/agent/`, `tests/providers/`, `tests/tools/`, and `tests/client/` for those layers. Put API, config, database, proxy, doctor, security, and serve-network tests at the `tests/` root or in the existing flat test files that already cover them.
 - New lib behavior needs tests before it is called done.
+- Cross-handoff shapes need exhaustive checks. A new field on state, evidence, or API shapes that passes through multiple transitions needs a compile-time exhaustive fixture plus a runtime preservation check with distinct non-default values. Optional fields must not let a dropped handoff compare undefined to undefined.
+- Runtime and engine claims need executable enforcement: one shared contract constant pinned by test to `engines.node`, a fail-fast guard at the consumer, doctor diagnostics, and a version/capability matrix test. Docs alone are not enforcement.
+- Assert observable effects, not proxies. A test must fail when the guard or command is removed: check the written file, restored draft, parsed JSON, or matched identity, not only diagnostic event counts or words computed styles never emit.
 - User-visible flows need e2e coverage in `e2e/`. Region screenshots in the visual spec are deliberate. Full-page shots can mask content with Playwright's magenta default.
 - Visual baselines are renderer-sensitive. Regenerate them only on the machine that owns the committed baselines with `bunx playwright test e2e/visual.spec.ts --update-snapshots`. Inspect the diff before accepting it and separate layout changes from font rendering changes.
 - Stream and timer fakes must tolerate abort and close. Never enqueue from a raw timer without guarding the closed-controller case.

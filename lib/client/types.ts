@@ -1,5 +1,6 @@
 import type { AuthMethod } from '@/lib/providers/types';
 import type { PermissionMode, TokenUsage } from '@/lib/types';
+import type { PriorLocalPrompt } from './prompt-persistence';
 
 export interface ConfigProviderSummary {
   id: string;
@@ -66,6 +67,16 @@ export interface RunState {
    */
   pendingAnchorId?: string | null;
   pendingPriorOccurrences?: number;
+  /**
+   * Server-backed user row ids present at send time, and how many of
+   * them matched the prompt then. Occurrence-growth proof ignores
+   * these rows: a later redacted read copy can make an older row match
+   * only after the fact.
+   */
+  pendingPriorEvidenceIds?: string[];
+  pendingPriorServerOccurrences?: number;
+  /** Still-local prior prompts at send time; their settled rows stay reserved. */
+  pendingPriorLocalPrompts?: PriorLocalPrompt[];
 }
 
 export const IDLE_RUN: RunState = {

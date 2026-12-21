@@ -14,6 +14,7 @@ vi.mock('@/lib/agent/session-compact', () => ({
     overBudget: false,
     maxChars: 160_000,
     summary: null,
+    summarySource: 'model',
   }),
 }));
 import { POST as createSession } from '@/app/api/sessions/route';
@@ -27,7 +28,7 @@ import { POST as compactSession } from '@/app/api/sessions/[id]/compact/route';
 import { GET as listPermissions, POST as createPermission } from '@/app/api/permissions/route';
 import { POST as rewindSession } from '@/app/api/sessions/[id]/rewind/route';
 import { getWorkspacePath } from '@/lib/workspace';
-import { reconcileStaleSessionRun } from '@/lib/agent/session-runner';
+import { isSessionRunning, reconcileStaleSessionRun } from '@/lib/agent/session-runner';
 import { getRunRegistry } from '@/lib/agent/run-registry';
 import { getStore, resetStoreForTests } from '@/lib/db';
 import type { SessionDetail } from '@/lib/types';
@@ -77,11 +78,22 @@ async function postToSession(sessionId: string, body: Record<string, unknown>): 
   });
 }
 
-async function cancelStream(res: Response): Promise<void> {
+async function cancelStream(res: Response, sessionId?: string): Promise<void> {
   const reader = res.body?.getReader();
   if (reader) {
     await reader.read().catch(() => undefined);
     await reader.cancel().catch(() => undefined);
+  }
+  // Detached runs keep going after consumer cancel: stop them explicitly
+  // so no live run leaks into later tests.
+  if (sessionId) {
+    await abortSession(jsonRequest(`http://localhost/api/sessions/${sessionId}/abort`, {}), {
+      params: Promise.resolve({ id: sessionId }),
+    }).catch(() => undefined);
+    for (let attempt = 0; attempt < 250 && isSessionRunning(sessionId); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(isSessionRunning(sessionId)).toBe(false);
   }
 }
 
@@ -153,7 +165,7 @@ describe('Vercel run-start gate', () => {
     const res = await postToSession(session.id, { content: 'hi', permissionMode: 'auto' });
     expect(res.status).toBe(200);
     expect(res.headers.get('x-forge-boot-id')).toBeTruthy();
-    await cancelStream(res);
+    await cancelStream(res, session.id);
   });
 
   it('proceeds without the predicate (control)', async () => {
@@ -161,7 +173,7 @@ describe('Vercel run-start gate', () => {
     setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
     const res = await postToSession(session.id, { content: 'hi' });
     expect(res.status).toBe(200);
-    await cancelStream(res);
+    await cancelStream(res, session.id);
   });
 });
 
@@ -184,7 +196,7 @@ describe('Vercel steering conflict', () => {
       setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
       const res = await postToSession(session.id, { content: 'after restart' });
       expect(res.status).toBe(200);
-      await cancelStream(res);
+      await cancelStream(res, session.id);
     } finally {
       vi.useRealTimers();
     }
@@ -277,13 +289,23 @@ describe('Vercel registry-miss wording', () => {
   it('names the other-instance possibility on approval and question misses', async () => {
     setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
     const approval = await resolveApproval(
-      jsonRequest('http://localhost/api/approvals', { callId: 'missing', decision: 'allow' }),
+      jsonRequest('http://localhost/api/approvals', {
+        sessionId: 'missing-session',
+        callId: 'missing',
+        interactionId: 'int-missing',
+        decision: 'allow',
+      }),
     );
     expect(approval.status).toBe(404);
     await expect(approval.text()).resolves.toContain('another instance');
 
     const question = await answerQuestion(
-      jsonRequest('http://localhost/api/questions', { callId: 'missing', answer: 'x' }),
+      jsonRequest('http://localhost/api/questions', {
+        sessionId: 'missing-session',
+        callId: 'missing',
+        interactionId: 'int-missing',
+        answer: 'x',
+      }),
     );
     expect(question.status).toBe(404);
     await expect(question.text()).resolves.toContain('another instance');
@@ -301,6 +323,8 @@ describe('Vercel registry-miss wording', () => {
         session.id,
         {
           callId: 'c-rule',
+          interactionId: 'int-c-rule',
+          toolCallInstanceId: 'inst-c-rule',
           tool: 'bash',
           args: { command: '[redacted] deploy prod' },
           ruleArgs: { command: 'hunter2secretvalue99 deploy prod' },
@@ -311,13 +335,16 @@ describe('Vercel registry-miss wording', () => {
       );
       const res = await resolveApproval(
         jsonRequest('http://localhost/api/approvals', {
+          sessionId: session.id,
           callId: 'c-rule',
+          interactionId: 'int-c-rule',
           decision: 'allow',
           always: true,
         }),
       );
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { savedRule: string | null };
+      const body = (await res.json()) as { savedRule: string | null; ruleSaved: boolean };
+      expect(body.ruleSaved).toBe(true);
       expect(body.savedRule).toContain('[redacted] deploy prod*');
       expect(body.savedRule).not.toContain('hunter2secretvalue99');
       // Persistence keeps the original specifier so the rule still matches.
@@ -346,6 +373,8 @@ describe('Vercel registry-miss wording', () => {
         session.id,
         {
           callId: 'c-rule-null',
+          interactionId: 'int-c-rule-null',
+          toolCallInstanceId: 'inst-c-rule-null',
           tool: 'fetch_url',
           args: { url: 'https://[redacted]/' },
           ruleArgs: { url: 'https://hunter2secretvalue99/' },
@@ -356,13 +385,16 @@ describe('Vercel registry-miss wording', () => {
       );
       const res = await resolveApproval(
         jsonRequest('http://localhost/api/approvals', {
+          sessionId: session.id,
           callId: 'c-rule-null',
+          interactionId: 'int-c-rule-null',
           decision: 'allow',
           always: true,
         }),
       );
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { savedRule: string | null };
+      const body = (await res.json()) as { savedRule: string | null; ruleSaved: boolean };
+      expect(body.ruleSaved).toBe(true);
       expect(body.savedRule).toBeNull();
       const persisted = getStore().listPermissionRules();
       expect(persisted.some((rule) => rule.pattern === 'domain:hunter2secretvalue99')).toBe(true);

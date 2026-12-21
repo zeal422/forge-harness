@@ -60,13 +60,7 @@ export function Sidebar({
       </div>
 
       <div className="px-3">
-        <Button
-          variant="primary"
-          className="w-full justify-between"
-          onClick={onNew}
-          disabled={running}
-          title={running ? 'Stop the current run before starting a new session' : undefined}
-        >
+        <Button variant="primary" className="w-full justify-between" onClick={onNew}>
           <span className="flex items-center gap-2">
             <Plus className="h-4 w-4" /> New session
           </span>
@@ -82,7 +76,7 @@ export function Sidebar({
       </div>
 
       <div className="px-3 pt-3">
-        <label className="border-line flex h-8 items-center gap-2 rounded-lg border bg-[#0b0f14] px-2.5">
+        <label className="border-line focus-within:border-lime/60 focus-within:ring-lime/40 flex h-8 items-center gap-2 rounded-lg border bg-[#0b0f14] px-2.5 focus-within:ring-2">
           <Search className="text-muted-2 h-3.5 w-3.5" />
           <input
             value={query}
@@ -108,9 +102,8 @@ export function Sidebar({
                   <button
                     type="button"
                     onClick={() => onSelect(session.id)}
-                    disabled={running && !active}
                     className={cx(
-                      'w-full rounded-lg px-2.5 py-2 pr-7 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                      'w-full rounded-lg px-2.5 py-2 pr-7 text-left transition-colors',
                       active
                         ? 'border-lime/25 bg-lime/[0.07] border'
                         : 'hover:bg-surface-3 border border-transparent',

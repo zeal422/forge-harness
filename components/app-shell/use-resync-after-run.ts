@@ -8,13 +8,14 @@ import {
   type SetStateAction,
 } from 'react';
 import { apiFetch } from '@/lib/client/api';
-import type { ChatMessage, SessionDetail, SessionSummary } from '@/lib/types';
+import type { ChatMessage, PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
 import { hydratePending, type SessionPayload } from '@/lib/client/transcript';
 import {
   promptImageData,
   promptPersistedInSettled,
   type RunUiState,
 } from '@/lib/client/run-events';
+import { withActiveListMode } from './session-mode-reconcile';
 
 /**
  * Re-syncs the transcript and list from the server after a stream ends.
@@ -29,6 +30,13 @@ export function useResyncAfterRun({
   setUi,
   startRunPolling,
   deletedIdsRef,
+  clearStreamIntake,
+  pendingRevisionRef,
+  reconcileServerSession,
+  reconcileServerSessions,
+  getModeVersion,
+  snapshotModeVersions,
+  snapshotSessionIds,
 }: {
   activeSessionRef: MutableRefObject<string | null>;
   /** Run generation from the stream hook; a newer send invalidates this resync. */
@@ -36,9 +44,29 @@ export function useResyncAfterRun({
   /** Whether a stream already proved this session's prompt persisted. */
   runStartedFor: (sessionId: string) => boolean;
   setSession: Dispatch<SetStateAction<SessionDetail | null>>;
-  setSessions: (updater: (previous: SessionSummary[]) => SessionSummary[]) => void;
+  setSessions: Dispatch<SetStateAction<SessionSummary[]>>;
   setUi: Dispatch<SetStateAction<RunUiState>>;
   startRunPolling: (id: string) => void;
+  clearStreamIntake?: () => void;
+  pendingRevisionRef?: MutableRefObject<number>;
+  reconcileServerSession: (
+    sessionId: string,
+    serverSession: SessionDetail,
+    capturedVersion: number,
+  ) => { session: SessionDetail; applied: boolean; presentedMode: PermissionMode };
+  reconcileServerSessions: (
+    serverSessions: SessionSummary[],
+    capturedVersions: ReadonlyMap<string, number>,
+    options?: {
+      currentSessions?: SessionSummary[];
+      activeSessionId?: string | null;
+      currentDetail?: SessionDetail | null;
+      initialIds?: ReadonlySet<string>;
+    },
+  ) => SessionSummary[];
+  getModeVersion: (sessionId: string) => number;
+  snapshotModeVersions: () => Map<string, number>;
+  snapshotSessionIds: () => Set<string>;
   /** Tombstoned ids a stale list response must never reinsert. */
   deletedIdsRef?: MutableRefObject<Set<string>>;
 }) {
@@ -67,6 +95,9 @@ export function useResyncAfterRun({
         }
       }
       const resyncSeq = ++resyncSeqRef.current;
+      const capturedVersion = getModeVersion(id);
+      const capturedVersions = snapshotModeVersions();
+      const initialIds = snapshotSessionIds();
       setUi((previous) => ({
         ...previous,
         streamingId: null,
@@ -92,15 +123,35 @@ export function useResyncAfterRun({
           // it would overwrite the newer state.
           return { messages: detail.session.messages, status: detail.session.status };
         }
+        let { session: displayedSession } = reconcileServerSession(
+          id,
+          detail.session,
+          capturedVersion,
+        );
         if (list) {
-          setSessions(() => list.sessions.filter((item) => !deletedIdsRef?.current.has(item.id)));
+          // Compute before setSessions: reconciliation may commit the
+          // visible mode, and state updates must not run inside an updater
+          // (pure updaters may be discarded or double-invoked). The active
+          // detail just applied is the freshness source for its list entry,
+          // so an older list snapshot cannot supply summary fields over it.
+          const reconciled = reconcileServerSessions(list.sessions, capturedVersions, {
+            initialIds,
+            activeSessionId: id,
+            currentDetail: displayedSession,
+          }).filter((item) => !deletedIdsRef?.current.has(item.id));
+          // A newer list response may have won the shared mode state;
+          // the detail shows that winning mode, not its older snapshot.
+          displayedSession = withActiveListMode(displayedSession, reconciled);
+          setSessions(reconciled);
         }
-        setSession(detail.session);
+        clearStreamIntake?.();
+        if (pendingRevisionRef) pendingRevisionRef.current += 1;
+        setSession(displayedSession);
         // The run may still be waiting on an approval server-side (stream
         // ended without run_completed): rehydrate from the registry when the
         // server reports it, and never clear blindly when the field is absent.
         setUi((previous) => {
-          if (detail.session.status === 'running') {
+          if (displayedSession.status === 'running') {
             // The server run is alive: a UI flipped to error by the lost
             // stream rejoins it (deferred verdict stays armed for
             // polling/watch settlement) instead of staying failed. The
@@ -115,24 +166,27 @@ export function useResyncAfterRun({
               pendingMessage?.role === 'user' &&
               pendingMessage.id.startsWith('local-') &&
               !promptPersistedInSettled({
-                settledMessages: detail.session.messages,
+                settledMessages: displayedSession.messages,
                 content: pendingMessage.content,
                 imageData: promptImageData(pendingMessage),
                 baseCount: pendingIndex,
                 priorOccurrences: previous.run.pendingPriorOccurrences,
                 anchorId: previous.run.pendingAnchorId,
+                priorEvidenceIds: previous.run.pendingPriorEvidenceIds,
+                priorServerOccurrences: previous.run.pendingPriorServerOccurrences,
+                priorLocalPrompts: previous.run.pendingPriorLocalPrompts,
               });
             const messages = preserveOptimistic
               ? [
-                  ...detail.session.messages.slice(0, pendingIndex),
+                  ...displayedSession.messages.slice(0, pendingIndex),
                   pendingMessage,
-                  ...detail.session.messages.slice(pendingIndex),
+                  ...displayedSession.messages.slice(pendingIndex),
                 ]
-              : detail.session.messages;
+              : displayedSession.messages;
             return {
               ...previous,
               messages,
-              todos: detail.session.todos,
+              todos: displayedSession.todos,
               ...(detail.pending ? hydratePending(detail.pending) : {}),
               run:
                 previous.run.status === 'running' || previous.run.errorDefinitive
@@ -155,23 +209,26 @@ export function useResyncAfterRun({
                 : previous.messages.filter((m) => m.role === 'user').at(-1);
             const reflected = promptMessage
               ? promptPersistedInSettled({
-                  settledMessages: detail.session.messages,
+                  settledMessages: displayedSession.messages,
                   content: promptMessage.content,
                   imageData: promptImageData(promptMessage),
                   baseCount: pendingIndex ?? 0,
                   priorOccurrences: previous.run.pendingPriorOccurrences,
                   anchorId: previous.run.pendingAnchorId,
+                  priorEvidenceIds: previous.run.pendingPriorEvidenceIds,
+                  priorServerOccurrences: previous.run.pendingPriorServerOccurrences,
+                  priorLocalPrompts: previous.run.pendingPriorLocalPrompts,
                 })
               : false;
             return {
               ...previous,
-              messages: detail.session.messages,
-              todos: detail.session.todos,
+              messages: displayedSession.messages,
+              todos: displayedSession.todos,
               ...(detail.pending ? hydratePending(detail.pending) : {}),
               ...(settleErrorUi && !previous.run.errorDefinitive
                 ? {
                     run:
-                      detail.session.status === 'error' || !reflected
+                      displayedSession.status === 'error' || !reflected
                         ? {
                             ...previous.run,
                             status: 'error',
@@ -191,11 +248,11 @@ export function useResyncAfterRun({
                 : {}),
             };
           }
-          if (detail.session.status === 'error') {
+          if (displayedSession.status === 'error') {
             return {
               ...previous,
-              messages: detail.session.messages,
-              todos: detail.session.todos,
+              messages: displayedSession.messages,
+              todos: displayedSession.todos,
               run: {
                 ...previous.run,
                 status: 'error',
@@ -208,8 +265,8 @@ export function useResyncAfterRun({
           }
           return {
             ...previous,
-            messages: detail.session.messages,
-            todos: detail.session.todos,
+            messages: displayedSession.messages,
+            todos: displayedSession.todos,
             run: {
               ...previous.run,
               status: 'completed',
@@ -221,8 +278,8 @@ export function useResyncAfterRun({
         });
         // Polling starts outside the updater: timer side effects must not
         // run during state evaluation (double-invoked or discarded).
-        if (detail.session.status === 'running') startRunPolling(id);
-        return { messages: detail.session.messages, status: detail.session.status };
+        if (displayedSession.status === 'running') startRunPolling(id);
+        return { messages: displayedSession.messages, status: displayedSession.status };
       } catch {
         if (
           activeSessionRef.current !== id ||
@@ -261,6 +318,13 @@ export function useResyncAfterRun({
     },
     [
       activeSessionRef,
+      clearStreamIntake,
+      getModeVersion,
+      pendingRevisionRef,
+      reconcileServerSession,
+      reconcileServerSessions,
+      snapshotModeVersions,
+      snapshotSessionIds,
       deletedIdsRef,
       runStartedFor,
       sendSeqRef,

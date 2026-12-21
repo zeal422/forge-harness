@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { nextSessionUpdatedAt } from '../mappers';
 
 /**
  * Deletes every message after (exclusive) the given one, along with their
@@ -40,6 +41,17 @@ export function truncateMessagesFrom(
     const removedMessages = db
       .prepare('DELETE FROM messages WHERE session_id = ? AND rowid > ?')
       .run(sessionId, anchor.rowid);
+    // Rewinds advance the session timestamp even for a zero-row cut so a
+    // rewind response never shares the pre-rewind session updatedAt.
+    const sessionRow = db
+      .prepare('SELECT updated_at FROM sessions WHERE id = ?')
+      .get(sessionId) as unknown as { updated_at: string } | undefined;
+    if (sessionRow) {
+      db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(
+        nextSessionUpdatedAt(sessionRow.updated_at),
+        sessionId,
+      );
+    }
     db.exec('COMMIT');
     return {
       messages: Number(removedMessages.changes),

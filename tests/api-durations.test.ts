@@ -69,6 +69,16 @@ describe('boot id response header', () => {
     expect(res.headers.get('x-forge-boot-id')).toBeTruthy();
   });
 
+  it('includes a structured code only when supplied, keeping boot id and headers', async () => {
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const coded = apiError('gone', 404, { 'x-custom': 'yes' }, 'interaction-not-found');
+    expect(coded.headers.get('x-custom')).toBe('yes');
+    expect(coded.headers.get('x-forge-boot-id')).toBeTruthy();
+    await expect(coded.json()).resolves.toEqual({ error: 'gone', code: 'interaction-not-found' });
+    const plain = apiError('gone', 404);
+    await expect(plain.json()).resolves.toEqual({ error: 'gone' });
+  });
+
   it('leaves headers untouched without the predicate', () => {
     setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
     expect(json({ ok: true }).headers.get('x-forge-boot-id')).toBeNull();

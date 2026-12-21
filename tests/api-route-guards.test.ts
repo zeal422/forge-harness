@@ -171,7 +171,15 @@ describe('questions route contract', () => {
   ): Promise<string> {
     return registry.requestQuestion(
       sessionId,
-      { callId, question: 'pick one', options, optionIds, createdAt: new Date().toISOString() },
+      {
+        callId,
+        interactionId: `int-${sessionId}-${callId}`,
+        toolCallInstanceId: `inst-${sessionId}-${callId}`,
+        question: 'pick one',
+        options,
+        optionIds,
+        createdAt: new Date().toISOString(),
+      },
       new AbortController().signal,
       displayOptions,
     );
@@ -188,6 +196,7 @@ describe('questions route contract', () => {
       const response = await postQuestions(
         post({
           callId: 'q1',
+          interactionId: 'int-q-session-1-q1',
           sessionId: 'q-session-1',
           answer: 'x'.repeat(9_000),
           optionId: 'oid-b',
@@ -215,7 +224,13 @@ describe('questions route contract', () => {
         const callId = `q-lit-${index}`;
         const promise = pending('q-session-2', callId, ['raw secret option'], ['oid-real']);
         const response = await postQuestions(
-          post({ callId, sessionId: 'q-session-2', answer: 'code [redacted]', ...extra }),
+          post({
+            callId,
+            interactionId: `int-q-session-2-${callId}`,
+            sessionId: 'q-session-2',
+            answer: 'code [redacted]',
+            ...extra,
+          }),
         );
         expect(response.status).toBe(200);
         await expect(promise).resolves.toBe('code [redacted]');
@@ -230,12 +245,22 @@ describe('questions route contract', () => {
     try {
       const promise = pending('q-session-3', 'q1', ['raw'], ['oid-1']);
       const tooLong = await postQuestions(
-        post({ callId: 'q1', sessionId: 'q-session-3', answer: 'y'.repeat(8_001) }),
+        post({
+          callId: 'q1',
+          interactionId: 'int-q-session-3-q1',
+          sessionId: 'q-session-3',
+          answer: 'y'.repeat(8_001),
+        }),
       );
       expect(tooLong.status).toBe(400);
       await expect(tooLong.text()).resolves.toContain('8,000-character limit');
       const corrected = await postQuestions(
-        post({ callId: 'q1', sessionId: 'q-session-3', answer: 'short' }),
+        post({
+          callId: 'q1',
+          interactionId: 'int-q-session-3-q1',
+          sessionId: 'q-session-3',
+          answer: 'short',
+        }),
       );
       expect(corrected.status).toBe(200);
       await expect(promise).resolves.toBe('short');
@@ -250,7 +275,12 @@ describe('questions route contract', () => {
       const label = `label ${'z'.repeat(9_000)}`;
       const promise = pending('q-session-4', 'q1', ['raw option'], ['oid-1'], [label]);
       const response = await postQuestions(
-        post({ callId: 'q1', sessionId: 'q-session-4', answer: label }),
+        post({
+          callId: 'q1',
+          interactionId: 'int-q-session-4-q1',
+          sessionId: 'q-session-4',
+          answer: label,
+        }),
       );
       expect(response.status).toBe(200);
       await expect(promise).resolves.toBe(label);
@@ -268,6 +298,7 @@ describe('questions route contract', () => {
       const wrong = await postQuestions(
         post({
           callId: 'shared',
+          interactionId: 'int-q-session-5b-shared',
           sessionId: 'q-session-ghost',
           answer: 'label',
           optionId: 'oid-second',
@@ -279,6 +310,7 @@ describe('questions route contract', () => {
       const right = await postQuestions(
         post({
           callId: 'shared',
+          interactionId: 'int-q-session-5b-shared',
           sessionId: 'q-session-5b',
           answer: 'label',
           optionId: 'oid-second',
@@ -299,7 +331,12 @@ describe('questions route contract', () => {
     try {
       const promise = pending('q-session-6', 'q1', ['raw'], ['oid-1']);
       const response = await postQuestions(
-        post({ callId: 'q1', sessionId: 'q-session-6', answer: 'my own words' }),
+        post({
+          callId: 'q1',
+          interactionId: 'int-q-session-6-q1',
+          sessionId: 'q-session-6',
+          answer: 'my own words',
+        }),
       );
       expect(response.status).toBe(200);
       await expect(promise).resolves.toBe('my own words');

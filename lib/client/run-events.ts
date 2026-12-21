@@ -9,7 +9,13 @@ import type {
 import { localId } from './hooks';
 import { IDLE_RUN, type RunState } from './types';
 import { nowIso, patchMessage, patchToolCall } from './transcript';
-import { promptPersistedInSettled } from './prompt-persistence';
+import { promptPersistedInSettled, promptShapeEquals } from './prompt-persistence';
+import type { PromptEvidenceInput } from './prompt-persistence';
+import {
+  sanitizeAgentEvent,
+  sanitizeBufferedText,
+  type StreamIntakeState,
+} from './run-event-redaction';
 
 export {
   allocatePersistedCopies,
@@ -22,6 +28,8 @@ export {
   promptFoundInTranscript,
   promptImageData,
   promptPersistedInSettled,
+  promptShapeEquals,
+  promptTextMatches,
 } from './prompt-persistence';
 
 export interface RunUiState {
@@ -32,6 +40,8 @@ export interface RunUiState {
   questions: Record<string, QuestionRequest>;
   todos: TodoItem[];
   subagentLogs: Record<string, string[]>;
+  /** Setup-phase logs (no tool instance); retained for state/reset completeness, never rendered per card. */
+  setupLogs: string[];
   workspaceVersion: number;
 }
 
@@ -43,6 +53,7 @@ export const INITIAL_RUN_UI: RunUiState = {
   questions: {},
   todos: [],
   subagentLogs: {},
+  setupLogs: [],
   workspaceVersion: 0,
 };
 
@@ -59,6 +70,9 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
           pendingUserIndex: state.run.pendingUserIndex,
           pendingAnchorId: state.run.pendingAnchorId,
           pendingPriorOccurrences: state.run.pendingPriorOccurrences,
+          pendingPriorEvidenceIds: state.run.pendingPriorEvidenceIds,
+          pendingPriorServerOccurrences: state.run.pendingPriorServerOccurrences,
+          pendingPriorLocalPrompts: state.run.pendingPriorLocalPrompts,
           submissionId: state.run.submissionId,
         },
       };
@@ -102,6 +116,7 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
       const timestamp = nowIso();
       const newCall: ToolCallRecord = {
         id: event.callId,
+        toolCallInstanceId: event.toolCallInstanceId,
         messageId: event.messageId,
         tool: event.tool,
         args: event.args,
@@ -123,7 +138,7 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
     case 'tool_result':
       return {
         ...state,
-        messages: patchToolCall(state.messages, event.callId, (call) => ({
+        messages: patchToolCall(state.messages, event.toolCallInstanceId, (call) => ({
           ...call,
           status: event.status,
           result: event.output,
@@ -139,15 +154,17 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
         ...state,
         approvals: {
           ...state.approvals,
-          [event.callId]: {
+          [event.toolCallInstanceId]: {
             callId: event.callId,
+            interactionId: event.interactionId,
+            toolCallInstanceId: event.toolCallInstanceId,
             tool: event.tool,
             args: event.args,
             reason: event.reason,
             createdAt: nowIso(),
           },
         },
-        messages: patchToolCall(state.messages, event.callId, (call) => ({
+        messages: patchToolCall(state.messages, event.toolCallInstanceId, (call) => ({
           ...call,
           status: 'awaiting_approval',
           updatedAt: nowIso(),
@@ -155,7 +172,9 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
       };
     case 'approval_resolved': {
       const approvals = { ...state.approvals };
-      delete approvals[event.callId];
+      if (approvals[event.toolCallInstanceId]?.interactionId === event.interactionId) {
+        delete approvals[event.toolCallInstanceId];
+      }
       return { ...state, approvals };
     }
     case 'user_message': {
@@ -171,10 +190,21 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
         createdAt: nowIso(),
         toolCalls: [],
       };
-      const localIndex = state.messages.findIndex(
-        (item) =>
-          item.id.startsWith('local-') && item.role === 'user' && item.content === event.content,
+      // The event content already passed the sanitizing intake, so the
+      // local copy matches by shape-normalized equality only (never the
+      // persistence matcher's `[redacted]` wildcard, which an earlier
+      // main prompt could steal). Steering optimistic copies carry a
+      // `local-steer` id: prefer the first such match in queue order so
+      // a main prompt with the same shape-redacted form is skipped, and
+      // fall back to any local copy for unmarked fixtures.
+      const shapeMatches = (item: ChatMessage): boolean =>
+        item.id.startsWith('local-') &&
+        item.role === 'user' &&
+        promptShapeEquals(item.content, event.content);
+      const steerIndex = state.messages.findIndex(
+        (item) => shapeMatches(item) && item.id.startsWith('local-steer'),
       );
+      const localIndex = steerIndex >= 0 ? steerIndex : state.messages.findIndex(shapeMatches);
       const messages =
         localIndex >= 0
           ? state.messages.map((item, index) => (index === localIndex ? message : item))
@@ -189,15 +219,17 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
         ...state,
         questions: {
           ...state.questions,
-          [event.callId]: {
+          [event.toolCallInstanceId]: {
             callId: event.callId,
+            interactionId: event.interactionId,
+            toolCallInstanceId: event.toolCallInstanceId,
             question: event.question,
             options: event.options,
             optionIds: event.optionIds,
             createdAt: nowIso(),
           },
         },
-        messages: patchToolCall(state.messages, event.callId, (call) => ({
+        messages: patchToolCall(state.messages, event.toolCallInstanceId, (call) => ({
           ...call,
           status: 'waiting',
           updatedAt: nowIso(),
@@ -205,7 +237,9 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
       };
     case 'question_answered': {
       const questions = { ...state.questions };
-      delete questions[event.callId];
+      if (questions[event.toolCallInstanceId]?.interactionId === event.interactionId) {
+        delete questions[event.toolCallInstanceId];
+      }
       return { ...state, questions };
     }
     case 'todo_update':
@@ -215,13 +249,19 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
     case 'compaction':
       return { ...state, run: { ...state.run, compaction: event.summary } };
     case 'subagent_log':
-      return {
-        ...state,
-        subagentLogs: {
-          ...state.subagentLogs,
-          [event.callId]: [...(state.subagentLogs[event.callId] ?? []), event.message],
-        },
-      };
+      if (event.toolCallInstanceId !== undefined) {
+        return {
+          ...state,
+          subagentLogs: {
+            ...state.subagentLogs,
+            [event.toolCallInstanceId]: [
+              ...(state.subagentLogs[event.toolCallInstanceId] ?? []),
+              event.message,
+            ],
+          },
+        };
+      }
+      return { ...state, setupLogs: [...state.setupLogs, event.message] };
     case 'run_completed': {
       const status: RunState['status'] =
         event.status === 'aborted' ? 'aborted' : event.status === 'error' ? 'error' : 'completed';
@@ -277,7 +317,7 @@ export function submissionPersisted(
   baseCount: number,
   content: string,
   imageData: string[] = [],
-  evidence?: { priorOccurrences?: number; anchorId?: string | null },
+  evidence?: PromptEvidenceInput,
 ): boolean {
   if (started || completed) return true;
   if (!settledMessages) return false;
@@ -286,8 +326,7 @@ export function submissionPersisted(
     content,
     imageData,
     baseCount,
-    priorOccurrences: evidence?.priorOccurrences,
-    anchorId: evidence?.anchorId,
+    ...evidence,
   });
 }
 
@@ -343,14 +382,38 @@ export function applyStreamEvent(
   activeSessionId: string | null,
   setUi: (updater: (previous: RunUiState) => RunUiState) => void,
   showToast: (message: string) => void,
+  intake: StreamIntakeState,
   expectedSeq?: number,
 ): void {
-  markRunProof(event, proof, activeSessionId, expectedSeq);
-  if (event.type === 'config_warning') {
-    showToast(`forge.json: ${event.messages.join(' · ')}`);
+  // One sanitizing intake before proof, toasts, and state: text_delta
+  // frames withhold in the intake buffer and only materialize sanitized
+  // at assistant_end or the terminal flush below.
+  const sanitized = sanitizeAgentEvent(event, intake);
+  markRunProof(sanitized, proof, activeSessionId, expectedSeq);
+  if (sanitized.type === 'config_warning') {
+    showToast(`forge.json: ${sanitized.messages.join(' · ')}`);
     return;
   }
-  setUi((previous) => applyRunEvent(previous, event));
+  const terminal =
+    sanitized.type === 'run_completed' || (sanitized.type === 'error' && sanitized.fatal === true);
+  if (terminal && intake.buffers.size > 0) {
+    const flushes = [...intake.buffers.entries()].map(([messageId, raw]) => ({
+      messageId,
+      content: sanitizeBufferedText(raw),
+    }));
+    intake.clear();
+    setUi((previous) => {
+      let messages = previous.messages;
+      for (const flush of flushes) {
+        messages = patchMessage(messages, flush.messageId, (message) => ({
+          ...message,
+          content: flush.content,
+        }));
+      }
+      return messages === previous.messages ? previous : { ...previous, messages };
+    });
+  }
+  setUi((previous) => applyRunEvent(previous, sanitized));
 }
 
 /** Reads and clears the proof entries owned by one send sequence. */

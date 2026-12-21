@@ -1,27 +1,54 @@
 import type { SessionDetail } from '@/lib/types';
 import type { RunUiState } from '@/lib/client/run-events';
+import { hydratePending, type SessionPayload } from '@/lib/client/transcript';
 import { promptImageData, promptPersistedInSettled } from '@/lib/client/prompt-persistence';
 
+export interface PollingDetailResult {
+  state: RunUiState;
+  accepted: boolean;
+}
+
 /**
- * One UI-poll detail applied to run state. Running snapshots only sync
- * todos (rejoining a deferred error UI when the server run is alive);
- * terminal snapshots settle a live or deferred run by anchor-aware
- * prompt evidence. Aborted and definitively rejected verdicts are
- * preserved while their transcript converges to the terminal snapshot.
+ * One UI-poll detail applied to run state. A stale snapshot
+ * (`pendingCurrent` false: pending maps or the run changed after the fetch
+ * began) is rejected wholesale with every field preserved. Running
+ * snapshots sync todos and hydrate pending interactions; terminal
+ * snapshots settle a live or deferred run by anchor-aware prompt
+ * evidence. Aborted and definitively rejected verdicts are preserved
+ * while their transcript converges to the terminal snapshot.
  */
-export function applyPollingDetail(previous: RunUiState, detail: SessionDetail): RunUiState {
+export function applyPollingDetail(
+  previous: RunUiState,
+  detail: SessionDetail,
+  pending?: SessionPayload['pending'],
+  pendingCurrent = true,
+): PollingDetailResult {
+  if (!pendingCurrent) {
+    return { state: previous, accepted: false };
+  }
   if (detail.status === 'running') {
     // A deferred send flipped to error by its stream catch rejoins the
     // live run instead of freezing as failed. Definitive rejections
     // carry awaitingVerdict false, so they never rejoin from here.
     if (previous.run.status === 'error' && previous.run.awaitingVerdict) {
       return {
-        ...previous,
-        todos: detail.todos,
-        run: { ...previous.run, status: 'running', error: undefined },
+        state: {
+          ...previous,
+          todos: detail.todos,
+          ...(pending !== undefined ? hydratePending(pending) : {}),
+          run: { ...previous.run, status: 'running', error: undefined },
+        },
+        accepted: true,
       };
     }
-    return { ...previous, todos: detail.todos };
+    return {
+      state: {
+        ...previous,
+        todos: detail.todos,
+        ...(pending !== undefined ? hydratePending(pending) : {}),
+      },
+      accepted: true,
+    };
   }
   if (previous.run.status === 'aborted' || previous.run.errorDefinitive) {
     // Stop settled the run state (or a fresh send was definitively
@@ -29,13 +56,16 @@ export function applyPollingDetail(previous: RunUiState, detail: SessionDetail):
     // observe the outcome. Apply the fetched transcript without
     // touching that verdict, or the partial messages freeze on screen.
     return {
-      ...previous,
-      messages: detail.messages,
-      todos: detail.todos,
-      streamingId: null,
-      approvals: {},
-      questions: {},
-      workspaceVersion: previous.workspaceVersion + 1,
+      state: {
+        ...previous,
+        messages: detail.messages,
+        todos: detail.todos,
+        streamingId: null,
+        approvals: {},
+        questions: {},
+        workspaceVersion: previous.workspaceVersion + 1,
+      },
+      accepted: true,
     };
   }
   // Only a live run or an explicitly deferred verdict settles here. A
@@ -43,7 +73,7 @@ export function applyPollingDetail(previous: RunUiState, detail: SessionDetail):
   // poll overwrite that verdict.
   const wasActive = previous.run.status === 'running' || previous.run.awaitingVerdict === true;
   if (!wasActive) {
-    return { ...previous, todos: detail.todos };
+    return { state: { ...previous, todos: detail.todos }, accepted: true };
   }
   // One anchor-aware judgement for both terminal branches: the new copy
   // is located relative to its send-time anchor or identical-prompt
@@ -61,10 +91,38 @@ export function applyPollingDetail(previous: RunUiState, detail: SessionDetail):
         baseCount: pendingIndex ?? 0,
         priorOccurrences: previous.run.pendingPriorOccurrences,
         anchorId: previous.run.pendingAnchorId,
+        priorEvidenceIds: previous.run.pendingPriorEvidenceIds,
+        priorServerOccurrences: previous.run.pendingPriorServerOccurrences,
+        priorLocalPrompts: previous.run.pendingPriorLocalPrompts,
       })
     : false;
   if (detail.status === 'error' || !reflected) {
     return {
+      state: {
+        ...previous,
+        messages: detail.messages,
+        todos: detail.todos,
+        streamingId: null,
+        approvals: {},
+        questions: {},
+        run: {
+          ...previous.run,
+          status: 'error',
+          // Preserve a fatal error the stream already delivered; the generic
+          // text is only for settles that never presented a reason.
+          error: previous.run.error ?? 'The run ended with an error.',
+          errorPersisted: reflected,
+          errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
+          pendingUserIndex: null,
+          awaitingVerdict: false,
+        },
+        workspaceVersion: previous.workspaceVersion + 1,
+      },
+      accepted: true,
+    };
+  }
+  return {
+    state: {
       ...previous,
       messages: detail.messages,
       todos: detail.todos,
@@ -73,32 +131,13 @@ export function applyPollingDetail(previous: RunUiState, detail: SessionDetail):
       questions: {},
       run: {
         ...previous.run,
-        status: 'error',
-        // Preserve a fatal error the stream already delivered; the generic
-        // text is only for settles that never presented a reason.
-        error: previous.run.error ?? 'The run ended with an error.',
-        errorPersisted: reflected,
-        errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
+        status: 'completed',
+        error: undefined,
         pendingUserIndex: null,
         awaitingVerdict: false,
       },
       workspaceVersion: previous.workspaceVersion + 1,
-    };
-  }
-  return {
-    ...previous,
-    messages: detail.messages,
-    todos: detail.todos,
-    streamingId: null,
-    approvals: {},
-    questions: {},
-    run: {
-      ...previous.run,
-      status: 'completed',
-      error: undefined,
-      pendingUserIndex: null,
-      awaitingVerdict: false,
     },
-    workspaceVersion: previous.workspaceVersion + 1,
+    accepted: true,
   };
 }

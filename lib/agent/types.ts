@@ -71,6 +71,7 @@ export type AgentEvent =
   | {
       type: 'tool_call';
       callId: string;
+      toolCallInstanceId: string;
       messageId: string | null;
       tool: ToolName;
       args: Record<string, unknown>;
@@ -79,6 +80,7 @@ export type AgentEvent =
   | {
       type: 'tool_result';
       callId: string;
+      toolCallInstanceId: string;
       tool: ToolName;
       status: ToolStatus;
       output: string;
@@ -88,19 +90,35 @@ export type AgentEvent =
   | {
       type: 'approval_required';
       callId: string;
+      interactionId: string;
+      toolCallInstanceId: string;
       tool: ToolName;
       args: Record<string, unknown>;
       reason: string;
     }
-  | { type: 'approval_resolved'; callId: string; decision: 'allow' | 'deny' }
+  | {
+      type: 'approval_resolved';
+      callId: string;
+      interactionId: string;
+      toolCallInstanceId: string;
+      decision: 'allow' | 'deny';
+    }
   | {
       type: 'question';
       callId: string;
+      interactionId: string;
+      toolCallInstanceId: string;
       question: string;
       options?: string[];
       optionIds?: string[];
     }
-  | { type: 'question_answered'; callId: string; answer: string }
+  | {
+      type: 'question_answered';
+      callId: string;
+      interactionId: string;
+      toolCallInstanceId: string;
+      answer: string;
+    }
   | {
       type: 'user_message';
       /** Persisted message id when the run records history; null otherwise. */
@@ -125,4 +143,10 @@ export type AgentEvent =
       };
     }
   | { type: 'error'; message: string; fatal?: boolean }
-  | { type: 'subagent_log'; callId: string; message: string };
+  | {
+      type: 'subagent_log';
+      callId: string;
+      /** Present on tool-emitted logs; setup logs omit it (no shared sentinel). */
+      toolCallInstanceId?: string;
+      message: string;
+    };

@@ -10,7 +10,7 @@ import {
 } from './compaction';
 import { historyFromMessages } from './loop';
 import { collectGuardedSecrets } from './run-secrets';
-import { redactText } from '../security/redact';
+import { redactIncompleteCredentialTail, redactText } from '../security/redact';
 import type { LLMClient } from './types';
 import { createLLMClientFor } from '../providers/llm-factory';
 
@@ -26,6 +26,8 @@ export interface SessionCompactResult {
   overBudget: boolean | null;
   maxChars: number;
   summary: string | null;
+  /** Provenance of the persisted summary; null when none persists. */
+  summarySource: 'model' | 'fallback' | null;
   error?: string;
 }
 
@@ -65,6 +67,7 @@ export async function compactSessionHistory(options: {
       overBudget: null,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
+      summarySource: null,
     };
   }
 
@@ -80,6 +83,7 @@ export async function compactSessionHistory(options: {
       overBudget: null,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
+      summarySource: null,
     };
   }
 
@@ -117,6 +121,7 @@ export async function compactSessionHistory(options: {
       overBudget: charsBefore > DEFAULT_MAX_HISTORY_CHARS,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
+      summarySource: null,
     };
   }
 
@@ -136,6 +141,7 @@ export async function compactSessionHistory(options: {
       overBudget: charsBefore > DEFAULT_MAX_HISTORY_CHARS,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
+      summarySource: null,
     };
   }
 
@@ -160,6 +166,7 @@ export async function compactSessionHistory(options: {
       overBudget: refreshed.overBudget,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
+      summarySource: null,
       error: redactText(error instanceof Error ? error.message : String(error), {
         secrets: collectGuardedSecrets(store),
       }),
@@ -171,6 +178,7 @@ export async function compactSessionHistory(options: {
   const summarizer = createSummarizer(llm, forgeConfig.smallModel ?? session.model);
 
   let summaryText = '';
+  let summarySource: SessionCompactResult['summarySource'] = null;
   try {
     // Only the summarizer input is redacted; `droppedHistory` above stays
     // raw so every size decision keeps one stored-row basis. Every content
@@ -185,16 +193,22 @@ export async function compactSessionHistory(options: {
     // Redact before the 8,000 slice: slicing first would persist a
     // fragment of any secret crossing the cap that redaction can no
     // longer match.
-    summaryText = redactText(rawSummary, {
-      secrets: collectGuardedSecrets(store),
-    }).slice(0, 8_000);
+    // Tail guard after the slice: a secret fragment cut at the cap must
+    // not persist as a partial credential (see loop compaction event).
+    summaryText = redactIncompleteCredentialTail(
+      redactText(rawSummary, { secrets: collectGuardedSecrets(store) }).slice(0, 8_000),
+      collectGuardedSecrets(store),
+    );
   } catch {
     summaryText = '';
   }
-  if (!summaryText) {
+  if (summaryText) {
+    summarySource = 'model';
+  } else {
     summaryText = `Older context omitted (${droppedRaw.length} messages, ~${Math.round(
       droppedHistory.reduce((sum, message) => sum + message.content.length, 0) / 1000,
     )}k chars). Ask the user if earlier details are needed.`;
+    summarySource = 'fallback';
   }
 
   // A verbose summary can exceed the dropped window; persisting it would
@@ -225,6 +239,7 @@ export async function compactSessionHistory(options: {
       overBudget: refreshed.overBudget,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
+      summarySource: null,
     };
   }
 
@@ -263,6 +278,7 @@ export async function compactSessionHistory(options: {
         refreshedCharsAfter === null ? null : refreshedCharsAfter > DEFAULT_MAX_HISTORY_CHARS,
       maxChars: DEFAULT_MAX_HISTORY_CHARS,
       summary: null,
+      summarySource: null,
     };
   }
 
@@ -280,5 +296,6 @@ export async function compactSessionHistory(options: {
     overBudget: charsAfter > DEFAULT_MAX_HISTORY_CHARS,
     maxChars: DEFAULT_MAX_HISTORY_CHARS,
     summary: summaryText,
+    summarySource,
   };
 }

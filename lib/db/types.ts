@@ -47,6 +47,7 @@ export interface AddToolCallInput {
 }
 
 export interface UpdateToolCallInput {
+  tool?: ToolName;
   status?: ToolStatus;
   args?: Record<string, unknown>;
   result?: string | null;

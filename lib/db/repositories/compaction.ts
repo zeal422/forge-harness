@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { now } from '../mappers';
+import { nextSessionUpdatedAt } from '../mappers';
 
 export interface CompactSessionResult {
   compacted: boolean;
@@ -27,8 +27,9 @@ export function compactSession(
     // Revalidated inside the transaction: a run that claimed the session
     // while summarization was pending must not lose its new messages to a
     // compaction snapshot taken before it started.
-    const statusRow = db.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId) as
-      { status: string } | undefined;
+    const statusRow = db
+      .prepare('SELECT status, updated_at FROM sessions WHERE id = ?')
+      .get(sessionId) as { status: string; updated_at: string } | undefined;
     if (!statusRow) {
       // Deleted during summarization: missing, not a stale boundary.
       // The empty row set would otherwise mismatch expectedTailId
@@ -129,7 +130,10 @@ export function compactSession(
     db.prepare(
       'INSERT INTO messages (id, session_id, role, content, meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?)',
     ).run(randomUUID(), sessionId, 'user', options.summary, '{}', timestamp);
-    db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(now(), sessionId);
+    db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(
+      nextSessionUpdatedAt(statusRow.updated_at),
+      sessionId,
+    );
     db.exec('COMMIT');
     return {
       compacted: true,

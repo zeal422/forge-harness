@@ -314,6 +314,7 @@ describe('subagent failure propagation', () => {
       {
         sessionId,
         callId: 'c-empty',
+        toolCallInstanceId: 'c-empty',
         workspace,
         dataDir: workspace,
         signal: new AbortController().signal,

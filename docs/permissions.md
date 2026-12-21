@@ -4,7 +4,7 @@ Forge lets an agent do real work on real files, so the permission layer matters 
 
 ## Permission modes
 
-The mode is selected per session in the composer and sent with every run.
+The mode is selected per session in the composer and sent with every run. Changing it on an existing idle session persists immediately through the session PATCH (optimistic UI, failure rollback to the confirmed mode, and `/mode` shows the server-effective mode). An explicit `permissionMode` PATCH during an active run returns 409 in the same process (title, model, provider, and prompt-only PATCHes are unaffected, including under Vercel auto coercion), and a run start waits for pending mode changes so its claim persists the effective mode. Session `updatedAt` values advance monotonically from each row's persisted timestamp on every write, and the client keeps the mode-ordering baseline separate from the displayed snapshot timestamp, so delayed PATCH, detail, or list responses cannot regress the displayed mode. TopBar and composer show the same allowed-mode-clamped value.
 
 | Mode      | Reads | Writes / shell    | Network | Ask user |
 | --------- | ----- | ----------------- | ------- | -------- |
@@ -28,7 +28,7 @@ The mode is selected per session in the composer and sent with every run.
 6. In `auto` mode, allow everything.
 7. Otherwise (`default`), `write` and `execute` require approval.
 
-Approvals support three answers: **allow once**, **allow and remember (save a rule)** and **deny**. Denials are fed back to the model as a `denied` tool result so it can adapt instead of crashing. The run allowlist covers the rest of the current run; the remembered rule persists across runs and sessions.
+Approvals support three answers: **allow once**, **allow and remember (save a rule)** and **deny**. Resolution POSTs require `sessionId`, the provider `callId`, and the server-minted `interactionId` from the pending card. The server registry keys pending entries by `interactionId`, so concurrent interactions in one session (including a main-loop question beside a background-subagent approval) stay independent even when provider call ids repeat, and cleanup only ever removes its own entry. The approvals response reports `ruleSaved` separately from the redacted display `savedRule`: the card confirms a saved rule, confirms generically when no safe display exists, or warns that the approval was allowed but the rule could not be saved. A definitive local 404 (`interaction-not-found`) clears the stale card; a Vercel instance-ambiguous 404 keeps it with a warning, because the interaction may live on another instance. Denials are fed back to the model as a `denied` tool result so it can adapt instead of crashing. The run allowlist covers the rest of the current run; the remembered rule persists across runs and sessions.
 
 ## Rules: forge.json and remembered approvals
 

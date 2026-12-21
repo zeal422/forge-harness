@@ -61,7 +61,9 @@ test('rewind menu clamps inside the chat column and supports keyboard focus', as
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await selectSessionByTitle(page, session.title);
   await page.getByText('rewind target message').hover();
-  const trigger = page.locator('[title="Rewind to before this message"]');
+  const trigger = page.locator(
+    '[title="Rewind options for this message (this message stays; Conversation only and Code + conversation drop later messages)"]',
+  );
   await trigger.evaluate((element) => element.focus());
   await page.keyboard.press('ArrowDown');
   const menu = page.locator('[role="menu"]');
@@ -94,7 +96,9 @@ test('rewind menu clamps inside the chat column and supports keyboard focus', as
   await expect
     .poll(() =>
       page.evaluate(
-        () => document.activeElement?.getAttribute('title') === 'Rewind to before this message',
+        () =>
+          document.activeElement?.getAttribute('title') ===
+          'Rewind options for this message (this message stays; Conversation only and Code + conversation drop later messages)',
       ),
     )
     .toBe(true);
@@ -147,7 +151,9 @@ test('rewind menu clamps inside the chat column and supports keyboard focus', as
     .poll(() => page.evaluate(() => document.activeElement?.getAttribute('title')), {
       timeout: 15_000,
     })
-    .toBe('Rewind to before this message');
+    .toBe(
+      'Rewind options for this message (this message stays; Conversation only and Code + conversation drop later messages)',
+    );
 
   // Selecting a conversation rewind unmounts the trigger once the delayed
   // response lands; focus must end on the chat scroll region, not body.

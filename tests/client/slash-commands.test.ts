@@ -29,7 +29,10 @@ function context(overrides: Partial<SlashCommandContext> = {}) {
   const calls = {
     sendMessage: vi.fn(async () => undefined),
     stop: vi.fn(async () => undefined),
-    setMode: vi.fn(),
+    changeMode: vi.fn(async (next: 'auto' | 'default' | 'plan') => ({
+      ok: true as const,
+      mode: next,
+    })),
     setModel: vi.fn(),
     setProvider: vi.fn(),
     resync: vi.fn(async () => undefined),
@@ -45,6 +48,7 @@ function context(overrides: Partial<SlashCommandContext> = {}) {
       overBudget: false,
       maxChars: 160_000,
       summary: 'summary',
+      summarySource: 'model' as const,
     })),
   };
   const ctx: SlashCommandContext = {
@@ -125,18 +129,39 @@ describe('executeSlashCommand', () => {
     }
   });
 
-  it('validates and applies permission modes', async () => {
+  it('validates and applies permission modes through async persistence', async () => {
     const invalid = context();
     await executeSlashCommand(command('mode', 'yolo'), invalid.ctx);
-    expect(invalid.calls.setMode).not.toHaveBeenCalled();
+    expect(invalid.calls.changeMode).not.toHaveBeenCalled();
 
     const running = context({ running: true });
     await executeSlashCommand(command('mode', 'auto'), running.ctx);
-    expect(running.calls.setMode).not.toHaveBeenCalled();
+    expect(running.calls.changeMode).not.toHaveBeenCalled();
 
     const valid = context();
     await executeSlashCommand(command('mode', 'Plan'), valid.ctx);
-    expect(valid.calls.setMode).toHaveBeenCalledWith('plan');
+    expect(valid.calls.changeMode).toHaveBeenCalledWith('plan');
+    expect(valid.calls.showToast).toHaveBeenCalledWith('Permission mode: plan');
+  });
+
+  it('shows the server-effective mode after coercion and nothing on failure', async () => {
+    const coerced = context({
+      changeMode: vi.fn(async () => ({ ok: true as const, mode: 'auto' as const })),
+    });
+    await executeSlashCommand(command('mode', 'plan'), coerced.ctx);
+    expect(coerced.calls.showToast).toHaveBeenCalledWith('Permission mode: auto');
+
+    const failed = context({
+      changeMode: vi.fn(async () => ({
+        ok: false as const,
+        mode: 'default' as const,
+        error: 'nope',
+      })),
+    });
+    await executeSlashCommand(command('mode', 'plan'), failed.ctx);
+    expect(failed.calls.showToast).not.toHaveBeenCalledWith(
+      expect.stringContaining('Permission mode'),
+    );
   });
 
   it('switches models only when given a model and no run is active', async () => {
@@ -198,6 +223,7 @@ describe('executeSlashCommand', () => {
         overBudget: false,
         maxChars: 160_000,
         summary: null,
+        summarySource: null,
       })),
     });
     await executeSlashCommand(command('compact'), nothing.ctx);
@@ -216,6 +242,7 @@ describe('executeSlashCommand', () => {
         overBudget: false,
         maxChars: 160_000,
         summary: null,
+        summarySource: null,
       })),
     });
     await executeSlashCommand(command('compact'), other.ctx);
@@ -243,11 +270,59 @@ describe('executeSlashCommand', () => {
         overBudget: true,
         maxChars: 160_000,
         summary: null,
+        summarySource: null,
       })),
     });
     await executeSlashCommand(command('compact'), failed.ctx);
     expect(failed.calls.showToast).toHaveBeenCalledWith('Compaction failed: provider down');
     expect(failed.calls.resync).not.toHaveBeenCalled();
+  });
+
+  it('warns with the exact fallback text and still resyncs when the summarizer fell back', async () => {
+    const fallback = context({
+      compactSession: vi.fn(async () => ({
+        ok: true,
+        reason: 'compacted',
+        droppedMessages: 3,
+        droppedToolCalls: 1,
+        charsBefore: 5000,
+        charsAfter: 1000,
+        overBudget: false,
+        maxChars: 160_000,
+        summary:
+          'Older context omitted (3 messages, ~4k chars). Ask the user if earlier details are needed.',
+        summarySource: 'fallback' as const,
+      })),
+    });
+    await executeSlashCommand(command('compact'), fallback.ctx);
+    expect(fallback.calls.showToast).toHaveBeenCalledTimes(1);
+    expect(fallback.calls.showToast).toHaveBeenCalledWith(
+      'Compaction used a fallback note: the summarizer failed or produced no usable summary text, so older messages were replaced with a generic note.',
+    );
+    expect(fallback.calls.resync).toHaveBeenCalledOnce();
+    expect(fallback.calls.refreshWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it('combines the fallback warning with the over-budget suffix', async () => {
+    const fallback = context({
+      compactSession: vi.fn(async () => ({
+        ok: true,
+        reason: 'compacted',
+        droppedMessages: 3,
+        droppedToolCalls: 1,
+        charsBefore: 300_000,
+        charsAfter: 220_008,
+        overBudget: true,
+        maxChars: 160_000,
+        summary:
+          'Older context omitted (3 messages, ~4k chars). Ask the user if earlier details are needed.',
+        summarySource: 'fallback' as const,
+      })),
+    });
+    await executeSlashCommand(command('compact'), fallback.ctx);
+    expect(fallback.calls.showToast).toHaveBeenCalledWith(
+      'Compaction used a fallback note: the summarizer failed or produced no usable summary text, so older messages were replaced with a generic note. History is still over the 160000-character budget (220008 chars in history).',
+    );
   });
 
   it('warns on over-budget success while still resyncing and refreshing', async () => {
@@ -262,6 +337,7 @@ describe('executeSlashCommand', () => {
         overBudget: true,
         maxChars: 160_000,
         summary: 'summary',
+        summarySource: 'model' as const,
       })),
     });
     await executeSlashCommand(command('compact'), over.ctx);
@@ -285,6 +361,7 @@ describe('executeSlashCommand', () => {
         overBudget: false,
         maxChars: 160_000,
         summary: 'summary',
+        summarySource: 'model' as const,
       })),
     });
     await executeSlashCommand(command('compact'), grown.ctx);
@@ -321,6 +398,7 @@ describe('executeSlashCommand', () => {
           overBudget: true,
           maxChars: 160_000,
           summary: null,
+          summarySource: null,
         })),
       });
       await executeSlashCommand(command('compact'), refused.ctx);
@@ -344,6 +422,7 @@ describe('executeSlashCommand', () => {
           overBudget: true,
           maxChars: 160_000,
           summary: null,
+          summarySource: null,
         })),
       });
       await executeSlashCommand(command('compact'), refused.ctx);
@@ -362,6 +441,7 @@ describe('executeSlashCommand', () => {
         overBudget: null,
         maxChars: 160_000,
         summary: null,
+        summarySource: null,
       })),
     });
     await executeSlashCommand(command('compact'), missing.ctx);
@@ -381,6 +461,7 @@ describe('executeSlashCommand', () => {
       overBudget: null,
       maxChars: 160_000,
       summary: null,
+      summarySource: null,
     }));
     const early = context({ compactSession });
     await executeSlashCommand(command('compact'), early.ctx);

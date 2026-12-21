@@ -90,3 +90,72 @@ describe('runSetupPhase abort handling', () => {
     }
   });
 });
+
+describe('runSetupPhase secret resolution guards', () => {
+  it('tolerates a throwing secrets getter', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-'));
+    const events: AgentEvent[] = [];
+    try {
+      await runSetupPhase(
+        ['printf hello > hello.txt'],
+        workspace,
+        workspace,
+        new AbortController().signal,
+        (event) => events.push(event),
+        () => {
+          throw new Error('getter boom');
+        },
+      );
+      const messages = events.flatMap((event) =>
+        event.type === 'subagent_log' ? [event.message] : [],
+      );
+      expect(messages.join('\n')).toContain('hello');
+      expect(fs.existsSync(path.join(workspace, 'hello.txt'))).toBe(true);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a plain array and filters non-string entries', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-'));
+    const events: AgentEvent[] = [];
+    try {
+      await runSetupPhase(
+        ['printf plain-array-secret-value > secret.txt'],
+        workspace,
+        workspace,
+        new AbortController().signal,
+        (event) => events.push(event),
+        ['plain-array-secret-value', 42 as never],
+      );
+      const messages = events.flatMap((event) =>
+        event.type === 'subagent_log' ? [event.message] : [],
+      );
+      expect(messages.at(-1)).not.toContain('plain-array-secret-value');
+      expect(messages.at(-1)).toContain('[redacted]');
+      expect(fs.existsSync(path.join(workspace, 'secret.txt'))).toBe(true);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores a non-array secrets value', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-'));
+    const events: AgentEvent[] = [];
+    try {
+      await runSetupPhase(
+        ['printf hello > ran.txt'],
+        workspace,
+        workspace,
+        new AbortController().signal,
+        (event) => events.push(event),
+        { not: 'an array' } as never,
+      );
+      expect(events.length).toBeGreaterThan(0);
+      // The command must actually run, not just emit a diagnostic.
+      expect(fs.readFileSync(path.join(workspace, 'ran.txt'), 'utf8')).toBe('hello');
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});

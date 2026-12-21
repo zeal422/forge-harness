@@ -459,11 +459,15 @@ describe('read-time session redaction', () => {
           callId: string | undefined,
           optionIds: string[] | undefined,
           displayOptions: string[] | undefined,
+          interactionId?: string,
+          toolCallInstanceId?: string,
         ) =>
           registry.requestQuestion(
             session.id,
             {
               callId: callId!,
+              interactionId: interactionId ?? 'int-q-rot',
+              toolCallInstanceId: toolCallInstanceId ?? callId!,
               question,
               options,
               optionIds,
@@ -509,7 +513,12 @@ describe('read-time session redaction', () => {
       );
       const body = (await res.json()) as {
         pending: {
-          questions: Array<{ question: string; options?: string[]; optionIds?: string[] }>;
+          questions: Array<{
+            question: string;
+            options?: string[];
+            optionIds?: string[];
+            interactionId?: string;
+          }>;
         };
       };
       const pending = body.pending.questions[0]!;
@@ -518,7 +527,14 @@ describe('read-time session redaction', () => {
       expect(JSON.stringify(pending.options)).not.toContain(secretA);
       expect(pending.optionIds).toHaveLength(2);
       expect(pending.optionIds![0]).not.toBe(pending.optionIds![1]);
-      registry.answerQuestion('q-rot', 'ignored', pending.optionIds![1], [], session.id);
+      registry.answerQuestion(
+        session.id,
+        'q-rot',
+        pending.interactionId!,
+        'ignored',
+        pending.optionIds![1],
+        [],
+      );
       const result = await execution;
       expect(result.history[0]!.content).toContain('second [redacted]');
     } finally {
@@ -542,6 +558,8 @@ describe('read-time session redaction', () => {
         sessionId,
         {
           callId: 'q-shared',
+          interactionId: 'int-q-shared',
+          toolCallInstanceId: 'inst-q-shared',
           question: `which ${sentinel}?`,
           options: [`opt ${sentinel}`],
           optionIds: ['oid-shared'],
@@ -556,7 +574,12 @@ describe('read-time session redaction', () => {
       const body = (await res.json()) as {
         session: { todos: Array<{ content: string }> };
         pending: {
-          questions: Array<{ question: string; options?: string[]; optionIds?: string[] }>;
+          questions: Array<{
+            question: string;
+            options?: string[];
+            optionIds?: string[];
+            interactionId?: string;
+          }>;
         };
       };
       expect(body.pending.questions[0]!.question).not.toContain(sentinel);

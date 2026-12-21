@@ -11,7 +11,7 @@ import { consumeSse } from '@/lib/client/sse';
 import { localId } from '@/lib/client/hooks';
 import type { ChatMessage } from '@/lib/types';
 import { IDLE_RUN } from '@/lib/client/types';
-import { promptEvidenceAtSteer } from '@/lib/client/prompt-persistence';
+import { promptEvidenceAtSteer, type PriorLocalPrompt } from '@/lib/client/prompt-persistence';
 import {
   submissionPersisted,
   takeRunProof,
@@ -46,6 +46,8 @@ export function useRunSteering({
   resyncAfterRun,
   onForeignVerdict,
   onSteerFailed,
+  clearStreamIntake,
+  pendingRevisionRef,
   setUi,
   showToast,
 }: {
@@ -67,7 +69,14 @@ export function useRunSteering({
     content: string,
     imageData: string[],
     settle: (persisted: boolean) => void,
-    evidence?: { baseCount: number; priorOccurrences?: number; anchorId?: string | null },
+    evidence?: {
+      baseCount: number;
+      priorOccurrences?: number;
+      anchorId?: string | null;
+      priorEvidenceIds?: string[];
+      priorServerOccurrences?: number;
+      priorLocalPrompts?: PriorLocalPrompt[];
+    },
     options?: { dormant?: boolean; streamGeneration?: number },
   ) => void;
   activateDeferredVerdicts: (id: string, streamGeneration?: number) => void;
@@ -83,6 +92,8 @@ export function useRunSteering({
     submissionId?: string,
   ) => boolean;
   onSteerFailed: (sessionId: string, content: string) => void;
+  clearStreamIntake: () => void;
+  pendingRevisionRef: MutableRefObject<number>;
   setUi: Dispatch<SetStateAction<RunUiState>>;
   showToast: (message: string) => void;
 }) {
@@ -96,7 +107,9 @@ export function useRunSteering({
     async (content: string, submissionId?: string) => {
       if (!sessionId || !content.trim()) return;
       const steerGeneration = sendSeqRef.current;
-      const optimisticId = localId();
+      // Steering-marked optimistic ids let the user_message replacement
+      // distinguish this copy from the main prompt's plain local id.
+      const optimisticId = localId('local-steer');
       const baseSteerCount = messageCountRef.current;
       const steerEvidence = {
         ...promptEvidenceAtSteer(messagesRef.current, content, []),
@@ -203,11 +216,14 @@ export function useRunSteering({
           const steerMainSeq = (runProofRef.current.seqs.get(sessionId) ?? 0) + 1;
           runProofRef.current.seqs.set(sessionId, steerMainSeq);
           clearRunPolling();
+          clearStreamIntake();
+          pendingRevisionRef.current += 1;
           setUi((previous) => ({
             ...previous,
             approvals: {},
             questions: {},
             subagentLogs: {},
+            setupLogs: [],
             streamingId: null,
             run: {
               ...IDLE_RUN,
@@ -216,6 +232,9 @@ export function useRunSteering({
               pendingUserIndex: baseSteerCount,
               pendingAnchorId: steerEvidence.anchorId,
               pendingPriorOccurrences: steerEvidence.priorOccurrences,
+              pendingPriorEvidenceIds: steerEvidence.priorEvidenceIds,
+              pendingPriorServerOccurrences: steerEvidence.priorServerOccurrences,
+              pendingPriorLocalPrompts: steerEvidence.priorLocalPrompts,
               submissionId: submissionId ?? null,
             },
           }));
@@ -348,6 +367,8 @@ export function useRunSteering({
       messagesRef,
       clearStreamController,
       onForeignVerdict,
+      clearStreamIntake,
+      pendingRevisionRef,
       onSteerFailed,
       replaceStreamController,
       resyncAfterRun,

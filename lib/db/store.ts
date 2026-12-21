@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDataDir } from '../deploy-target';
+import { assertSupportedRuntime } from '../runtime-support';
 import { SCHEMA_VERSION, migrate } from './schema';
 
 export { resolveDataDir };
@@ -118,6 +119,14 @@ export class HarnessStore {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
+    // Fail fast before pragmas/migration on runtimes whose SQLite cannot
+    // report transaction state; ownership checks would silently degrade.
+    try {
+      assertSupportedRuntime(process.version, this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
     // The busy timeout has to be in place before the WAL pragma: converting
     // the journal mode takes an exclusive lock, and without a timeout a
     // concurrent cold open of the same file fails immediately with

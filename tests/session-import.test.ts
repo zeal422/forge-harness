@@ -94,6 +94,44 @@ describe('session export and import round-trip', () => {
     ]);
   });
 
+  it('imports a v0.2.2 payload lacking identity fields with fresh instance ids', async () => {
+    const imported = await importSession(
+      importRequest({
+        format: 'forge-session',
+        version: 1,
+        session: { title: 'Legacy payload' },
+        messages: [
+          { role: 'user', content: 'hello', meta: {}, toolCalls: [] },
+          {
+            role: 'assistant',
+            content: 'done',
+            meta: {},
+            toolCalls: [
+              {
+                tool: 'bash',
+                args: { command: 'ls' },
+                status: 'success',
+                result: 'ok',
+                data: null,
+                durationMs: 3,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(imported.status).toBe(201);
+    const body = (await imported.json()) as {
+      session: {
+        messages: Array<{ toolCalls: Array<{ id: string; toolCallInstanceId: string }> }>;
+      };
+    };
+    const call = body.session.messages[1]!.toolCalls[0]!;
+    expect(call.toolCallInstanceId).toBe(call.id);
+    expect(call.toolCallInstanceId).toBeTruthy();
+    expect(JSON.stringify(body.session)).not.toContain('interactionId');
+  });
+
   it('rejects malformed payloads before writing anything', async () => {
     const store = getStore();
     const before = store.listSessions().length;

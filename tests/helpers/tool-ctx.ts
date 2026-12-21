@@ -7,6 +7,8 @@ export interface AskCall {
   options?: string[];
   optionIds?: string[];
   displayOptions?: string[];
+  interactionId?: string;
+  toolCallInstanceId?: string;
 }
 
 export function makeToolContext(options: {
@@ -23,6 +25,7 @@ export function makeToolContext(options: {
   const ctx: ToolContext = {
     sessionId: 'test-session',
     callId: 'call-1',
+    toolCallInstanceId: 'call-1',
     workspace: options.workspace,
     dataDir: options.workspace,
     signal: options.signal ?? new AbortController().signal,
@@ -33,8 +36,22 @@ export function makeToolContext(options: {
       todos.splice(0, todos.length, ...next);
       events.push({ type: 'todo_update', todos: next });
     },
-    askUser: async (question, opts, optionIds, displayOptions) => {
-      askCalls.push({ question, options: opts, optionIds, displayOptions });
+    askUser: async (
+      question,
+      opts,
+      optionIds,
+      displayOptions,
+      interactionId,
+      toolCallInstanceId,
+    ) => {
+      askCalls.push({
+        question,
+        options: opts,
+        optionIds,
+        displayOptions,
+        interactionId,
+        toolCallInstanceId,
+      });
       return options.askAnswer ?? '';
     },
     runSubagent: options.runSubagent,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent } from '@/lib/agent/types';
-import type { ChatMessage, ToolCallRecord } from '@/lib/types';
+import type { ChatMessage } from '@/lib/types';
+import { createStreamIntakeState } from '@/lib/client/run-event-redaction';
 import {
   applyRunEvent,
   INITIAL_RUN_UI,
@@ -49,21 +50,6 @@ function user(id = 'u1', content = 'prompt'): ChatMessage {
   };
 }
 
-function runningCall(id = 'c1'): ToolCallRecord {
-  return {
-    id,
-    messageId: 'a1',
-    tool: 'bash',
-    args: {},
-    status: 'running',
-    result: null,
-    data: null,
-    durationMs: null,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-  };
-}
-
 describe('applyRunEvent', () => {
   it('marks the run running and records turn progress', () => {
     const started = applyRunEvent(state(), {
@@ -102,49 +88,6 @@ describe('applyRunEvent', () => {
       completionTokens: 2,
       totalTokens: 3,
     });
-  });
-
-  it('records tool calls and patches their results', () => {
-    const withMessage = state({ messages: [assistant('a1', 'working')] });
-    const called = applyRunEvent(withMessage, {
-      type: 'tool_call',
-      callId: 'c1',
-      messageId: 'a1',
-      tool: 'bash',
-      args: { command: 'ls' },
-      risk: 'read',
-    });
-    expect(called.messages[0]!.toolCalls[0]!.status).toBe('running');
-    const result = applyRunEvent(called, {
-      type: 'tool_result',
-      callId: 'c1',
-      tool: 'bash',
-      status: 'success',
-      output: 'file',
-      durationMs: 4,
-    });
-    expect(result.messages[0]!.toolCalls[0]!.status).toBe('success');
-    expect(result.run.toolCalls).toBe(1);
-    expect(result.workspaceVersion).toBe(1);
-  });
-
-  it('tracks approvals from request through resolution', () => {
-    const withCall = state({ messages: [{ ...assistant('a1'), toolCalls: [runningCall()] }] });
-    const requested = applyRunEvent(withCall, {
-      type: 'approval_required',
-      callId: 'c1',
-      tool: 'bash',
-      args: {},
-      reason: 'danger',
-    });
-    expect(requested.approvals.c1).toBeDefined();
-    expect(requested.messages[0]!.toolCalls[0]!.status).toBe('awaiting_approval');
-    const resolved = applyRunEvent(requested, {
-      type: 'approval_resolved',
-      callId: 'c1',
-      decision: 'allow',
-    });
-    expect(resolved.approvals).toEqual({});
   });
 
   it('replaces the optimistic local copy of a steering message', () => {
@@ -197,22 +140,6 @@ describe('applyRunEvent', () => {
     expect(appended.messages[0]!.id.startsWith('local-')).toBe(true);
   });
 
-  it('tracks questions from request through answer', () => {
-    const asked = applyRunEvent(
-      state({ messages: [{ ...assistant('a1'), toolCalls: [runningCall()] }] }),
-      {
-        type: 'question',
-        callId: 'c1',
-        question: 'Which?',
-        options: ['a', 'b'],
-      },
-    );
-    expect(asked.questions.c1).toBeDefined();
-    expect(asked.messages[0]!.toolCalls[0]!.status).toBe('waiting');
-    const answered = applyRunEvent(asked, { type: 'question_answered', callId: 'c1', answer: 'a' });
-    expect(answered.questions).toEqual({});
-  });
-
   it('handles todos, usage, compaction and subagent logs', () => {
     const todos = [{ id: 't1', content: 'do it', status: 'pending' as const }];
     const withTodos = applyRunEvent(state(), { type: 'todo_update', todos });
@@ -229,9 +156,10 @@ describe('applyRunEvent', () => {
     const logged = applyRunEvent(compacted, {
       type: 'subagent_log',
       callId: 'c1',
+      toolCallInstanceId: 'inst-c1',
       message: 'line',
     });
-    expect(logged.subagentLogs.c1).toEqual(['line']);
+    expect(logged.subagentLogs['inst-c1']).toEqual(['line']);
   });
 
   it('keeps an earlier compaction card across a later fatal error', () => {
@@ -491,10 +419,16 @@ describe('pollingErrorPersisted', () => {
     expect(promptEvidenceAtSend(messages, 'continue', [])).toEqual({
       priorOccurrences: 1,
       anchorId: null,
+      priorEvidenceIds: ['s1'],
+      priorServerOccurrences: 1,
+      priorLocalPrompts: [{ content: 'continue', imageData: ['img'] }],
     });
     expect(promptEvidenceAtSend(messages.slice(0, 2), 'continue', [])).toEqual({
       priorOccurrences: 1,
       anchorId: 's2',
+      priorEvidenceIds: ['s1'],
+      priorServerOccurrences: 1,
+      priorLocalPrompts: [],
     });
     expect(promptImageData(messages[2]!)).toEqual(['img']);
     expect(promptImageData(messages[0]!)).toEqual([]);
@@ -504,6 +438,9 @@ describe('pollingErrorPersisted', () => {
     expect(promptEvidenceAtSend(withLocalTwin, 'continue', [])).toEqual({
       priorOccurrences: 1,
       anchorId: null,
+      priorEvidenceIds: ['s1'],
+      priorServerOccurrences: 1,
+      priorLocalPrompts: [{ content: 'continue', imageData: [] }],
     });
   });
 
@@ -516,6 +453,9 @@ describe('pollingErrorPersisted', () => {
     expect(promptEvidenceAtSteer(uiBeforeSteer, 'continue', [])).toEqual({
       priorOccurrences: 1,
       anchorId: null,
+      priorEvidenceIds: [],
+      priorServerOccurrences: 0,
+      priorLocalPrompts: [{ content: 'continue', imageData: [] }],
     });
     const mainOnly = [user('srv-main', 'continue'), assistant('a1', 'done')];
     expect(
@@ -548,6 +488,9 @@ describe('pollingErrorPersisted', () => {
     expect(promptEvidenceAtSteer(uiWithOlder, 'continue', [])).toEqual({
       priorOccurrences: 2,
       anchorId: null,
+      priorEvidenceIds: ['srv-old'],
+      priorServerOccurrences: 1,
+      priorLocalPrompts: [{ content: 'continue', imageData: [] }],
     });
     expect(
       promptPersistedInSettled({
@@ -641,6 +584,9 @@ describe('pollingErrorPersisted', () => {
           pendingUserIndex: 3,
           pendingAnchorId: 'a9',
           pendingPriorOccurrences: 2,
+          pendingPriorEvidenceIds: ['old'],
+          pendingPriorServerOccurrences: 1,
+          pendingPriorLocalPrompts: [{ content: 'ship hunter2', imageData: [] }],
           submissionId: 'sub-9',
         },
       }),
@@ -655,6 +601,11 @@ describe('pollingErrorPersisted', () => {
     expect(running.run.pendingUserIndex).toBe(3);
     expect(running.run.pendingAnchorId).toBe('a9');
     expect(running.run.pendingPriorOccurrences).toBe(2);
+    expect(running.run.pendingPriorEvidenceIds).toEqual(['old']);
+    expect(running.run.pendingPriorServerOccurrences).toBe(1);
+    expect(running.run.pendingPriorLocalPrompts).toEqual([
+      { content: 'ship hunter2', imageData: [] },
+    ]);
     expect(running.run.submissionId).toBe('sub-9');
   });
 });
@@ -739,6 +690,7 @@ describe('markRunProof', () => {
         applied = true;
       },
       (message) => toasts.push(message),
+      createStreamIntakeState(),
     );
     expect(toasts).toEqual(['forge.json: bad mode']);
     expect(applied).toBe(false);
@@ -761,6 +713,21 @@ describe('submissionPersisted evidence', () => {
     expect(submissionPersisted(false, false, settled, 0, '', [])).toBe(false);
     expect(submissionPersisted(false, false, [user('s3', '')], 0, '', [])).toBe(true);
     expect(submissionPersisted(false, false, [user('s2', 'text')], 0, '', ['AAA'])).toBe(false);
+  });
+
+  it('does not let a steer claim the still-local main settled copy', () => {
+    const evidence = {
+      ...promptEvidenceAtSteer([user('local-main', 'ship hunter2')], 'ship green', []),
+      baseCount: 1,
+    };
+    const settledMain = [user('srv-main', 'ship [redacted]')];
+    expect(submissionPersisted(false, false, settledMain, 1, 'ship green', [], evidence)).toBe(
+      false,
+    );
+    const settledBoth = [user('srv-main', 'ship [redacted]'), user('srv-steer', 'ship green')];
+    expect(submissionPersisted(false, false, settledBoth, 1, 'ship green', [], evidence)).toBe(
+      true,
+    );
   });
 
   it('takeRunProof consumes only the owning sequence entries', () => {

@@ -11,12 +11,37 @@ import type {
   ToolStatus,
 } from '../types';
 import { EMPTY_STATS } from '../types';
+import type { DatabaseSync } from 'node:sqlite';
 import type { MessageRow, PermissionRuleRow, SessionRow, SnapshotRow, ToolRow } from './rows';
 import type { SnapshotFileRecord } from './types';
 import type { PermissionRuleRecord, SnapshotRecord } from './types';
 
 export function now(): string {
   return new Date().toISOString();
+}
+
+/**
+ * Strictly monotonic per-session updatedAt: advances past the persisted
+ * previous value even under a frozen or backward-jumped clock, so equal
+ * timestamps only ever denote the same snapshot.
+ */
+export function nextSessionUpdatedAt(previousTimestamp: string, current = now()): string {
+  const previous = Date.parse(previousTimestamp);
+  if (Number.isNaN(previous)) return current;
+  return Date.parse(current) > previous ? current : new Date(previous + 1).toISOString();
+}
+
+/**
+ * Best-effort rollback of a still-active transaction. Cleanup runs from
+ * catch blocks that are about to rethrow the original write error, so a
+ * ROLLBACK failure here must never replace that original error.
+ */
+export function rollbackQuietly(db: DatabaseSync): void {
+  try {
+    if (db.isTransaction) db.exec('ROLLBACK');
+  } catch {
+    // Preserve the original error the caller is about to throw.
+  }
 }
 
 export function parseJson<T>(value: string | null, fallback: T): T {
@@ -46,6 +71,7 @@ export function mapSession(row: SessionRow): SessionSummary {
 export function mapToolCall(row: ToolRow): ToolCallRecord {
   return {
     id: row.id,
+    toolCallInstanceId: row.id,
     messageId: row.message_id,
     tool: row.tool as ToolName,
     args: parseJson<Record<string, unknown>>(row.args_json, {}),

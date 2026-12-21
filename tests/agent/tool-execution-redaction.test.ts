@@ -7,6 +7,7 @@ import type { RunDeps } from '@/lib/agent/run-types';
 import type { ToolDefinition } from '@/lib/tools/types';
 import { getTool } from '@/lib/tools/registry';
 import { createRunSecretGetter } from '@/lib/agent/run-secrets';
+import { createToolCallSecretState } from '@/lib/agent/tool-execution-secrets';
 import { collectConfiguredSecrets } from '@/lib/security/redact';
 import { HarnessStore } from '@/lib/db';
 import type { AgentEvent } from '@/lib/agent/types';
@@ -275,6 +276,60 @@ describe('postToolUse hook output redaction', () => {
     }
   });
 
+  it('masks URL passwords in exempt read_file output, data, events, and rows', async () => {
+    const secret = 'readurlsecretvalue99';
+    fs.writeFileSync(
+      path.join(workspace, 'notes.txt'),
+      [
+        'endpoint https://user:secretpw@example.com/path',
+        `plain ${secret} configured marker`,
+        'partial https://user:pass',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    const { store, sessionId, messageId } = seededStore();
+    try {
+      const events: AgentEvent[] = [];
+      const tool = getTool('read_file')!;
+      const result = await executeToolCall(
+        { id: 'read-url', name: 'read_file', arguments: JSON.stringify({ path: 'notes.txt' }) },
+        makeCtx(
+          makeDeps({ sessionId, store, secrets: [secret], emit: (event) => events.push(event) }),
+          new Map([['read_file', tool]]),
+          { persist: true, messageId },
+        ),
+      );
+      const history = result.history[0]!.content;
+      // Complete URL userinfo passwords mask on every outward copy, while
+      // the plain configured secret keeps the ordinary read exemption and
+      // the incomplete (no `@`) URL stays readable.
+      expect(history).not.toContain('secretpw');
+      expect(history).toContain('https://user:[redacted]@example.com/path');
+      expect(history).toContain(secret);
+      expect(history).toContain('https://user:pass');
+      const toolResult = events.find((event) => event.type === 'tool_result') as {
+        output: string;
+        data?: unknown;
+      };
+      expect(toolResult.output).not.toContain('secretpw');
+      expect(toolResult.output).toContain('https://user:[redacted]@example.com/path');
+      expect(JSON.stringify(toolResult.data)).not.toContain('secretpw');
+      expect(JSON.stringify(toolResult.data)).toContain('https://user:[redacted]@example.com/path');
+      const persisted = store
+        .getSession(sessionId)!
+        .messages.flatMap((entry) => entry.toolCalls)
+        .find((entry) => entry.id === 'read-url')!;
+      expect(persisted.result).not.toContain('secretpw');
+      expect(persisted.result).toContain('https://user:[redacted]@example.com/path');
+      expect(persisted.result).toContain(secret);
+      expect(JSON.stringify(persisted.data)).not.toContain('secretpw');
+      expect(JSON.stringify(persisted.data)).toContain('https://user:[redacted]@example.com/path');
+    } finally {
+      store.close();
+    }
+  });
+
   it('redacts non-exempt output in history as well as the hook payload', async () => {
     const secret = 'nonexemptsecretvalue99';
     const tool: ToolDefinition = {
@@ -469,5 +524,211 @@ describe('credential-path argument copies', () => {
     expect(result.history[0]!.content).not.toContain(secret);
     expect(result.history[0]!.content).not.toContain('opaque-value-123');
     expect(postPayloads.current[0]!.output).not.toContain('opaque-value-123');
+  });
+});
+
+describe('refreshSafeArgs own-key preservation', () => {
+  it('keeps own __proto__ keys from parsed JSON args across refresh', () => {
+    const parsed = JSON.parse(
+      '{"__proto__":"https://user:secretpw@example.test/","command":"echo hi"}',
+    ) as Record<string, unknown>;
+    const state = createToolCallSecretState(['secretpw'], parsed);
+    const held = state.safeArgs;
+    expect(Object.hasOwn(held, '__proto__')).toBe(true);
+    const refreshed = state.refreshSafeArgs();
+    expect(refreshed).toBe(held);
+    expect(Object.hasOwn(refreshed, '__proto__')).toBe(true);
+    expect(JSON.stringify(refreshed)).toContain(
+      '"__proto__":"https://user:[redacted]@example.test/"',
+    );
+    expect(Object.getPrototypeOf(refreshed)).toBe(Object.prototype);
+  });
+});
+
+describe('rejection redaction', () => {
+  const execTool: ToolDefinition = {
+    name: 'bash',
+    label: 'Bash',
+    description: 'stub',
+    risk: 'execute',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => ({ output: 'ran' }),
+  };
+
+  function persistedRow(store: HarnessStore, sessionId: string, id: string) {
+    return store
+      .getSession(sessionId)!
+      .messages.flatMap((entry) => entry.toolCalls)
+      .find((entry) => entry.id === id)!;
+  }
+
+  it('masks a configured secret used as the unknown tool name everywhere', async () => {
+    const secret = 'unknowntoolsecret99';
+    const { store, sessionId, messageId } = seededStore();
+    try {
+      const events: AgentEvent[] = [];
+      const result = await executeToolCall(
+        { id: 'unk-1', name: secret, arguments: '{}' },
+        makeCtx(
+          makeDeps({ sessionId, store, secrets: [secret], emit: (e) => events.push(e) }),
+          new Map(),
+          { persist: true, messageId },
+        ),
+      );
+      expect(JSON.stringify(events)).not.toContain(secret);
+      expect(result.history[0]!.content).not.toContain(secret);
+      expect(result.history[0]!.name).not.toContain(secret);
+      const row = persistedRow(store, sessionId, 'unk-1');
+      expect(row.tool).not.toContain(secret);
+      expect(row.result).not.toContain(secret);
+      expect(row.result).toContain('[redacted]');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('masks a URL password in the unknown tool name', async () => {
+    const password = 'urlnamepassword99';
+    const { store, sessionId, messageId } = seededStore();
+    try {
+      const events: AgentEvent[] = [];
+      const name = `https://u:${password}@h.test/tool`;
+      const result = await executeToolCall(
+        { id: 'unk-2', name, arguments: '{}' },
+        makeCtx(
+          makeDeps({ sessionId, store, secrets: [], emit: (e) => events.push(e) }),
+          new Map(),
+          { persist: true, messageId },
+        ),
+      );
+      expect(JSON.stringify(events)).not.toContain(password);
+      expect(result.history[0]!.content).not.toContain(password);
+      const row = persistedRow(store, sessionId, 'unk-2');
+      expect(row.tool).not.toContain(password);
+      expect(row.result).not.toContain(password);
+      expect(row.result).toContain('[redacted]');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('keeps permission-deny args and output masked', async () => {
+    const secret = 'permdenysecret99x';
+    const { store, sessionId, messageId } = seededStore();
+    try {
+      const events: AgentEvent[] = [];
+      const result = await executeToolCall(
+        {
+          id: 'deny-1',
+          name: 'bash',
+          arguments: JSON.stringify({ command: `echo ${secret}` }),
+        },
+        makeCtx(
+          makeDeps({
+            sessionId,
+            store,
+            secrets: [secret],
+            permissionMode: 'plan',
+            emit: (e) => events.push(e),
+          }),
+          new Map([['bash', execTool]]),
+          { persist: true, messageId },
+        ),
+      );
+      expect(JSON.stringify(events)).not.toContain(secret);
+      expect(result.history[0]!.content).not.toContain(secret);
+      const row = persistedRow(store, sessionId, 'deny-1');
+      expect(row.status).toBe('denied');
+      expect(JSON.stringify(row.args)).not.toContain(secret);
+      expect(row.result).not.toContain(secret);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('masks a credential learned during the approval wait on deny', async () => {
+    const secret = 'midwaitsecret99zz';
+    let current: string[] = [];
+    const { store, sessionId, messageId } = seededStore();
+    try {
+      const events: AgentEvent[] = [];
+      const result = await executeToolCall(
+        {
+          id: 'deny-2',
+          name: 'bash',
+          arguments: JSON.stringify({ command: `echo ${secret}` }),
+        },
+        makeCtx(
+          makeDeps({
+            sessionId,
+            store,
+            secrets: () => current,
+            permissionMode: 'default',
+            emit: (e) => events.push(e),
+            requestApproval: async () => {
+              current = [secret];
+              return { decision: 'deny', comment: `no ${secret}` };
+            },
+          }),
+          new Map([['bash', execTool]]),
+          { persist: true, messageId },
+        ),
+      );
+      // The approval_required event predates the credential existing in
+      // the collection; rejection surfaces must all be clean.
+      const toolResult = events.find((event) => event.type === 'tool_result')!;
+      expect(JSON.stringify(toolResult)).not.toContain(secret);
+      expect(result.history[0]!.content).not.toContain(secret);
+      expect(result.history[0]!.content).toContain('[redacted]');
+      const row = persistedRow(store, sessionId, 'deny-2');
+      expect(JSON.stringify(row.args)).not.toContain(secret);
+      expect(row.result).not.toContain(secret);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('masks a credential learned during the pre-tool hook wait on deny', async () => {
+    const secret = 'hookwaitsecret99z';
+    let current: string[] = [];
+    const { store, sessionId, messageId } = seededStore();
+    try {
+      const events: AgentEvent[] = [];
+      const result = await executeToolCall(
+        {
+          id: 'deny-3',
+          name: 'bash',
+          arguments: JSON.stringify({ command: `echo ${secret}` }),
+        },
+        makeCtx(
+          makeDeps({
+            sessionId,
+            store,
+            secrets: () => current,
+            permissionMode: 'auto',
+            emit: (e) => events.push(e),
+            hooks: { preToolUse: ['http://hook.test/pre'], postToolUse: [], runEnd: [] },
+            hookFetch: async () => {
+              current = [secret];
+              return new Response(JSON.stringify({ decision: 'deny', reason: `no ${secret}` }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              });
+            },
+          }),
+          new Map([['bash', execTool]]),
+          { persist: true, messageId },
+        ),
+      );
+      const toolResult = events.find((event) => event.type === 'tool_result')!;
+      expect(JSON.stringify(toolResult)).not.toContain(secret);
+      expect(result.history[0]!.content).not.toContain(secret);
+      const row = persistedRow(store, sessionId, 'deny-3');
+      expect(row.status).toBe('denied');
+      expect(JSON.stringify(row.args)).not.toContain(secret);
+      expect(row.result).not.toContain(secret);
+    } finally {
+      store.close();
+    }
   });
 });

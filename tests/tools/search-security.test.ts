@@ -12,6 +12,7 @@ function makeContext(): ToolContext {
   return {
     sessionId: 'test',
     callId: `call-${Math.random().toString(36).slice(2)}`,
+    toolCallInstanceId: 'call-1',
     workspace,
     dataDir: path.join(workspace, '.data'),
     signal: new AbortController().signal,

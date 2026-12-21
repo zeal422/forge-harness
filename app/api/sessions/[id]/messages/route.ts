@@ -83,49 +83,84 @@ export async function POST(req: Request, context: RouteContext) {
 
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-  let closed = false;
+  // Separate transport states: consumer cancel and request abort both stop
+  // writes and clear transport resources, but neither aborts a claimed run
+  // (reload/switch-away detach only); the finalizer still closes a
+  // controller the consumer never cancelled.
+  let consumerCancelled = false;
+  let requestAborted = false;
+  let controllerClosed = false;
+  let heartbeat: ReturnType<typeof setInterval> | undefined = undefined;
 
-  let claimedRunId: string | undefined;
+  function stopTransport(): void {
+    if (heartbeat !== undefined) {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+    }
+    req.signal.removeEventListener('abort', onRequestAbort);
+  }
+
+  function closeResponse(): void {
+    if (consumerCancelled || controllerClosed) return;
+    controllerClosed = true;
+    try {
+      controller?.close();
+    } catch {
+      // Already closed by the platform.
+    }
+  }
+
+  function transportStopped(): boolean {
+    return consumerCancelled || requestAborted || controllerClosed;
+  }
+
   const stream = new ReadableStream<Uint8Array>({
     start(streamController) {
       controller = streamController;
-      streamController.enqueue(encoder.encode(': connected\n\n'));
+      try {
+        streamController.enqueue(encoder.encode(': connected\n\n'));
+      } catch {
+        controllerClosed = true;
+      }
     },
     cancel() {
-      closed = true;
-      // Scoped to this request's run: before onRunClaimed fires this
-      // request owns nothing, and an unscoped abort could kill an
-      // unrelated active run. A stale disconnect must not abort a
-      // newer run that has since claimed the session either.
-      if (claimedRunId) abortSessionRun(id, claimedRunId);
+      consumerCancelled = true;
+      stopTransport();
     },
   });
 
   const emit = (event: AgentEvent) => {
-    if (closed || !controller) return;
+    if (transportStopped() || !controller) return;
     try {
       controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     } catch {
-      closed = true;
+      controllerClosed = true;
+      stopTransport();
     }
   };
 
-  const heartbeat = setInterval(() => {
-    if (closed || !controller) return;
+  heartbeat = setInterval(() => {
+    if (transportStopped() || !controller) return;
     try {
       controller.enqueue(encoder.encode(': ping\n\n'));
     } catch {
-      closed = true;
+      controllerClosed = true;
+      stopTransport();
     }
   }, 15_000);
 
   // Listener first: an abort landing while the run starts (or before it
-  // claims) must not be missed. Pre-claim aborts are no-ops here; the
-  // already-aborted check in onRunClaimed covers that window.
-  const onDisconnect = () => {
-    if (!closed && claimedRunId) abortSessionRun(id, claimedRunId);
-  };
-  req.signal.addEventListener('abort', onDisconnect, { once: true });
+  // claims) must not be missed. Post-claim it only stops transport; the
+  // already-aborted check in onRunClaimed covers the pre-claim window.
+  function onRequestAbort(): void {
+    requestAborted = true;
+    stopTransport();
+  }
+  if (req.signal.aborted) {
+    onRequestAbort();
+  } else {
+    req.signal.addEventListener('abort', onRequestAbort, { once: true });
+  }
 
   void startSessionRun({
     sessionId: id,
@@ -136,7 +171,8 @@ export async function POST(req: Request, context: RouteContext) {
     permissionMode,
     emit,
     onRunClaimed: (runId) => {
-      claimedRunId = runId;
+      // Already-aborted before claim: abort the just-claimed run before
+      // setup so no orphan run or prompt persists.
       if (req.signal.aborted) abortSessionRun(id, runId);
     },
   })
@@ -147,15 +183,8 @@ export async function POST(req: Request, context: RouteContext) {
       emit({ type: 'error', message, fatal: true });
     })
     .finally(() => {
-      clearInterval(heartbeat);
-      if (!closed) {
-        closed = true;
-        try {
-          controller?.close();
-        } catch {
-          // Already closed by the client.
-        }
-      }
+      stopTransport();
+      closeResponse();
     });
 
   return new Response(stream, {

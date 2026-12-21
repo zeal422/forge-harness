@@ -91,6 +91,7 @@ test('posts the stable optionId for a colliding redacted label', async ({ page }
         toolCalls: [
           {
             id: callId,
+            toolCallInstanceId: callId,
             messageId,
             tool: 'ask_user',
             args: { question: 'Which colour?', options: ['[redacted]', '[redacted]'] },
@@ -118,6 +119,7 @@ test('posts the stable optionId for a colliding redacted label', async ({ page }
     {
       type: 'tool_call',
       callId,
+      toolCallInstanceId: callId,
       messageId,
       tool: 'ask_user',
       args: { question: 'Which colour?', options: ['[redacted]', '[redacted]'] },
@@ -126,6 +128,8 @@ test('posts the stable optionId for a colliding redacted label', async ({ page }
     {
       type: 'question',
       callId,
+      interactionId: 'int-q',
+      toolCallInstanceId: callId,
       question: 'Which colour?',
       options: ['[redacted]', '[redacted]'],
       optionIds: ['oid-first', 'oid-second'],
@@ -144,6 +148,7 @@ test('posts the stable optionId for a colliding redacted label', async ({ page }
   expect(answerResponse.status()).toBe(200);
   expect(answerResponse.request().postDataJSON()).toEqual({
     callId,
+    interactionId: 'int-q',
     sessionId: session.id,
     answer: '[redacted]',
     optionId: 'oid-second',
@@ -177,6 +182,7 @@ test('submits without an optionId when the question carries none', async ({ page
         toolCalls: [
           {
             id: callId,
+            toolCallInstanceId: callId,
             messageId,
             tool: 'ask_user',
             args: { question: 'Which colour?', options: ['red', 'blue'] },
@@ -204,12 +210,20 @@ test('submits without an optionId when the question carries none', async ({ page
     {
       type: 'tool_call',
       callId,
+      toolCallInstanceId: callId,
       messageId,
       tool: 'ask_user',
       args: { question: 'Which colour?', options: ['red', 'blue'] },
       risk: 'interactive',
     },
-    { type: 'question', callId, question: 'Which colour?', options: ['red', 'blue'] },
+    {
+      type: 'question',
+      callId,
+      interactionId: 'int-q',
+      toolCallInstanceId: callId,
+      question: 'Which colour?',
+      options: ['red', 'blue'],
+    },
   ]);
   await page.route('**/api/questions', (route: Route) =>
     route.fulfill({ status: 200, json: { ok: true } }),
@@ -224,6 +238,7 @@ test('submits without an optionId when the question carries none', async ({ page
   expect(answerResponse.status()).toBe(200);
   expect(answerResponse.request().postDataJSON()).toEqual({
     callId,
+    interactionId: 'int-q',
     sessionId: session.id,
     answer: 'red',
   });

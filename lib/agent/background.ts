@@ -147,12 +147,16 @@ export class BackgroundTaskQueue {
  */
 export function backgroundSubagentStartLog(input: {
   callId?: string;
+  toolCallInstanceId?: string;
   description: string;
   secrets: ReadonlyArray<string>;
-}): { callId: string; message: string } {
+}): { callId: string; toolCallInstanceId?: string; message: string } {
   const redactedDescription = redactText(input.description, { secrets: input.secrets });
   return {
     callId: input.callId ?? redactedDescription,
+    ...(input.toolCallInstanceId !== undefined
+      ? { toolCallInstanceId: input.toolCallInstanceId }
+      : {}),
     message: `Background subagent started: ${redactedDescription}`,
   };
 }

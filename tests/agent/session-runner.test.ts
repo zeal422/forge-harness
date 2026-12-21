@@ -170,7 +170,13 @@ describe('startSessionRun', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(isSessionRunning(sessionId)).toBe(true);
-    registry.resolveApproval('c1', 'allow');
+    const pendingApproval = getPendingInteractions(sessionId).approvals[0]!;
+    registry.resolveApproval(
+      sessionId,
+      pendingApproval.callId,
+      pendingApproval.interactionId,
+      'allow',
+    );
     const result = await runPromise;
     expect(result.status).toBe('completed');
     expect(store.getSession(sessionId)!.messages[1]!.toolCalls[0]!.status).toBe('success');
@@ -278,13 +284,14 @@ describe('startSessionRun nested approvals', () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     // The parent subagent call itself asks first, then the nested write asks.
     expect(getPendingInteractions(sessionId).approvals[0]!.callId).toBe('sub-1');
-    registry.resolveApproval('sub-1', 'allow');
+    const subPending = getPendingInteractions(sessionId).approvals[0]!;
+    registry.resolveApproval(sessionId, subPending.callId, subPending.interactionId, 'allow');
     await new Promise((resolve) => setTimeout(resolve, 200));
     const nested = getPendingInteractions(sessionId).approvals;
     expect(nested).toHaveLength(1);
     expect(nested[0]!.callId).toBe('nested-write');
     expect(events.filter((event) => event.type === 'approval_required')).toHaveLength(2);
-    registry.resolveApproval('nested-write', 'allow');
+    registry.resolveApproval(sessionId, nested[0]!.callId, nested[0]!.interactionId, 'allow');
     const result = await runPromise;
     expect(result.status).toBe('completed');
     const files = fs.readdirSync(workspace);
@@ -319,7 +326,13 @@ describe('startSessionRun ask flow', () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(getPendingInteractions(sessionId).questions).toHaveLength(1);
     expect(events.some((event) => event.type === 'question')).toBe(true);
-    registry.answerQuestion('ask-1', 'yes');
+    const pendingQuestion = getPendingInteractions(sessionId).questions[0]!;
+    registry.answerQuestion(
+      sessionId,
+      pendingQuestion.callId,
+      pendingQuestion.interactionId,
+      'yes',
+    );
     const result = await runPromise;
     expect(result.status).toBe('completed');
     const tool = store
@@ -383,6 +396,8 @@ describe('pending interaction rehydration', () => {
         sessionId,
         {
           callId: 'c-env-pending',
+          interactionId: 'int-c-env-pending',
+          toolCallInstanceId: 'inst-c-env-pending',
           tool: 'bash',
           args: { command: `deploy ${secret}` },
           reason: `approve deploy ${secret}`,
@@ -396,7 +411,9 @@ describe('pending interaction rehydration', () => {
       const pending = getPendingInteractions(sessionId);
       expect(JSON.stringify(pending.approvals[0]!.args)).not.toContain(secret);
       expect(pending.approvals[0]!.reason).not.toContain(secret);
-      expect(registry.resolveApproval('c-env-pending', 'allow')).toBe(true);
+      expect(
+        registry.resolveApproval(sessionId, 'c-env-pending', 'int-c-env-pending', 'allow'),
+      ).toBe(true);
       await expect(promise).resolves.toEqual({ decision: 'allow' });
     } finally {
       registry.finish(sessionId, 'completed');
@@ -416,6 +433,8 @@ describe('pending interaction rehydration', () => {
         sessionId,
         {
           callId: 'q-env-pending',
+          interactionId: 'int-q-env-pending',
+          toolCallInstanceId: 'inst-q-env-pending',
           question: `which ${secret}?`,
           options: [`opt ${secret}`],
           optionIds: ['oid-1'],
@@ -429,9 +448,11 @@ describe('pending interaction rehydration', () => {
       expect(pending.questions[0]!.question).not.toContain(secret);
       expect(pending.questions[0]!.options?.[0]).not.toContain(secret);
       expect(pending.questions[0]!.optionIds).toEqual(['oid-1']);
-      expect(registry.answerQuestion('q-env-pending', 'label', 'oid-1', [secret], sessionId)).toBe(
-        'resolved',
-      );
+      expect(
+        registry.answerQuestion(sessionId, 'q-env-pending', 'int-q-env-pending', 'label', 'oid-1', [
+          secret,
+        ]),
+      ).toBe('resolved');
       await expect(promise).resolves.toBe(`opt ${secret}`);
     } finally {
       registry.finish(sessionId, 'completed');
@@ -453,6 +474,8 @@ describe('pending interaction rehydration', () => {
         sessionId,
         {
           callId: 'q-rotated',
+          interactionId: 'int-q-rotated',
+          toolCallInstanceId: 'inst-q-rotated',
           question: `which ${secret}?`,
           options: [`opt ${secret}`],
           optionIds: ['oid-9'],
@@ -465,9 +488,9 @@ describe('pending interaction rehydration', () => {
       expect(pending.questions[0]!.question).not.toContain(secret);
       expect(pending.questions[0]!.options?.[0]).not.toContain(secret);
       expect(pending.questions[0]!.optionIds).toEqual(['oid-9']);
-      expect(registry.answerQuestion('q-rotated', 'label', 'oid-9', [], sessionId)).toBe(
-        'resolved',
-      );
+      expect(
+        registry.answerQuestion(sessionId, 'q-rotated', 'int-q-rotated', 'label', 'oid-9', []),
+      ).toBe('resolved');
       await expect(promise).resolves.toBe(`opt ${secret}`);
     } finally {
       registry.finish(sessionId, 'completed');

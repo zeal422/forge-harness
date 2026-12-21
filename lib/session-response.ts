@@ -6,8 +6,8 @@ import type {
   SessionSummary,
 } from './types';
 import { isVercelDeployment } from './deploy-target';
-import { redactStoredToolCall } from './agent/run-secrets';
-import { redactText } from './security/redact';
+import { redactContextSummaryContent, redactStoredToolCall } from './agent/run-secrets';
+import { redactIncompleteCredentialTail, redactText } from './security/redact';
 
 /**
  * Closed-budget session serialization for Vercel mode. The platform caps
@@ -160,12 +160,13 @@ export function sessionWrapperOverheadBytes(
 }
 
 /**
- * Redacts stored title, system prompt, todos, context-summary contents,
+ * Redacts stored title, system prompt, todos, every message body,
  * `meta.error` strings, and tool calls on targeted shallow copies.
- * Tool-call rows always copy through the shared helper; unchanged todos,
- * images, ordinary bodies, and other subtrees stay shared by reference,
- * and the input detail is never mutated. This walk touches only in-scope
- * strings, never whole-message bodies or image data.
+ * Assistant and `<context-summary>` bodies additionally get the opt-in
+ * incomplete-tail guard; ordinary user/system bodies only standard
+ * redaction. Stored rows are never mutated by read copies, and the
+ * ordinary `read_file` exemption stays inside `redactStoredToolCall`.
+ * Unchanged messages keep their object identity.
  */
 export function redactedSessionCopy(
   detail: SessionDetail,
@@ -182,8 +183,10 @@ export function redactedSessionCopy(
     }),
     messages: detail.messages.map((message) => {
       const content = message.content.startsWith('<context-summary>')
-        ? redactText(message.content, { secrets })
-        : message.content;
+        ? redactContextSummaryContent(message.content, secrets)
+        : message.role === 'assistant'
+          ? redactIncompleteCredentialTail(redactText(message.content, { secrets }), secrets)
+          : redactText(message.content, { secrets });
       const redactedError =
         message.meta.error === undefined ? undefined : redactText(message.meta.error, { secrets });
       const meta =

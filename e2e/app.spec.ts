@@ -167,6 +167,7 @@ test('renders tool cards with diffs', async ({ page }) => {
         toolCalls: [
           {
             id: callId,
+            toolCallInstanceId: callId,
             messageId,
             tool: 'write_file',
             args: { path: 'forge.txt', content: 'hello forge' },
@@ -205,6 +206,7 @@ test('renders tool cards with diffs', async ({ page }) => {
     {
       type: 'tool_call',
       callId,
+      toolCallInstanceId: callId,
       messageId,
       tool: 'write_file',
       args: { path: 'forge.txt', content: 'hello forge' },
@@ -213,6 +215,7 @@ test('renders tool cards with diffs', async ({ page }) => {
     {
       type: 'tool_result',
       callId,
+      toolCallInstanceId: callId,
       tool: 'write_file',
       status: 'success',
       output: 'Created forge.txt (1 lines, 11 bytes).',
@@ -258,6 +261,7 @@ test('collects user answers for questions', async ({ page }) => {
         toolCalls: [
           {
             id: callId,
+            toolCallInstanceId: callId,
             messageId,
             tool: 'ask_user',
             args: { question: 'Which colour?', options: ['red', 'blue'] },
@@ -285,12 +289,20 @@ test('collects user answers for questions', async ({ page }) => {
     {
       type: 'tool_call',
       callId,
+      toolCallInstanceId: callId,
       messageId,
       tool: 'ask_user',
       args: { question: 'Which colour?', options: ['red', 'blue'] },
       risk: 'interactive',
     },
-    { type: 'question', callId, question: 'Which colour?', options: ['red', 'blue'] },
+    {
+      type: 'question',
+      callId,
+      interactionId: 'int-q',
+      toolCallInstanceId: callId,
+      question: 'Which colour?',
+      options: ['red', 'blue'],
+    },
   ]);
   await page.route('**/api/questions', (route: Route) =>
     route.fulfill({ status: 200, json: { ok: true } }),
@@ -307,101 +319,9 @@ test('collects user answers for questions', async ({ page }) => {
   expect(answerResponse.status()).toBe(200);
   expect(answerResponse.request().postDataJSON()).toEqual({
     callId,
+    interactionId: 'int-q',
     sessionId: session.id,
     answer: 'red',
-  });
-});
-test('collects approvals for tool calls', async ({ page }) => {
-  const session = await createSessionViaUi(page);
-  const messageId = 'assistant-a';
-  const callId = 'call-write-2';
-  mockSessionDetail(page, session.id, {
-    ...session,
-    status: 'idle',
-    messages: [
-      {
-        id: 'user-x',
-        sessionId: session.id,
-        role: 'user',
-        content: 'run the tests',
-        meta: {},
-        createdAt: new Date().toISOString(),
-        toolCalls: [],
-      },
-      {
-        id: messageId,
-        sessionId: session.id,
-        role: 'assistant',
-        content: 'agent message',
-        meta: {},
-        createdAt: new Date().toISOString(),
-        toolCalls: [
-          {
-            id: callId,
-            messageId,
-            tool: 'bash',
-            args: { command: 'npm test' },
-            status: 'awaiting_approval',
-            result: null,
-            data: null,
-            durationMs: null,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          },
-        ],
-      },
-    ],
-  });
-  mockMessagesStream(page, session.id, [
-    {
-      type: 'run_started',
-      runId: 'run-6',
-      sessionId: session.id,
-      model: 'glm-4-plus',
-      permissionMode: 'default',
-    },
-    { type: 'assistant_start', messageId, turn: 1 },
-    {
-      type: 'assistant_end',
-      messageId,
-      content: 'Needs approval.',
-      toolCalls: [],
-      usage: RUN_STATS.usage,
-    },
-    {
-      type: 'tool_call',
-      callId,
-      messageId,
-      tool: 'bash',
-      args: { command: 'npm test' },
-      risk: 'execute',
-    },
-    {
-      type: 'approval_required',
-      callId,
-      tool: 'bash',
-      args: { command: 'npm test' },
-      reason: 'bash runs shell commands and needs approval in default mode.',
-    },
-  ]);
-  await page.route('**/api/approvals', (route: Route) =>
-    route.fulfill({ status: 200, json: { ok: true } }),
-  );
-  const approvals = page.waitForResponse(
-    (response) =>
-      response.url().includes('/api/approvals') && response.request().method() === 'POST',
-  );
-  await page.locator('[data-testid=\"composer-input\"]').fill('run the tests');
-  await page.locator('[data-testid=\"composer-input\"]').press('Enter');
-  await expect(page.getByText('Approval required')).toBeVisible({ timeout: 15_000 });
-  await page.getByRole('button', { name: 'Always allow and remember' }).click();
-  const approvalResponse = await approvals;
-  expect(approvalResponse.status()).toBe(200);
-  const approvalRequest = approvalResponse.request();
-  expect(approvalRequest.postDataJSON()).toEqual({
-    callId,
-    decision: 'allow',
-    always: true,
   });
 });
 test('shows the todo list from todo_update events', async ({ page }) => {

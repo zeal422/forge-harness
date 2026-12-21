@@ -1,5 +1,5 @@
 import type { SessionDetail } from '@/lib/types';
-import { promptPersistedInSettled } from '@/lib/client/prompt-persistence';
+import { promptPersistedInSettled, type PriorLocalPrompt } from '@/lib/client/prompt-persistence';
 
 /**
  * One deferred verdict watch: a submission whose persistence verdict is
@@ -12,7 +12,14 @@ export interface DeferredWatch {
   submissionId: string;
   content: string;
   imageData: string[];
-  evidence?: { baseCount: number; priorOccurrences?: number; anchorId?: string | null };
+  evidence?: {
+    baseCount: number;
+    priorOccurrences?: number;
+    anchorId?: string | null;
+    priorEvidenceIds?: string[];
+    priorServerOccurrences?: number;
+    priorLocalPrompts?: PriorLocalPrompt[];
+  };
   settle: (persisted: boolean) => void;
   ticks: number;
   lastMessages: SessionDetail['messages'] | null;
@@ -39,6 +46,9 @@ export function judgeDeferredWatch(
       baseCount: watch.evidence?.baseCount ?? 0,
       priorOccurrences: watch.evidence?.priorOccurrences,
       anchorId: watch.evidence?.anchorId,
+      priorEvidenceIds: watch.evidence?.priorEvidenceIds,
+      priorServerOccurrences: watch.evidence?.priorServerOccurrences,
+      priorLocalPrompts: watch.evidence?.priorLocalPrompts,
     })
   );
 }

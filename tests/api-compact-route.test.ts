@@ -11,6 +11,7 @@ const mockState = vi.hoisted(() => ({
     overBudget: null as boolean | null,
     maxChars: 160_000,
     summary: null as string | null,
+    summarySource: null as 'model' | 'fallback' | null,
   },
 }));
 
@@ -42,6 +43,7 @@ beforeEach(() => {
     overBudget: null,
     maxChars: 160_000,
     summary: null,
+    summarySource: null,
   };
 });
 
@@ -55,6 +57,7 @@ describe('compact route running contract', () => {
       charsAfter: null,
       overBudget: null,
       maxChars: 160_000,
+      summarySource: null,
     });
   });
 
@@ -69,6 +72,7 @@ describe('compact route running contract', () => {
       overBudget: true,
       maxChars: 160_000,
       summary: null,
+      summarySource: null,
     };
     const res = await compactRequest();
     expect(res.status).toBe(200);
@@ -96,5 +100,26 @@ describe('compact route running contract', () => {
     const failed = await compactRequest();
     expect(failed.status).toBe(500);
     await expect(failed.json()).resolves.toMatchObject({ error: 'factory down' });
+  });
+  it('serializes summarySource on success results', async () => {
+    mockState.result = {
+      ok: true,
+      reason: 'compacted',
+      droppedMessages: 3,
+      droppedToolCalls: 1,
+      charsBefore: 5000,
+      charsAfter: 1000,
+      overBudget: false,
+      maxChars: 160_000,
+      summary:
+        'Older context omitted (3 messages, ~4k chars). Ask the user if earlier details are needed.',
+      summarySource: 'fallback',
+    };
+    const res = await compactRequest();
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({
+      ok: true,
+      summarySource: 'fallback',
+    });
   });
 });

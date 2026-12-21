@@ -1,25 +1,13 @@
 'use client';
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  type Dispatch,
-  type MutableRefObject,
-  type SetStateAction,
-} from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import { consumeSse } from '@/lib/client/sse';
 import { localId } from '@/lib/client/hooks';
-import type { ChatMessage, PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
+import type { SessionDetail } from '@/lib/types';
 import { IDLE_RUN } from '@/lib/client/types';
 import { promptEvidenceAtSend } from '@/lib/client/prompt-persistence';
-import {
-  rejectedRunState,
-  submissionPersisted,
-  takeRunProof,
-  type RunUiState,
-} from '@/lib/client/run-events';
+import { rejectedRunState, submissionPersisted, takeRunProof } from '@/lib/client/run-events';
 import { composerImagesToMeta, nowIso } from '@/lib/client/transcript';
 import { useResyncAfterRun } from './use-resync-after-run';
 import { useRunSteering } from './use-run-steering';
@@ -27,50 +15,8 @@ import { useRunStop } from './use-run-stop';
 import { useStreamEvents } from './use-stream-events';
 import type { ComposerImage } from '../composer';
 
-export interface RunStreamDeps {
-  sessionId: string | null;
-  running: boolean;
-  runGenerationRef: MutableRefObject<number>;
-  messageCount: number;
-  creatingRef: MutableRefObject<boolean>;
-  model: string;
-  providerId: string;
-  mode: PermissionMode;
-  setMode: (mode: PermissionMode) => void;
-  setSessionId: (id: string | null) => void;
-  setSession: Dispatch<SetStateAction<SessionDetail | null>>;
-  setSessions: (updater: (previous: SessionSummary[]) => SessionSummary[]) => void;
-  setUi: Dispatch<SetStateAction<RunUiState>>;
-  activeSessionRef: MutableRefObject<string | null>;
-  runStreamController: MutableRefObject<AbortController | null>;
-  showToast: (message: string) => void;
-  onSteerFailed: (sessionId: string, content: string) => void;
-  /** Verdict for a send; true when a pending restore record consumed it. */
-  onForeignVerdict?: (
-    sessionId: string | null,
-    persisted: boolean,
-    submissionId?: string,
-  ) => boolean;
-  startRunPolling: (id: string) => void;
-  clearRunPolling: () => void;
-  watchDeferredVerdict: (
-    id: string,
-    submissionId: string,
-    content: string,
-    imageData: string[],
-    settle: (persisted: boolean) => void,
-    evidence?: { baseCount: number; priorOccurrences?: number; anchorId?: string | null },
-    options?: { dormant?: boolean; streamGeneration?: number },
-  ) => void;
-  activateDeferredVerdicts: (id: string, streamGeneration?: number) => void;
-  deliverDetailToWatches: (
-    id: string,
-    detail: SessionDetail,
-    generations?: ReadonlySet<number>,
-  ) => void;
-  messagesRef: MutableRefObject<ChatMessage[]>;
-  deletedIdsRef?: MutableRefObject<Set<string>>;
-}
+import type { RunStreamDeps } from './run-stream-types';
+export type { RunStreamDeps } from './run-stream-types';
 /** Owns the SSE lifecycle: event application, send, steering, stop and resync. */
 export function useRunStream({
   sessionId,
@@ -80,13 +26,24 @@ export function useRunStream({
   model,
   providerId,
   mode,
-  setMode,
+  settleMode,
+  recordRunStart,
+  revertRunStart,
+  seedFromSession,
+  reconcileServerSession,
+  reconcileServerSessions,
+  getModeVersion,
+  snapshotModeVersions,
+  snapshotSessionIds,
   setSessionId,
   setSession,
   setSessions,
   setUi,
   activeSessionRef,
   runStreamController,
+  streamIntake,
+  clearStreamIntake,
+  pendingRevisionRef,
   showToast,
   onSteerFailed,
   onForeignVerdict,
@@ -126,6 +83,8 @@ export function useRunStream({
     abortStream,
     setUi,
     showToast,
+    streamIntake,
+    pendingRevisionRef,
   });
   const resyncAfterRun = useResyncAfterRun({
     activeSessionRef,
@@ -136,6 +95,13 @@ export function useRunStream({
     setUi,
     startRunPolling,
     deletedIdsRef,
+    clearStreamIntake,
+    pendingRevisionRef,
+    reconcileServerSession,
+    reconcileServerSessions,
+    getModeVersion,
+    snapshotModeVersions,
+    snapshotSessionIds,
   });
   const { steer, abortSteer } = useRunSteering({
     sessionId,
@@ -156,6 +122,8 @@ export function useRunStream({
     onSteerFailed,
     setUi,
     showToast,
+    clearStreamIntake,
+    pendingRevisionRef,
   });
   const sendMessage = useCallback(
     async (content: string, images: ComposerImage[] = [], submissionId?: string) => {
@@ -170,6 +138,8 @@ export function useRunStream({
         await steer(content, submissionId);
         return;
       }
+      clearStreamIntake();
+      pendingRevisionRef.current += 1;
       const sendSeq = ++sendSeqRef.current;
       // Send-time evidence (anchor + prior identical count) from the
       // pre-append transcript; a just-created session starts empty.
@@ -179,6 +149,7 @@ export function useRunStream({
         images.map((image) => image.data),
       );
       let activeId = sessionId;
+      let createdHere = false;
       let effectiveMode = mode;
       let baseCount = messageCountRef.current;
       if (!activeId) {
@@ -189,15 +160,23 @@ export function useRunStream({
             body: JSON.stringify({ model, providerId, permissionMode: mode }),
           });
           activeId = created.id;
+          createdHere = true;
           effectiveMode = created.permissionMode;
-          setMode(effectiveMode);
-          setSessions((previous) => [created, ...previous]);
+          const displayMode = seedFromSession(created, { activate: true });
+          const displayedCreated = { ...created, permissionMode: displayMode };
+          setSessions((previous) => [displayedCreated, ...previous]);
           setSessionId(created.id);
           activeSessionRef.current = created.id;
-          setSession(created);
+          setSession(displayedCreated);
           setUi((previous) => ({ ...previous, messages: [], todos: [] }));
           baseCount = 0;
-          sendEvidence = { priorOccurrences: 0, anchorId: null };
+          sendEvidence = {
+            priorOccurrences: 0,
+            anchorId: null,
+            priorEvidenceIds: [],
+            priorServerOccurrences: 0,
+            priorLocalPrompts: [],
+          };
         } catch (error) {
           showToast(error instanceof Error ? error.message : 'Failed to create session.');
           setUi((previous) => ({
@@ -219,68 +198,89 @@ export function useRunStream({
         }
       }
       const runSessionId = activeId;
+      // Capture the target session before awaiting the mode queue; after
+      // resuming, optimistic visible writes apply only while it is still
+      // the active session (the POST still goes to the captured id).
+      if (!createdHere) effectiveMode = await settleMode(runSessionId);
+      if (sendSeqRef.current !== sendSeq) {
+        // Stop or a newer send superseded this submission while the mode
+        // queue settled: never POST from a stopped generation.
+        if (submissionId) onForeignVerdict?.(runSessionId, false, submissionId);
+        return;
+      }
       const mainSendSeq = (runProofRef.current.seqs.get(runSessionId) ?? 0) + 1;
       runProofRef.current.seqs.set(runSessionId, mainSendSeq);
       const timestamp = nowIso();
       const optimisticId = localId();
-      setUi((previous) => ({
-        ...previous,
-        messages: [
-          ...previous.messages,
-          {
-            id: optimisticId,
-            sessionId: runSessionId,
-            role: 'user',
-            content,
-            meta: images.length > 0 ? { images: composerImagesToMeta(images) } : {},
-            createdAt: timestamp,
-            toolCalls: [],
+      const overlayVersion = recordRunStart(runSessionId, effectiveMode);
+      const stillActive = activeSessionRef.current === runSessionId;
+      if (stillActive)
+        setUi((previous) => ({
+          ...previous,
+          messages: [
+            ...previous.messages,
+            {
+              id: optimisticId,
+              sessionId: runSessionId,
+              role: 'user',
+              content,
+              meta: images.length > 0 ? { images: composerImagesToMeta(images) } : {},
+              createdAt: timestamp,
+              toolCalls: [],
+            },
+          ],
+          run: {
+            ...IDLE_RUN,
+            status: 'running',
+            errorAttempt: previous.run.errorAttempt,
+            pendingUserIndex: previous.messages.length,
+            pendingAnchorId: sendEvidence.anchorId,
+            pendingPriorOccurrences: sendEvidence.priorOccurrences,
+            pendingPriorEvidenceIds: sendEvidence.priorEvidenceIds,
+            pendingPriorServerOccurrences: sendEvidence.priorServerOccurrences,
+            pendingPriorLocalPrompts: sendEvidence.priorLocalPrompts,
+            submissionId: submissionId ?? null,
           },
-        ],
-        run: {
-          ...IDLE_RUN,
-          status: 'running',
-          errorAttempt: previous.run.errorAttempt,
-          pendingUserIndex: previous.messages.length,
-          pendingAnchorId: sendEvidence.anchorId,
-          pendingPriorOccurrences: sendEvidence.priorOccurrences,
-          submissionId: submissionId ?? null,
-        },
-        approvals: {},
-        questions: {},
-        subagentLogs: {},
-      }));
-      setSession((previous) =>
-        previous
-          ? {
-              ...previous,
-              title: previous.title === 'New session' ? content.slice(0, 64) : previous.title,
-              model,
-              providerId,
-              permissionMode: effectiveMode,
-            }
-          : previous,
-      );
-      setSessions((previous) =>
-        previous.map((item) =>
-          item.id === runSessionId
+          approvals: {},
+          questions: {},
+          subagentLogs: {},
+          setupLogs: [],
+        }));
+      if (stillActive)
+        setSession((previous) =>
+          previous && previous.id === runSessionId
             ? {
-                ...item,
-                title: item.title === 'New session' ? content.slice(0, 64) : item.title,
+                ...previous,
+                title: previous.title === 'New session' ? content.slice(0, 64) : previous.title,
                 model,
                 providerId,
-                permissionMode: effectiveMode,
               }
-            : item,
-        ),
-      );
-      clearRunPolling();
+            : previous,
+        );
+      if (stillActive)
+        setSessions((previous) =>
+          previous.map((item) =>
+            item.id === runSessionId
+              ? {
+                  ...item,
+                  title: item.title === 'New session' ? content.slice(0, 64) : item.title,
+                  model,
+                  providerId,
+                }
+              : item,
+          ),
+        );
       const controller = new AbortController();
-      runStreamController.current?.abort();
-      runStreamController.current = controller;
-      // A non-2xx response is a definitive refusal by the server before
-      // any stream started. It must not be treated like a lost stream:
-      // resync/polling preserve the rejection instead of rejoining.
+      if (stillActive) {
+        // Ownership rechecked after the settleMode await: a session
+        // switch during the wait must not lose the new session's poller
+        // or stream controller to this detached send.
+        clearRunPolling();
+        runStreamController.current?.abort();
+        runStreamController.current = controller;
+      }
+      // A non-2xx response is a definitive refusal before any stream:
+      // resync/polling preserve it instead of rejoining.
       let definitiveRejection = false;
       try {
         const response = await fetch(`/api/sessions/${runSessionId}/messages`, {
@@ -306,6 +306,7 @@ export function useRunStream({
           controller.signal,
         );
       } catch (error) {
+        if (definitiveRejection) revertRunStart(runSessionId, overlayVersion);
         if (
           (error as Error).name !== 'AbortError' &&
           activeSessionRef.current === runSessionId &&
@@ -313,17 +314,18 @@ export function useRunStream({
         ) {
           setUi((previous) => ({
             ...previous,
+            // Rejected sends never persisted: drop the optimistic copy.
+            ...(definitiveRejection
+              ? { messages: previous.messages.filter((m) => m.id !== optimisticId) }
+              : {}),
             run: {
               ...previous.run,
               status: 'error',
               error: error instanceof Error ? error.message : 'The run failed.',
               errorAttempt: (previous.run.errorAttempt ?? 0) + 1,
-              // Definitive refusals carry their verdict with them: the
-              // submission settles by id in the finally below, and
-              // resync must not rejoin a still-running snapshot or
-              // rewrite this to completed. errorPersisted deliberately
-              // stays unset here so the restore effect does not restore
-              // before queued-record sequencing in the finally.
+              // Definitive refusals carry their verdict: the submission
+              // settles by id in the finally, and errorPersisted stays
+              // unset so restore waits for queued-record sequencing.
               ...(definitiveRejection
                 ? {
                     errorDefinitive: true,
@@ -406,10 +408,15 @@ export function useRunStream({
       messagesRef,
       startRunPolling,
       watchDeferredVerdict,
+      clearStreamIntake,
+      pendingRevisionRef,
       steer,
       sessionId,
       setSession,
-      setMode,
+      settleMode,
+      recordRunStart,
+      revertRunStart,
+      seedFromSession,
       setSessionId,
       setSessions,
       setUi,
@@ -432,6 +439,10 @@ export function useRunStream({
     },
     setSession,
     setUi,
+    clearStreamIntake,
+    pendingRevisionRef,
+    reconcileServerSession,
+    getModeVersion,
   });
   return { handleEvent, resyncAfterRun, sendMessage, stop };
 }

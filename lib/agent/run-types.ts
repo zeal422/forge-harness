@@ -36,10 +36,12 @@ export interface RunDeps {
   requestApproval: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>;
   askUser: (
     question: string,
-    options?: string[],
-    callId?: string,
-    optionIds?: string[],
-    displayOptions?: string[],
+    options: string[] | undefined,
+    callId: string,
+    optionIds: string[] | undefined,
+    displayOptions: string[] | undefined,
+    interactionId: string,
+    toolCallInstanceId: string | undefined,
   ) => Promise<string>;
   maxTurns?: number;
   toolTimeoutMs?: number;

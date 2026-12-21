@@ -2,8 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { AppConfig } from '@/lib/client/types';
-import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
-import { estimateCharsToTokens } from '@/lib/utils';
+import type { SessionDetail, SessionSummary } from '@/lib/types';
 import { INITIAL_RUN_UI, type RunUiState } from '@/lib/client/run-events';
 import { ChatView } from './chat-view';
 import { Composer } from './composer';
@@ -22,7 +21,11 @@ import { TopBar } from './app-shell/top-bar';
 import { useRunPolling } from './app-shell/use-run-polling';
 import { useBootLoader } from './app-shell/use-boot-loader';
 import { useRunStream } from './app-shell/use-run-stream';
+import { useStreamIntakeState } from './app-shell/use-stream-events';
+import { useNewSessionShortcut } from './app-shell/use-new-session-shortcut';
 import { useSessionActions } from './app-shell/use-session-actions';
+import { useSessionMode } from './app-shell/use-session-mode';
+import { useContextInfo } from './app-shell/use-context-info';
 export function AppShell() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -35,7 +38,6 @@ export function AppShell() {
   }, [ui.messages]);
   const [providerId, setProviderId] = useState('zai');
   const [model, setModel] = useState('glm-4-plus');
-  const [mode, setMode] = useState<PermissionMode>('default');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = sessionId ?? 'new';
   const draft = drafts[draftKey] ?? '';
@@ -64,9 +66,32 @@ export function AppShell() {
   const [bootAttempt, setBootAttempt] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const runStreamController = useRef<AbortController | null>(null);
+  const { streamIntake, clearStreamIntake } = useStreamIntakeState();
   const activeSessionRef = useRef<string | null>(null);
-  const allowedModesRef = useRef<PermissionMode[] | null>(null);
   const runGenerationRef = useRef(0);
+  const pendingRevisionRef = useRef(0);
+  const {
+    mode,
+    changeMode,
+    settleMode,
+    seedFromSession,
+    recordRunStart,
+    revertRunStart,
+    reconcileServerSession,
+    reconcileServerSessions,
+    clampToAllowedModes,
+    getModeVersion,
+    snapshotModeVersions,
+    snapshotSessionIds,
+  } = useSessionMode({
+    activeSessionRef,
+    session,
+    sessions,
+    setSession,
+    setSessions,
+    showToast: setToast,
+  });
+  const contextInfo = useContextInfo({ session, model, providerId, config });
   const {
     startRunPolling,
     clearRunPolling,
@@ -77,6 +102,9 @@ export function AppShell() {
   } = useRunPolling({
     activeSessionRef,
     runGenerationRef,
+    pendingRevisionRef,
+    reconcileServerSession,
+    snapshotModeVersions,
     setSession,
     setSessions,
     setUi,
@@ -108,16 +136,22 @@ export function AppShell() {
     setUi,
     setProviderId,
     setModel,
-    setMode,
     activeSessionRef,
     confirmLeave,
     resetDiscardConfirmation,
     runGenerationRef,
-    allowedModesRef,
+    reconcileServerSession,
+    reconcileServerSessions,
+    seedFromSession,
+    getModeVersion,
+    snapshotModeVersions,
+    snapshotSessionIds,
     creatingRef: creatingSessionRef,
     showToast: setToast,
     startRunPolling,
     clearRunPolling,
+    clearStreamIntake,
+    pendingRevisionRef,
   });
   const {
     images: scopedImages,
@@ -144,13 +178,24 @@ export function AppShell() {
     model,
     providerId,
     mode,
-    setMode,
+    settleMode,
+    recordRunStart,
+    revertRunStart,
+    seedFromSession,
+    reconcileServerSession,
+    reconcileServerSessions,
+    getModeVersion,
+    snapshotModeVersions,
+    snapshotSessionIds,
     setSessionId,
     setSession,
     setSessions,
     setUi,
     activeSessionRef,
     runStreamController,
+    streamIntake,
+    clearStreamIntake,
+    pendingRevisionRef,
     showToast: setToast,
     onSteerFailed: (id, content) => {
       if (deletedIdsRef.current.has(id)) return;
@@ -177,20 +222,17 @@ export function AppShell() {
     const timer = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(timer);
   }, [toast]);
-  const syncModeToConfig = useCallback((modes: PermissionMode[]) => {
-    allowedModesRef.current = modes;
-    setMode((previous) => (modes.includes(previous) ? previous : (modes[0] ?? previous)));
-  }, []);
   const refreshConfig = useCallback(async () => {
     const appConfig = await apiFetch<AppConfig>('/api/config');
     setConfig(appConfig);
-    syncModeToConfig(appConfig.permissionModes);
+    clampToAllowedModes(appConfig.permissionModes);
     return appConfig;
-  }, [syncModeToConfig]);
+  }, [clampToAllowedModes]);
   useBootLoader({
     bootAttempt,
     loadSession,
-    syncModeToConfig,
+    syncModeToConfig: clampToAllowedModes,
+    reconcileServerSessions,
     setConfig,
     setProviderId,
     setModel,
@@ -237,29 +279,14 @@ export function AppShell() {
     onForeignVerdict,
     runGenerationRef,
     stop,
-    setMode,
+    changeMode,
     setModel,
     setProviderId,
     resyncAfterRun,
     setUi,
     showToast: (message: string) => setToast(message),
   });
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        const target = event.target as HTMLElement | null;
-        const typing =
-          target instanceof HTMLInputElement ||
-          target instanceof HTMLTextAreaElement ||
-          target?.isContentEditable;
-        if (typing || showProviders) return;
-        event.preventDefault();
-        void handleNewSession();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleNewSession, showProviders]);
+  useNewSessionShortcut({ handleNewSession, showProviders });
   if (!config) {
     return (
       <BootScreen
@@ -277,30 +304,6 @@ export function AppShell() {
   const running = ui.run.status === 'running';
   const activeProvider = config.providers.find((item) => item.id === providerId);
   const models = activeProvider?.models ?? [{ id: model, label: model }];
-  const contextChars =
-    (session?.systemPrompt?.length ?? 0) +
-    (session?.messages ?? []).reduce(
-      (sum, message) =>
-        sum +
-        message.content.length +
-        message.toolCalls.reduce(
-          (callSum, call) =>
-            callSum +
-            (call.result?.length ?? 0) +
-            (typeof call.data === 'string' ? call.data.length : 0),
-          0,
-        ),
-      0,
-    );
-  const contextInfo = session
-    ? {
-        estimatedTokens: estimateCharsToTokens(contextChars),
-        limitTokens:
-          models.find((item) => item.id === model)?.contextWindow ??
-          activeProvider?.models.find((item) => item.id === model)?.contextWindow ??
-          null,
-      }
-    : null;
   const sidebar = (
     <Sidebar
       sessions={sessions}
@@ -340,7 +343,6 @@ export function AppShell() {
         rightPanel={mobilePanel === 'right' ? rightPanel : null}
       />
       <main className="flex min-w-0 flex-1 flex-col">
-        {/* Screen-reader-only level-one heading, stable across session states. */}
         <h1 className="sr-only">Forge coding harness</h1>
         <TopBar
           title={session?.title ?? (sessionLoadError ? 'Failed to load session' : 'New session')}
@@ -413,7 +415,9 @@ export function AppShell() {
           models={models}
           onModelChange={setModel}
           mode={mode}
-          onModeChange={setMode}
+          onModeChange={(next) => {
+            void changeMode(next);
+          }}
           contextInfo={contextInfo}
           permissionModes={config.permissionModes}
           messageBodyLimitBytes={config.messageBodyLimitBytes}

@@ -29,8 +29,16 @@ export interface ChatViewProps {
     decision: 'allow' | 'deny',
     always?: boolean,
     comment?: string,
+    interactionId?: string,
+    toolCallInstanceId?: string,
   ) => Promise<void>;
-  onAnswer: (callId: string, answer: string, optionId?: string) => Promise<void>;
+  onAnswer: (
+    callId: string,
+    answer: string,
+    optionId?: string,
+    interactionId?: string,
+    toolCallInstanceId?: string,
+  ) => Promise<void>;
   onSuggestion: (text: string) => void;
   /** Rewind handler; null when unavailable (no session / running). */
   onRewind?:
@@ -63,7 +71,9 @@ export function ChatView({
 
   const orphanApprovals = Object.values(approvals).filter(
     (approval) =>
-      !messages.some((message) => message.toolCalls.some((call) => call.id === approval.callId)),
+      !messages.some((message) =>
+        message.toolCalls.some((call) => call.toolCallInstanceId === approval.toolCallInstanceId),
+      ),
   );
 
   const onScroll = () => {
@@ -142,11 +152,21 @@ export function ChatView({
       >
         <div className="mx-auto w-full max-w-4xl space-y-7 px-4 py-6">
           {orphanApprovals.map((approval) => (
-            <div key={approval.callId} className="border-warn/30 bg-surface rounded-lg border">
+            <div
+              key={approval.toolCallInstanceId}
+              className="border-warn/30 bg-surface rounded-lg border"
+            >
               <ApprovalInline
                 approval={approval}
                 onDecide={(decision, always, comment) =>
-                  onApprove(approval.callId, decision, always, comment)
+                  onApprove(
+                    approval.callId,
+                    decision,
+                    always,
+                    comment,
+                    approval.interactionId,
+                    approval.toolCallInstanceId,
+                  )
                 }
               />
             </div>

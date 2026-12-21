@@ -53,18 +53,26 @@ export function patchMessage(
   return messages;
 }
 
+/**
+ * Patches only the record with the matching durable instance id, so a
+ * reused provider callId never patches a newer same-session card.
+ */
 export function patchToolCall(
   messages: ChatMessage[],
-  callId: string,
+  toolCallInstanceId: string,
   updater: (call: ToolCallRecord) => ToolCallRecord,
 ): ChatMessage[] {
   let changed = false;
   const next = messages.map((message) => {
-    if (!message.toolCalls.some((call) => call.id === callId)) return message;
+    if (!message.toolCalls.some((call) => call.toolCallInstanceId === toolCallInstanceId)) {
+      return message;
+    }
     changed = true;
     return {
       ...message,
-      toolCalls: message.toolCalls.map((call) => (call.id === callId ? updater(call) : call)),
+      toolCalls: message.toolCalls.map((call) =>
+        call.toolCallInstanceId === toolCallInstanceId ? updater(call) : call,
+      ),
     };
   });
   return changed ? next : messages;
@@ -78,8 +86,12 @@ export function hydratePending(pending?: {
   questions: Record<string, QuestionRequest>;
 } {
   const approvals: Record<string, ApprovalRequest> = {};
-  for (const approval of pending?.approvals ?? []) approvals[approval.callId] = approval;
+  for (const approval of pending?.approvals ?? []) {
+    approvals[approval.toolCallInstanceId] = approval;
+  }
   const questions: Record<string, QuestionRequest> = {};
-  for (const question of pending?.questions ?? []) questions[question.callId] = question;
+  for (const question of pending?.questions ?? []) {
+    questions[question.toolCallInstanceId] = question;
+  }
   return { approvals, questions };
 }

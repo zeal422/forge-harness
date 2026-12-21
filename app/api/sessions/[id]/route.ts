@@ -54,6 +54,14 @@ export async function PATCH(req: Request, context: RouteContext) {
   if (parsed.data.providerId && !getProviderPreset(parsed.data.providerId)) {
     return apiError('Unknown providerId.', 400);
   }
+  // Original-field active-run guard, checked before Vercel coercion can
+  // insert an `auto` the caller never supplied: explicit mode PATCHes
+  // during a run are rejected in this process's registry, while
+  // title/model/provider/prompt-only PATCHes proceed on every deployment.
+  const permissionModeSupplied = parsed.data.permissionMode !== undefined;
+  if (permissionModeSupplied && isSessionRunning(id)) {
+    return apiError('Permission mode cannot be changed while a run is active.', 409);
+  }
   // Vercel mode is auto-only: a PATCH must not persist a mode the run-start
   // gate will then refuse on the next send.
   if (isVercelDeployment()) parsed.data.permissionMode = 'auto';
@@ -72,6 +80,17 @@ export async function DELETE(req: Request, context: RouteContext) {
   for (let waited = 0; waited < 30; waited += 1) {
     if (!isSessionRunning(id)) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  // Guarded delete: never remove the row or workspace under a run that
+  // has not terminated on this instance (local registry, or a fresh
+  // persisted running claim reconciled through the Vercel age rule).
+  if (isSessionRunning(id)) {
+    return apiError('The session run is still stopping. Try again after it finishes.', 409);
+  }
+  const observed = getStore().getSession(id);
+  if (!observed) return apiError('Session not found', 404);
+  if (reconcileStaleSessionRun(observed)) {
+    return apiError('The session run is still stopping. Try again after it finishes.', 409);
   }
   const deleted = getStore().deleteSession(id);
   if (!deleted) return apiError('Session not found', 404);

@@ -10,8 +10,9 @@ export const maxDuration = 300;
 // after ID lookup. `optionId` passes through unknown so malformed IDs
 // fall back literally instead of failing validation.
 const schema = z.object({
+  sessionId: z.string().min(1),
   callId: z.string().min(1),
-  sessionId: z.string().min(1).optional(),
+  interactionId: z.string().min(1),
   answer: z.string().max(100_000),
   optionId: z.unknown().optional(),
 });
@@ -24,11 +25,12 @@ export async function POST(req: Request) {
   const parsed = validate(schema, body);
   if (!parsed.success) return apiError(parsed.error);
   const result = getRunRegistry().answerQuestion(
+    parsed.data.sessionId,
     parsed.data.callId,
+    parsed.data.interactionId,
     parsed.data.answer,
     parsed.data.optionId,
     collectGuardedSecrets(),
-    parsed.data.sessionId,
   );
   if (result === 'answer-too-long')
     return apiError(
@@ -39,6 +41,8 @@ export async function POST(req: Request) {
     return apiError(
       `No pending question matches this call.${isVercelDeployment() ? ' It may be pending on another instance.' : ''}`,
       404,
+      undefined,
+      isVercelDeployment() ? 'interaction-instance-ambiguous' : 'interaction-not-found',
     );
   return json({ ok: true });
 }

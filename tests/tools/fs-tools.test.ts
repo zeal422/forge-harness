@@ -13,6 +13,7 @@ function makeContext(): ToolContext {
   return {
     sessionId: 'test',
     callId: 'call',
+    toolCallInstanceId: 'call',
     workspace,
     dataDir: path.join(workspace, '.data'),
     signal: new AbortController().signal,

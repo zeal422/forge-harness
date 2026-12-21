@@ -10,7 +10,9 @@ import { redactText } from '@/lib/security/redact';
 export const maxDuration = 300;
 
 const schema = z.object({
+  sessionId: z.string().min(1),
   callId: z.string().min(1),
+  interactionId: z.string().min(1),
   decision: z.enum(['allow', 'deny']),
   always: z.boolean().optional(),
   /** Free-text note attached to the decision; fed back to the model. */
@@ -25,7 +27,11 @@ export async function POST(req: Request) {
   const parsed = validate(schema, body);
   if (!parsed.success) return apiError(parsed.error);
   const registry = getRunRegistry();
-  const pending = registry.getPendingApproval(parsed.data.callId);
+  const pending = registry.getPendingApproval(
+    parsed.data.sessionId,
+    parsed.data.callId,
+    parsed.data.interactionId,
+  );
   // The scoped rule is applied to the current run (and persisted for future
   // ones below), so "always allow" never widens to the bare tool mid-run.
   let proposal: PermissionRule | null = null;
@@ -41,7 +47,9 @@ export async function POST(req: Request) {
     }
   }
   const ok = registry.resolveApproval(
+    parsed.data.sessionId,
     parsed.data.callId,
+    parsed.data.interactionId,
     parsed.data.decision,
     parsed.data.always ?? false,
     parsed.data.comment?.trim() || undefined,
@@ -51,9 +59,12 @@ export async function POST(req: Request) {
     return apiError(
       `No pending approval matches this call.${isVercelDeployment() ? ' It may be pending on another instance.' : ''}`,
       404,
+      undefined,
+      isVercelDeployment() ? 'interaction-instance-ambiguous' : 'interaction-not-found',
     );
 
   let savedRule: string | null = null;
+  let ruleSaved = false;
   if (proposal) {
     // Persist and display are separate failures: a display-computation
     // throw must not be conflated with a failed save (and vice versa).
@@ -69,6 +80,7 @@ export async function POST(req: Request) {
         scope: 'project',
       });
       persisted = true;
+      ruleSaved = true;
     } catch {
       // Failed save: savedRule stays null below.
     }
@@ -91,5 +103,5 @@ export async function POST(req: Request) {
       }
     }
   }
-  return json({ ok: true, savedRule });
+  return json({ ok: true, savedRule, ruleSaved });
 }

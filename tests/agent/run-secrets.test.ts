@@ -3,6 +3,7 @@ import { HarnessStore } from '@/lib/db';
 import {
   collectGuardedSecrets,
   createRunSecretGetter,
+  maskUrlPasswordsDeep,
   redactStoredToolCall,
   redactToolArgs,
   resolveSecrets,
@@ -58,6 +59,7 @@ afterEach(() => {
 function toolCall(overrides: Partial<ToolCallRecord>): ToolCallRecord {
   return {
     id: 'c1',
+    toolCallInstanceId: 'c1',
     messageId: 'm1',
     tool: 'bash',
     args: {},
@@ -269,6 +271,21 @@ describe('redactStoredToolCall', () => {
     expect(JSON.stringify(redacted.data)).toContain(secret);
   });
 
+  it('preserves own __proto__ keys in exempt read_file data', () => {
+    const data = JSON.parse(
+      '{"__proto__":"https://user:secretpw@example.test/","path":"notes.txt"}',
+    ) as Record<string, unknown>;
+    const redacted = redactStoredToolCall(
+      toolCall({ tool: 'read_file', args: { path: 'notes.txt' }, result: 'ok', data }),
+      [],
+    );
+    expect(Object.hasOwn(redacted.data as Record<string, unknown>, '__proto__')).toBe(true);
+    expect(JSON.stringify(redacted.data)).toContain(
+      '"__proto__":"https://user:[redacted]@example.test/"',
+    );
+    expect(Object.getPrototypeOf(redacted.data)).toBe(Object.prototype);
+  });
+
   it('masks credential read_file results and generic assignments', () => {
     const redacted = redactStoredToolCall(
       toolCall({
@@ -351,6 +368,23 @@ describe('redactStoredToolCall', () => {
     expect(benign.result).toContain(secret);
   });
 
+  it('returns the original call object when nothing redacts', () => {
+    const clean = toolCall({
+      tool: 'bash',
+      args: { command: 'ls' },
+      result: 'ok',
+      data: { stdout: 'fine', list: [1, 2] },
+    });
+    expect(redactStoredToolCall(clean, [secret])).toBe(clean);
+    const cleanRead = toolCall({
+      tool: 'read_file',
+      args: { path: 'notes.txt' },
+      result: 'plain notes http://redis:6379',
+      data: { path: 'notes.txt', content: 'plain' },
+    });
+    expect(redactStoredToolCall(cleanRead, [secret])).toBe(cleanRead);
+  });
+
   it('passes null result and data through and never mutates the stored row', () => {
     const original = toolCall({
       tool: 'bash',
@@ -364,5 +398,53 @@ describe('redactStoredToolCall', () => {
     expect(JSON.stringify(redacted.args)).not.toContain(secret);
     expect(JSON.stringify(original.args)).toContain(secret);
     expect(redacted).not.toBe(original);
+  });
+  it('masks only complete URL passwords on exempt read_file copies, never tails', () => {
+    const original = toolCall({
+      tool: 'read_file',
+      args: { path: 'notes.txt' },
+      result: `see https://user:password@host and https://user:1234 and http://redis:6379 sk-test ${secret}`,
+      data: {
+        path: 'notes.txt',
+        content: 'file https://user:password@host note https://user:some-long-password',
+      },
+    });
+    const redacted = redactStoredToolCall(original, [secret]);
+    expect(redacted.result).toContain('https://user:[redacted]@host');
+    expect(redacted.result).not.toContain('user:password@');
+    // No tail rewriting on exempt content; configured-secret exemption stays.
+    expect(redacted.result).toContain('https://user:1234');
+    expect(redacted.result).toContain('http://redis:6379');
+    expect(redacted.result).toContain('sk-test');
+    expect(redacted.result).toContain(secret);
+    expect(JSON.stringify(redacted.data)).toContain('https://user:[redacted]@host');
+    expect(JSON.stringify(redacted.data)).toContain('https://user:some-long-password');
+    // Stored input row untouched.
+    expect(original.result).toContain('user:password@');
+  });
+});
+
+describe('maskUrlPasswordsDeep', () => {
+  it('masks URL passwords recursively and passes primitives through', () => {
+    expect(maskUrlPasswordsDeep(42)).toBe(42);
+    expect(maskUrlPasswordsDeep(null)).toBe(null);
+    expect(maskUrlPasswordsDeep(['https://user:password@host', 7])).toEqual([
+      'https://user:[redacted]@host',
+      7,
+    ]);
+    expect(maskUrlPasswordsDeep({ nested: { url: 'https://a:b@c' } })).toEqual({
+      nested: { url: 'https://a:[redacted]@c' },
+    });
+  });
+
+  it('preserves own __proto__ keys from untrusted JSON', () => {
+    const data = JSON.parse(
+      '{"__proto__":"https://user:secretpw@example.test/","path":"notes.txt"}',
+    ) as Record<string, unknown>;
+    const masked = maskUrlPasswordsDeep(data) as Record<string, unknown>;
+    expect(Object.hasOwn(masked, '__proto__')).toBe(true);
+    expect(masked.__proto__).toBe('https://user:[redacted]@example.test/');
+    expect(Object.getPrototypeOf(masked)).toBe(Object.prototype);
+    expect(JSON.stringify(masked)).toContain('"__proto__":"https://user:[redacted]@example.test/"');
   });
 });

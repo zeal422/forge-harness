@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +14,10 @@ let workspace: string;
 
 beforeEach(() => {
   workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-snap-'));
+});
+
+afterEach(() => {
+  fs.rmSync(workspace, { recursive: true, force: true });
 });
 
 function write(rel: string, content: string): void {

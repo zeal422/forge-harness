@@ -4,14 +4,14 @@ Forge is a full-stack LLM harness for coding tasks: a tool registry, a permissio
 
 ## Guides
 
-| Document                                    | Contents                                                                              |
-| ------------------------------------------- | ------------------------------------------------------------------------------------- |
-| [Architecture](./architecture.md)           | System diagram, the agent loop, the SSE event protocol, persistence model             |
-| [Tools](./tools.md)                         | The 12 built-in tools: arguments, risks, output shape and limits                      |
-| [Permissions & security](./permissions.md)  | Permission modes, approval flow, sandboxing and threat model                          |
-| [Providers, BYOK & OAuth](./providers.md)   | Multi-provider setup, API keys, environment fallbacks, OAuth login                    |
-| [Development](./development.md)             | Running, testing, coverage thresholds, e2e, linting and configuration                 |
-| [Research](./research/harness-landscape.md) | Comparison with opencode, Claude Code, Codex CLI and Gemini CLI, gap list and roadmap |
+| Document                                    | Contents                                                                                |
+| ------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [Architecture](./architecture.md)           | System diagram, the agent loop, the SSE event protocol, persistence model               |
+| [Tools](./tools.md)                         | The 12 built-in tools: arguments, risks, output shape and limits                        |
+| [Permissions & security](./permissions.md)  | Permission modes, approval flow, sandboxing and threat model                            |
+| [Providers, BYOK & OAuth](./providers.md)   | Multi-provider setup, API keys, environment fallbacks, OAuth login                      |
+| [Development](./development.md)             | Running, testing, coverage thresholds, e2e, linting, configuration, and review evidence |
+| [Research](./research/harness-landscape.md) | Comparison with opencode, Claude Code, Codex CLI and Gemini CLI, gap list and roadmap   |
 
 ## Quick links
 

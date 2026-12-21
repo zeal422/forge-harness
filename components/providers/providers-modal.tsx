@@ -369,7 +369,7 @@ export function ProvidersModal({
                             void saveKey(provider.id);
                           }}
                         >
-                          <div className="border-line flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-[#0a0e13] px-2">
+                          <div className="border-line focus-within:border-lime/60 focus-within:ring-lime/40 flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-[#0a0e13] px-2 focus-within:ring-2">
                             <KeyRound className="text-muted-2 h-3 w-3 shrink-0" />
                             <input
                               aria-label={`${provider.label} API key`}

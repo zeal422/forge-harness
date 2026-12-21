@@ -39,7 +39,76 @@ if (bun.ok) {
 }
 
 const node = capture('node', ['--version']);
-record(node.ok ? 'ok' : 'fail', `node ${node.output || '?'}`, node.ok ? '' : 'not runnable');
+// Evaluator driven by the declared engines.node range (comparator terms
+// joined by space AND and `||` OR), so a future engines edit changes
+// this check instead of drifting from a hardcoded copy.
+const nodeRequirement =
+  typeof packageJson.engines?.node === 'string' ? packageJson.engines.node : '>=22.16 <23 || >=24';
+function parseVersion(raw) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec((raw ?? '').trim());
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+function compareVersions(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+function satisfiesNodeRange(version, range) {
+  if (!version) return false;
+  return range.split('||').some((term) => {
+    const comparators = term.trim().split(/\s+/).filter(Boolean);
+    return (
+      comparators.length > 0 &&
+      comparators.every((comparator) => {
+        const parsed = /^(>=|>|<=|<|=)?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(comparator);
+        if (!parsed) return false;
+        const target = [Number(parsed[2]), Number(parsed[3] ?? 0), Number(parsed[4] ?? 0)];
+        const cmp = compareVersions(version, target);
+        switch (parsed[1] ?? '=') {
+          case '>=':
+            return cmp >= 0;
+          case '>':
+            return cmp > 0;
+          case '<=':
+            return cmp <= 0;
+          case '<':
+            return cmp < 0;
+          default:
+            return cmp === 0;
+        }
+      })
+    );
+  });
+}
+function isSupportedNodeVersion(raw) {
+  return satisfiesNodeRange(parseVersion(raw), nodeRequirement);
+}
+if (node.ok && isSupportedNodeVersion(node.output)) {
+  record('ok', `node ${node.output}`, `satisfies engines "${nodeRequirement}"`);
+} else if (node.ok) {
+  record(
+    'fail',
+    `node ${node.output}`,
+    `requires engines "${nodeRequirement}" — Node 23 and pre-22.16 lack DatabaseSync.isTransaction`,
+  );
+} else {
+  record('fail', 'node', `not runnable: ${node.output.slice(0, 120)}`);
+}
+try {
+  const probe = new DatabaseSync(':memory:');
+  const hasTransactionState = typeof probe.isTransaction === 'boolean';
+  probe.close();
+  record(
+    hasTransactionState ? 'ok' : 'fail',
+    'sqlite state',
+    hasTransactionState
+      ? 'DatabaseSync.isTransaction available'
+      : 'DatabaseSync.isTransaction missing — use Node 22.16+ on the 22.x line or Node 24+',
+  );
+} catch (error) {
+  record('fail', 'sqlite state', `probe failed: ${error.message}`);
+}
 
 // --- Dependencies ----------------------------------------------------------
 if (fs.existsSync('node_modules')) {

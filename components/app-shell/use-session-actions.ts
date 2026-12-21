@@ -13,6 +13,7 @@ import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types'
 import { IDLE_RUN } from '@/lib/client/types';
 import { INITIAL_RUN_UI, type RunUiState } from '@/lib/client/run-events';
 import { useSessionRefresh } from './use-session-refresh';
+import { useSessionDelete } from './use-session-delete';
 import { hydratePending, type SessionPayload } from '@/lib/client/transcript';
 export interface SessionActionDeps {
   sessionId: string | null;
@@ -27,7 +28,6 @@ export interface SessionActionDeps {
   setUi: Dispatch<SetStateAction<RunUiState>>;
   setProviderId: Dispatch<SetStateAction<string>>;
   setModel: Dispatch<SetStateAction<string>>;
-  setMode: Dispatch<SetStateAction<PermissionMode>>;
   activeSessionRef: MutableRefObject<string | null>;
   /** Confirms discarding dirty RunPanel edits; true when clean or accepted. */
   confirmLeave: () => boolean;
@@ -35,11 +35,34 @@ export interface SessionActionDeps {
   resetDiscardConfirmation: () => void;
   /** Run generation from the stream hook; bumps synchronously at send start. */
   runGenerationRef: MutableRefObject<number>;
-  allowedModesRef: MutableRefObject<PermissionMode[] | null>;
+  reconcileServerSession: (
+    sessionId: string,
+    serverSession: SessionDetail,
+    capturedVersion: number,
+  ) => { session: SessionDetail; applied: boolean; presentedMode: PermissionMode };
+  reconcileServerSessions: (
+    serverSessions: SessionSummary[],
+    capturedVersions: ReadonlyMap<string, number>,
+    options?: {
+      currentSessions?: SessionSummary[];
+      activeSessionId?: string | null;
+      currentDetail?: SessionDetail | null;
+      initialIds?: ReadonlySet<string>;
+    },
+  ) => SessionSummary[];
+  seedFromSession: (
+    created: { id: string; permissionMode: PermissionMode; updatedAt: string },
+    options: { activate: boolean },
+  ) => PermissionMode;
+  getModeVersion: (sessionId: string) => number;
+  snapshotModeVersions: () => Map<string, number>;
+  snapshotSessionIds: () => Set<string>;
   creatingRef: MutableRefObject<boolean>;
   showToast: (message: string) => void;
   startRunPolling: (id: string) => void;
   clearRunPolling: () => void;
+  clearStreamIntake: () => void;
+  pendingRevisionRef: MutableRefObject<number>;
 }
 /** Session lifecycle actions that do not belong to the streaming run itself. */
 export function useSessionActions({
@@ -55,21 +78,26 @@ export function useSessionActions({
   setUi,
   setProviderId,
   setModel,
-  setMode,
   activeSessionRef,
   confirmLeave,
   resetDiscardConfirmation,
   runGenerationRef,
-  allowedModesRef,
+  reconcileServerSession,
+  reconcileServerSessions,
+  seedFromSession,
+  getModeVersion,
+  snapshotModeVersions,
+  snapshotSessionIds,
   creatingRef,
   showToast,
   startRunPolling,
   clearRunPolling,
+  clearStreamIntake,
+  pendingRevisionRef,
 }: SessionActionDeps) {
   const loadGeneration = useRef(0);
   const deletedIdsRef = useRef(new Set<string>());
   const deletingRef = useRef(false);
-  const [deleteInFlight, setDeleteInFlight] = useState(false);
   const pendingRewindRefreshRef = useRef<string | null>(null);
   const loadSessionRef = useRef<((id: string) => Promise<void>) | null>(null);
   const runningRef = useRef(running);
@@ -91,16 +119,9 @@ export function useSessionActions({
   // Pending switch target: submits hold so a send cannot race its commit.
   const [switchingToSessionId, setSwitchingToSessionId] = useState<string | null>(null);
 
-  const restoreMode = useCallback(
-    (stored: PermissionMode): PermissionMode => {
-      const allowed = allowedModesRef.current;
-      return allowed && !allowed.includes(stored) ? (allowed[0] ?? stored) : stored;
-    },
-    [allowedModesRef],
-  );
-
   const loadSession = useCallback(
     async (id: string) => {
+      const capturedVersion = getModeVersion(id);
       const generation = ++loadGeneration.current;
       const runGenerationAtStart = runGenerationRef.current;
       const contentRevisionAtStart = contentRevisionRef.current;
@@ -157,25 +178,28 @@ export function useSessionActions({
       setSessionLoadError(null);
       setFailedSessionId(null);
       const detail = payload.session;
+      clearStreamIntake();
+      pendingRevisionRef.current += 1;
       activeSessionRef.current = id;
       // Commit selection only now that detail loaded (no unloaded highlight).
       setSessionId(id);
-      setSession(detail);
-      setProviderId(detail.providerId);
-      setModel(detail.model);
-      setMode(restoreMode(detail.permissionMode));
+      const { session: displayed } = reconcileServerSession(id, detail, capturedVersion);
+      setSession(displayed);
+      setProviderId(displayed.providerId);
+      setModel(displayed.model);
       const hydrated = hydratePending(payload.pending);
       setUi((previous) => ({
         ...previous,
-        messages: detail.messages,
-        todos: detail.todos,
-        run: detail.status === 'running' ? { ...IDLE_RUN, status: 'running' } : IDLE_RUN,
+        messages: displayed.messages,
+        todos: displayed.todos,
+        run: displayed.status === 'running' ? { ...IDLE_RUN, status: 'running' } : IDLE_RUN,
         approvals: hydrated.approvals,
         questions: hydrated.questions,
         subagentLogs: {},
+        setupLogs: [],
         workspaceVersion: previous.workspaceVersion + 1,
       }));
-      if (detail.status === 'running') startRunPolling(id);
+      if (displayed.status === 'running') startRunPolling(id);
       else clearRunPolling();
     },
     [
@@ -185,9 +209,11 @@ export function useSessionActions({
       confirmLeave,
       resetDiscardConfirmation,
       runGenerationRef,
-      restoreMode,
+      clearStreamIntake,
+      pendingRevisionRef,
+      getModeVersion,
+      reconcileServerSession,
       showToast,
-      setMode,
       setModel,
       setProviderId,
       setSession,
@@ -229,10 +255,9 @@ export function useSessionActions({
         });
         return true;
       }
-      if (running) {
-        showToast('Stop the current run before switching sessions.');
-        return false;
-      }
+      // Switching away during a run only detaches this client: the
+      // claimed server run keeps going and switch-back rehydrates it
+      // through detail plus polling.
       if (!confirmLeave()) {
         resetDiscardConfirmation();
         return false;
@@ -265,10 +290,8 @@ export function useSessionActions({
   );
 
   const newSession = useCallback(async (): Promise<string | null> => {
-    if (running) {
-      showToast('Stop the current run before starting a new session.');
-      return null;
-    }
+    // Creating a session during a run detaches this client from the old
+    // session only; the claimed server run is never aborted here.
     if (deletingRef.current) {
       showToast('Finishing the delete first.');
       return null;
@@ -289,20 +312,22 @@ export function useSessionActions({
       });
       if (!confirmLeave()) {
         resetDiscardConfirmation();
-        setSessions((previous) => [created, ...previous]);
+        const displayMode = seedFromSession(created, { activate: false });
+        setSessions((previous) => [{ ...created, permissionMode: displayMode }, ...previous]);
         showToast('Stayed on the current session; unsaved run settings were kept.');
         return null;
       }
       createdId = created.id;
       resetDiscardConfirmation();
       clearSwitching();
-      setSessions((previous) => [created, ...previous]);
+      const displayMode = seedFromSession(created, { activate: true });
+      const displayedCreated = { ...created, permissionMode: displayMode };
+      setSessions((previous) => [displayedCreated, ...previous]);
       setSessionId(created.id);
       activeSessionRef.current = created.id;
-      setSession(created);
+      setSession(displayedCreated);
       setSessionLoadError(null);
       setFailedSessionId(null);
-      setMode(created.permissionMode);
       setUi((previous) => ({
         ...INITIAL_RUN_UI,
         workspaceVersion: previous.workspaceVersion + 1,
@@ -326,8 +351,7 @@ export function useSessionActions({
     mode,
     model,
     providerId,
-    running,
-    setMode,
+    seedFromSession,
     setSession,
     setSessionId,
     setSessionLoadError,
@@ -336,77 +360,25 @@ export function useSessionActions({
     showToast,
   ]);
 
-  // True only on confirmed server delete; callers purge local state then.
-  const deleteSession = useCallback(
-    async (id: string): Promise<boolean> => {
-      if (deletingRef.current) return false;
-      if (creatingRef.current) {
-        showToast('Still creating the new session.');
-        return false;
-      }
-      if (running) {
-        showToast('Stop the current run before deleting sessions.');
-        return false;
-      }
-      deletingRef.current = true;
-      setDeleteInFlight(true);
-      let serverDeleted = false;
-      try {
-        await apiFetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        serverDeleted = true;
-        // Tombstone: in-flight loads for this id must not resurrect it.
-        deletedIdsRef.current.add(id);
-        if (switchingToRef.current === id) clearSwitching();
-        if (failedSessionIdRef.current === id) {
-          setSessionLoadError(null);
-          setFailedSessionId(null);
-        }
-        const remaining = sessionsRef.current.filter(
-          (item) => item.id !== id && !deletedIdsRef.current.has(item.id),
-        );
-        setSessions((previous) => previous.filter((item) => item.id !== id));
-        if (activeSessionRef.current === id) {
-          setSessionId(null);
-          activeSessionRef.current = null;
-          setSession(null);
-          setUi(INITIAL_RUN_UI);
-          if (remaining[0]) {
-            // Replacement load supersedes any pending switch: clear its token first.
-            clearSwitching();
-            setSessionId(remaining[0].id);
-            try {
-              await loadSession(remaining[0].id);
-            } catch (loadError) {
-              showToast(
-                loadError instanceof Error
-                  ? loadError.message
-                  : 'Failed to load the replacement session.',
-              );
-            }
-          }
-        }
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Failed to delete session.');
-        return serverDeleted;
-      } finally {
-        deletingRef.current = false;
-        setDeleteInFlight(false);
-      }
-      return true;
-    },
-    [
-      activeSessionRef,
-      clearSwitching,
-      creatingRef,
-      loadSession,
-      running,
-      setSession,
-      setSessionId,
-      setSessions,
-      setUi,
-      showToast,
-    ],
-  );
+  const { deleteSession, deleteInFlight } = useSessionDelete({
+    running,
+    creatingRef,
+    deletedIdsRef,
+    sessionsRef,
+    failedSessionIdRef,
+    switchingToRef,
+    activeSessionRef,
+    clearSwitching,
+    loadSession,
+    setSessions,
+    setSessionId,
+    setSession,
+    setSessionLoadError,
+    setFailedSessionId,
+    setUi,
+    showToast,
+    deletingRef,
+  });
 
   const { rewind, approve, answer, handleSessionChanged } = useSessionRefresh({
     sessionId,
@@ -420,14 +392,19 @@ export function useSessionActions({
     switchingToRef,
     loadGeneration,
     activeSessionRef,
-    restoreMode,
     setSession,
     setSessions,
     setUi,
     setProviderId,
     setModel,
-    setMode,
     showToast,
+    clearStreamIntake,
+    pendingRevisionRef,
+    reconcileServerSession,
+    reconcileServerSessions,
+    getModeVersion,
+    snapshotModeVersions,
+    snapshotSessionIds,
   });
 
   return {

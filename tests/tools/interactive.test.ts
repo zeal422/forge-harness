@@ -206,7 +206,13 @@ describe('subagent', () => {
       ctx,
     );
     expect(calls).toEqual([
-      { description: 'research', prompt: 'inspect repo', maxTurns: 5, callId: 'call-1' },
+      {
+        description: 'research',
+        prompt: 'inspect repo',
+        maxTurns: 5,
+        callId: 'call-1',
+        toolCallInstanceId: 'call-1',
+      },
     ]);
     expect(result.output).toBe('summary for research');
     const logs = events.filter((event) => event.type === 'subagent_log');

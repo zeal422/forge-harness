@@ -116,6 +116,7 @@ test.describe('context budget', () => {
           overBudget: true,
           maxChars: 160_000,
           summary: 'summary',
+          summarySource: 'model',
         },
       }),
     );
@@ -165,6 +166,7 @@ test.describe('context budget', () => {
           overBudget: true,
           maxChars: 160_000,
           summary: null,
+          summarySource: null,
         },
       }),
     );

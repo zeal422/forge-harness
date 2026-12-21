@@ -22,7 +22,7 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 - **Headless mode**: `bun run exec "prompt"` drives a headless run from scripts.
 - **Slash commands**: `/help`, `/compact` (persisted history compaction), `/export`, `/mode`, `/model`, `/provider`, `/abort` and `/init` (generate an AGENTS.md for the workspace) in the composer.
 - **Persistent history**: SQLite stores sessions, messages, tool calls, diffs, token usage, todos, permission rules and snapshots. Reload the page and the run is still there.
-- **Context compaction**: histories are held to a 160,000-character budget (message content plus tool-call names and arguments). Older messages are summarized, oversized tool results and assistant texts are trimmed with markers, and retained user messages, tool-call arguments, and tool pairs stay intact. If history still cannot fit, the run stops before the model call with an actionable error instead of sending an over-budget request. Manual `/compact` persists the reduction and warns when the result is still over budget. Client-facing compaction summaries are redacted copies.
+- **Context compaction**: histories are held to a 160,000-character budget (message content plus tool-call names and arguments). Older messages are summarized, oversized tool results and assistant texts are trimmed with markers, and retained user messages, tool-call arguments, and tool pairs stay intact. If history still cannot fit, the run stops before the model call with an actionable error instead of sending an over-budget request. Manual `/compact` persists the reduction and warns when the result is still over budget. When the summarizer fails or returns no usable text, manual compaction still applies a deterministic fallback note and the UI warns that a fallback was used (`summarySource: 'fallback'`, versus `'model'`). Client-facing compaction summaries are redacted copies.
 - **Live UI**: chat timeline, collapsible tool cards with args, output and diffs, inline approvals, question cards, file tree with code preview, todo tracker, run statistics and a context meter.
 - **Quality gates**: TypeScript strict mode, ESLint 9, Prettier, Vitest with enforced 98% coverage thresholds, Playwright e2e, accessibility checks and visual baselines.
 
@@ -117,7 +117,9 @@ lib/tools (12 tools)  ──▶  lib/workspace (path safety)  ──▶  lib/db/
 | `default` | allow | approval required | allow   | allow    |
 | `plan`    | allow | denied            | allow   | allow    |
 
-"Always allow and remember" saves a permission rule (command prefix for bash, parent directory for writes, host for fetch_url) to the database so it applies to future runs too. Rules can also come from a `forge.json` in the workspace root; see [permissions](./docs/permissions.md). Approval cards accept an optional comment: a denial comment becomes the reason the model reads, an approval comment is attached to the conversation as a note.
+"Always allow and remember" saves a permission rule (command prefix for bash, parent directory for writes, host for fetch_url) to the database so it applies to future runs too, and the card confirms the saved rule (or warns when the save failed). Approval and question resolution requires the session id, the provider call id, and the server-minted `interactionId` shown on the pending card, so a reused call id can never resolve the wrong interaction. Rules can also come from a `forge.json` in the workspace root; see [permissions](./docs/permissions.md). Approval cards accept an optional comment: a denial comment becomes the reason the model reads, an approval comment is attached to the conversation as a note.
+
+Mode changes on an existing session persist immediately while idle (the composer selector and `/mode` await the PATCH, and a failed PATCH restores the confirmed mode with an error toast). A run start waits for any pending mode change, and an explicit mode PATCH during an active run is rejected with 409 in the same process. Session timestamps advance monotonically on every write, so delayed responses cannot move the displayed mode backwards. TopBar and composer always show the same allowed-mode-clamped value.
 
 ### forge.json
 
@@ -177,34 +179,34 @@ The system prompt lists every valid agent; the model delegates with `subagent({ 
 
 ### Rewind and steering
 
-Every user message has a hover **rewind** menu: restore workspace files only, drop the conversation after that point, or both. Snapshots capture the workspace state before each mutating tool call and keep the newest 100 per session.
+Every user message has a hover **rewind** menu: restore workspace files only (the transcript stays), drop later messages (the selected message stays), or both. Snapshots capture the workspace state before each mutating tool call and keep the newest 100 per session.
 
 While a run is active the composer stays available. Press **Steer** (or Enter) to queue a message; the agent receives it at the next turn boundary. `subagent` calls with `"background": true` return immediately (up to 3 concurrent) and deliver their results as messages.
 
 ## API
 
-| Method   | Route                                  | Description                                                                                                                                               |
-| -------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET`    | `/api/sessions`                        | List sessions with stats.                                                                                                                                 |
-| `POST`   | `/api/sessions`                        | Create a session.                                                                                                                                         |
-| `GET`    | `/api/sessions/:id`                    | Session detail, messages and tool calls.                                                                                                                  |
-| `PATCH`  | `/api/sessions/:id`                    | Rename, change model, mode or system prompt.                                                                                                              |
-| `DELETE` | `/api/sessions/:id`                    | Delete the session and its workspace.                                                                                                                     |
-| `POST`   | `/api/sessions/:id/messages`           | Start a run; returns an SSE stream. Queues while a run is active (steering).                                                                              |
-| `POST`   | `/api/sessions/:id/abort`              | Abort the active run.                                                                                                                                     |
-| `POST`   | `/api/sessions/:id/rewind`             | `messageId` plus mode `code`, `conversation`, or `both`.                                                                                                  |
-| `POST`   | `/api/sessions/:id/compact`            | Summarize and drop older messages now; the summary persists in the store                                                                                  |
-| `GET`    | `/api/sessions/:id/export`             | Download the transcript as Markdown, or `?format=json` for a re-importable payload.                                                                       |
-| `POST`   | `/api/sessions/import`                 | Restore a session from the JSON export; validates every field and regenerates ids.                                                                        |
-| `POST`   | `/api/approvals`                       | `{ callId, decision, always?, comment? }`; `always` saves a rule                                                                                          |
-| `POST`   | `/api/questions`                       | `{ callId, sessionId?, answer, optionId? }` (`sessionId` optional only for pre-update tabs; option selections send `optionId`, free-text answers omit it) |
-| `GET`    | `/api/permissions?sessionId=`          | Saved permission rules.                                                                                                                                   |
-| `POST`   | `/api/permissions`                     | `{ tool, pattern?, effect, scope? }`                                                                                                                      |
-| `DELETE` | `/api/permissions?id=`                 | Remove a saved rule.                                                                                                                                      |
-| `GET`    | `/api/workspace?sessionId=`            | Workspace file tree.                                                                                                                                      |
-| `GET`    | `/api/workspace/file?sessionId=&path=` | File content for preview.                                                                                                                                 |
-| `GET`    | `/api/config`                          | Models, modes and model health.                                                                                                                           |
-| `GET`    | `/api/health`                          | Self-hosting probe: database, LLM credential config, stranded credential count, gate and secret booleans, schema versions, sweeper, timestamp.            |
+| Method   | Route                                  | Description                                                                                                                                                  |
+| -------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET`    | `/api/sessions`                        | List sessions with stats.                                                                                                                                    |
+| `POST`   | `/api/sessions`                        | Create a session.                                                                                                                                            |
+| `GET`    | `/api/sessions/:id`                    | Session detail, messages and tool calls.                                                                                                                     |
+| `PATCH`  | `/api/sessions/:id`                    | Rename, change model, mode or system prompt. An explicit `permissionMode` PATCH returns 409 while a run is active in the same process.                       |
+| `DELETE` | `/api/sessions/:id`                    | Delete the session and its workspace. Returns 409 while a run is still active or stopping on this instance, preserving both.                                 |
+| `POST`   | `/api/sessions/:id/messages`           | Start a run; returns an SSE stream. Queues while a run is active (steering).                                                                                 |
+| `POST`   | `/api/sessions/:id/abort`              | Abort the active run.                                                                                                                                        |
+| `POST`   | `/api/sessions/:id/rewind`             | `messageId` plus mode `code`, `conversation`, or `both`.                                                                                                     |
+| `POST`   | `/api/sessions/:id/compact`            | Summarize and drop older messages now; the summary persists in the store                                                                                     |
+| `GET`    | `/api/sessions/:id/export`             | Download the transcript as Markdown, or `?format=json` for a re-importable payload.                                                                          |
+| `POST`   | `/api/sessions/import`                 | Restore a session from the JSON export; validates every field and regenerates ids.                                                                           |
+| `POST`   | `/api/approvals`                       | `{ sessionId, callId, interactionId, decision, always?, comment? }`; `always` saves a rule and the response reports `ruleSaved` and the redacted `savedRule` |
+| `POST`   | `/api/questions`                       | `{ sessionId, callId, interactionId, answer, optionId? }` (option selections send `optionId`, free-text answers omit it)                                     |
+| `GET`    | `/api/permissions?sessionId=`          | Saved permission rules.                                                                                                                                      |
+| `POST`   | `/api/permissions`                     | `{ tool, pattern?, effect, scope? }`                                                                                                                         |
+| `DELETE` | `/api/permissions?id=`                 | Remove a saved rule.                                                                                                                                         |
+| `GET`    | `/api/workspace?sessionId=`            | Workspace file tree.                                                                                                                                         |
+| `GET`    | `/api/workspace/file?sessionId=&path=` | File content for preview.                                                                                                                                    |
+| `GET`    | `/api/config`                          | Models, modes and model health.                                                                                                                              |
+| `GET`    | `/api/health`                          | Self-hosting probe: database, LLM credential config, stranded credential count, gate and secret booleans, schema versions, sweeper, timestamp.               |
 
 ## Development
 
@@ -261,6 +263,9 @@ Playwright expects Chromium. If the bundled browser revision is unavailable, poi
 - On Vercel the same build runs in an ephemeral hybrid mode: storage under `/tmp`, auto permission mode only, and data lost when the instance recycles. See the deployment section in `docs/development.md`.
 - Approval prompts are per-call and visible in the transcript. The harness never auto-approves writes or shell commands in `default` mode.
 - Sessions are isolated by workspace. This is still a local development tool, so do not expose it to untrusted users without authentication and stronger sandboxing, for example a container per session. The default `dev`/`start` commands bind loopback only; `start:network`/`dev:network` are the explicit all-interfaces modes and refuse to start without `FORGE_ACCESS_TOKEN`, which enables the sign-in gate (`proxy.ts` plus `/login`).
+
+- Stored message bodies redact on read copies and provider history rebuilds (stored rows stay raw). Complete URL userinfo passwords mask everywhere, including exempt ordinary `read_file` content on copies. An opt-in incomplete-credential tail guard runs only at assistant boundaries (normal and aborted assistant output, assistant and context-summary read copies and history, sliced summaries, and the client assistant-end and terminal flush), never inside the standard redactor, so internal URLs such as `http://redis:6379` stay readable elsewhere. The browser backstop withholds streamed text deltas until the whole message is sanitized and preserves structural ids byte-for-byte; it cannot mask plain configured secrets because the browser has no secret list, and provider-originated ids are trusted protocol identifiers.
+- Reloading, closing the tab, or switching sessions does not stop a claimed local run: it keeps running (and consuming tokens) until it finishes, is stopped, or is deleted. Pending approvals and questions rehydrate on reload and switch-back. Delete returns 409 while the run is still active or stopping on the handling instance. On Vercel these guarantees are instance-local, and request cancellation (`supportsCancellation`) must stay disabled or the platform can terminate the function on disconnect.
 
 ## Project layout
 

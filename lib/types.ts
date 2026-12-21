@@ -71,6 +71,8 @@ export const EMPTY_STATS: RunStats = {
 
 export interface ToolCallRecord {
   id: string;
+  /** Durable instance id: the persisted row id (or a UUID for non-persisted loops). */
+  toolCallInstanceId: string;
   messageId: string | null;
   tool: ToolName;
   args: Record<string, unknown>;
@@ -129,6 +131,10 @@ export interface SessionDetail extends SessionSummary {
 
 export interface ApprovalRequest {
   callId: string;
+  /** Server-minted id scoping this interaction; required on resolution POSTs. */
+  interactionId: string;
+  /** Durable tool-call instance this request belongs to. */
+  toolCallInstanceId: string;
   tool: ToolName;
   args: Record<string, unknown>;
   reason: string;
@@ -143,6 +149,10 @@ export interface ApprovalRequest {
 
 export interface QuestionRequest {
   callId: string;
+  /** Server-minted id scoping this interaction; required on resolution POSTs. */
+  interactionId: string;
+  /** Durable tool-call instance this request belongs to. */
+  toolCallInstanceId: string;
   question: string;
   options?: string[];
   /** Stable opaque ids parallel to `options`, for redacted-label round trips. */

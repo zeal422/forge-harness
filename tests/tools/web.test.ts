@@ -22,6 +22,7 @@ const fetchMock = vi.fn();
 const ctx: ToolContext = {
   sessionId: 'test',
   callId: 'call',
+  toolCallInstanceId: 'call',
   workspace: '/tmp',
   dataDir: '/tmp',
   signal: new AbortController().signal,

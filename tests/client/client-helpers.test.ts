@@ -113,6 +113,26 @@ describe('api helpers', () => {
     ).resolves.toEqual({ hello: 'world' });
   });
 
+  it('apiFetch preserves the structured error code alongside status', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'gone', code: 'interaction-not-found' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    const failure = (await apiFetch('/api/approvals').catch((error: unknown) => error)) as Error & {
+      status?: number;
+      code?: string;
+    };
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure.status).toBe(404);
+    expect(failure.code).toBe('interaction-not-found');
+  });
+
   it('apiFetchText returns raw bodies', async () => {
     vi.stubGlobal(
       'fetch',

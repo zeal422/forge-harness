@@ -20,8 +20,16 @@ export function json<T>(data: T, init?: ResponseInit): Response {
   return Response.json(data, { ...init, headers: withBootId(init?.headers) });
 }
 
-export function apiError(message: string, status = 400, headers?: HeadersInit): Response {
-  return Response.json({ error: message }, { status, headers: withBootId(headers) });
+export function apiError(
+  message: string,
+  status = 400,
+  headers?: HeadersInit,
+  code?: string,
+): Response {
+  return Response.json(code !== undefined ? { error: message, code } : { error: message }, {
+    status,
+    headers: withBootId(headers),
+  });
 }
 
 export async function parseJsonBody(

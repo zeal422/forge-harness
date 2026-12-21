@@ -200,6 +200,7 @@ describe('compactSessionHistory', () => {
     expect(result.droppedMessages).toBe(6);
     expect(result.charsAfter).toBeLessThan(result.charsBefore);
     expect(result.summary).toContain('condensed older work');
+    expect(result.summarySource).toBe('model');
 
     const messages = store.getSession(session.id)!.messages;
     // original prompt + summary + newest 12 messages (old-6..old-14, tails).
@@ -495,6 +496,7 @@ describe('compactSessionHistory', () => {
         }) as never,
     });
     expect(result.ok).toBe(true);
+    expect(result.summarySource).toBe('fallback');
     const messages = store.getSession(session.id)!.messages;
     expect(messages[1]!.content).toContain('Older context omitted');
   });
@@ -622,6 +624,7 @@ describe('compactSessionHistory', () => {
       expect(result.ok).toBe(true);
       expect(result.droppedMessages).toBeGreaterThan(0);
       expect(result.summary).toContain('Older context omitted');
+      expect(result.summarySource).toBe('fallback');
       const messages = store.getSession(session.id)!.messages;
       expect(messages[0]!.content).toBe('original prompt');
       expect(messages[1]!.content).toContain('<context-summary>');

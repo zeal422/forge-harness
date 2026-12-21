@@ -119,19 +119,27 @@ export const askUserTool: ToolDefinition = {
     const secrets = resolveSecrets(ctx.secrets);
     const optionIds = parsed.data.options?.map(() => randomUUID());
     const displayOptions = parsed.data.options?.map((option) => redactText(option, { secrets }));
-    ctx.emit({
-      type: 'question',
-      callId: ctx.callId,
-      question: redactText(parsed.data.question, { secrets }),
-      options: displayOptions,
-      ...(optionIds ? { optionIds } : {}),
-    });
-    const answer = await ctx.askUser(
+    const interactionId = randomUUID();
+    // Start registration synchronously before emitting: a client POST
+    // racing the question event must always find the pending entry.
+    const answerPromise = ctx.askUser(
       parsed.data.question,
       parsed.data.options,
       optionIds,
       displayOptions,
+      interactionId,
+      ctx.toolCallInstanceId,
     );
+    ctx.emit({
+      type: 'question',
+      callId: ctx.callId,
+      interactionId,
+      toolCallInstanceId: ctx.toolCallInstanceId,
+      question: redactText(parsed.data.question, { secrets }),
+      options: displayOptions,
+      ...(optionIds ? { optionIds } : {}),
+    });
+    const answer = await answerPromise;
     const trimmed = answer.trim();
     return text(
       trimmed ? `User answered: ${trimmed}` : 'The user dismissed the question without answering.',
@@ -196,6 +204,7 @@ export const subagentTool: ToolDefinition = {
     ctx.emit({
       type: 'subagent_log',
       callId: ctx.callId,
+      toolCallInstanceId: ctx.toolCallInstanceId,
       message: redactLog(
         `Starting subagent: ${parsed.data.description}${
           parsed.data.agent ? ` (${parsed.data.agent})` : ''
@@ -206,6 +215,7 @@ export const subagentTool: ToolDefinition = {
       description: parsed.data.description,
       prompt: parsed.data.prompt,
       callId: ctx.callId,
+      toolCallInstanceId: ctx.toolCallInstanceId,
       maxTurns: parsed.data.maxTurns,
       background: parsed.data.background,
       agent: parsed.data.agent,
@@ -227,6 +237,7 @@ export const subagentTool: ToolDefinition = {
     ctx.emit({
       type: 'subagent_log',
       callId: ctx.callId,
+      toolCallInstanceId: ctx.toolCallInstanceId,
       message: redactLog(`Subagent finished: ${parsed.data.description}`),
     });
     return text(result.trim() || 'The subagent finished without returning a summary.', {

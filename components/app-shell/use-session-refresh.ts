@@ -12,6 +12,7 @@ import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types'
 import { IDLE_RUN } from '@/lib/client/types';
 import type { RunUiState } from '@/lib/client/run-events';
 import type { SessionPayload } from '@/lib/client/transcript';
+import { withActiveListMode } from './session-mode-reconcile';
 
 /**
  * Post-change refresh actions: rewind, approvals, questions, and the
@@ -30,14 +31,19 @@ export function useSessionRefresh({
   loadGeneration: loadGenerationRef,
   deletedIdsRef,
   activeSessionRef,
-  restoreMode,
   setSession,
   setSessions,
   setUi,
   setProviderId,
   setModel,
-  setMode,
+  reconcileServerSession,
+  reconcileServerSessions,
+  getModeVersion,
+  snapshotModeVersions,
+  snapshotSessionIds,
   showToast,
+  clearStreamIntake,
+  pendingRevisionRef,
 }: {
   sessionId: string | null;
   running: boolean;
@@ -50,14 +56,32 @@ export function useSessionRefresh({
   loadGeneration: MutableRefObject<number>;
   deletedIdsRef: MutableRefObject<Set<string>>;
   activeSessionRef: MutableRefObject<string | null>;
-  restoreMode: (stored: PermissionMode) => PermissionMode;
   setSession: Dispatch<SetStateAction<SessionDetail | null>>;
   setSessions: Dispatch<SetStateAction<SessionSummary[]>>;
   setUi: Dispatch<SetStateAction<RunUiState>>;
   setProviderId: Dispatch<SetStateAction<string>>;
   setModel: Dispatch<SetStateAction<string>>;
-  setMode: Dispatch<SetStateAction<PermissionMode>>;
+  reconcileServerSession: (
+    sessionId: string,
+    serverSession: SessionDetail,
+    capturedVersion: number,
+  ) => { session: SessionDetail; applied: boolean; presentedMode: PermissionMode };
+  reconcileServerSessions: (
+    serverSessions: SessionSummary[],
+    capturedVersions: ReadonlyMap<string, number>,
+    options?: {
+      currentSessions?: SessionSummary[];
+      activeSessionId?: string | null;
+      currentDetail?: SessionDetail | null;
+      initialIds?: ReadonlySet<string>;
+    },
+  ) => SessionSummary[];
+  getModeVersion: (sessionId: string) => number;
+  snapshotModeVersions: () => Map<string, number>;
+  snapshotSessionIds: () => Set<string>;
   showToast: (message: string) => void;
+  clearStreamIntake: () => void;
+  pendingRevisionRef: MutableRefObject<number>;
 }) {
   const rewind = useCallback(
     async (messageId: string, rewindMode: 'code' | 'conversation' | 'both') => {
@@ -67,6 +91,7 @@ export function useSessionRefresh({
         return;
       }
       const rewindSessionId = sessionId;
+      const capturedVersion = getModeVersion(rewindSessionId);
       const loadGenerationAtStart = loadGenerationRef.current;
       const runGenerationAtStart = runGenerationRef.current;
       const myRewindSeq = ++rewindSeqRef.current;
@@ -95,17 +120,25 @@ export function useSessionRefresh({
           (switchingToRef.current !== null && switchingToRef.current !== rewindSessionId) ||
           runningRef.current;
         if (!stale) {
+          clearStreamIntake();
+          pendingRevisionRef.current += 1;
           contentRevisionRef.current += 1;
-          setSession(result.session);
+          const { session: displayed } = reconcileServerSession(
+            rewindSessionId,
+            result.session,
+            capturedVersion,
+          );
+          setSession(displayed);
           setUi((previous) => ({
             ...previous,
-            messages: result.session.messages,
-            todos: result.session.todos,
+            messages: displayed.messages,
+            todos: displayed.todos,
             streamingId: null,
             run: IDLE_RUN,
             approvals: {},
             questions: {},
             subagentLogs: {},
+            setupLogs: [],
             workspaceVersion: previous.workspaceVersion + 1,
           }));
         } else if (activeSessionRef.current === rewindSessionId && !runningRef.current) {
@@ -144,6 +177,10 @@ export function useSessionRefresh({
     },
     [
       activeSessionRef,
+      clearStreamIntake,
+      getModeVersion,
+      pendingRevisionRef,
+      reconcileServerSession,
       contentRevisionRef,
       loadGenerationRef,
       loadSession,
@@ -159,37 +196,152 @@ export function useSessionRefresh({
     ],
   );
 
+  const clearMatchingPending = useCallback(
+    (
+      kind: 'approvals' | 'questions',
+      requestSessionId: string,
+      requestToolCallInstanceId: string,
+      requestInteractionId: string,
+    ) => {
+      if (activeSessionRef.current === requestSessionId) pendingRevisionRef.current += 1;
+      // Only the originating session's matching card clears: a late
+      // response after a switch or a newer same-session interaction
+      // reusing the callId must leave the current card alone.
+      setUi((previous) => {
+        if (activeSessionRef.current !== requestSessionId) return previous;
+        if (previous[kind][requestToolCallInstanceId]?.interactionId !== requestInteractionId) {
+          return previous;
+        }
+        const next = { ...previous[kind] };
+        delete next[requestToolCallInstanceId];
+        return kind === 'approvals'
+          ? { ...previous, approvals: next as RunUiState['approvals'] }
+          : { ...previous, questions: next as RunUiState['questions'] };
+      });
+    },
+    [activeSessionRef, pendingRevisionRef, setUi],
+  );
+
   const approve = useCallback(
-    async (callId: string, decision: 'allow' | 'deny', always = false, comment?: string) => {
+    async (
+      callId: string,
+      decision: 'allow' | 'deny',
+      always = false,
+      comment?: string,
+      interactionId?: string,
+      toolCallInstanceId?: string,
+    ) => {
+      const requestSessionId = sessionId;
+      const requestInteractionId = interactionId;
+      const requestToolCallInstanceId = toolCallInstanceId;
+      if (!requestSessionId || !callId || !requestInteractionId || !requestToolCallInstanceId) {
+        showToast('This approval is missing its session information. Reopen the session to retry.');
+        return;
+      }
       try {
-        await apiFetch('/api/approvals', {
+        const body = (await apiFetch('/api/approvals', {
           method: 'POST',
-          body: JSON.stringify({ callId, decision, always, ...(comment ? { comment } : {}) }),
-        });
+          body: JSON.stringify({
+            sessionId: requestSessionId,
+            callId,
+            interactionId: requestInteractionId,
+            decision,
+            always,
+            ...(comment ? { comment } : {}),
+          }),
+        })) as { ok?: unknown; ruleSaved?: unknown; savedRule?: unknown } | null;
+        const valid =
+          body !== null &&
+          typeof body === 'object' &&
+          !Array.isArray(body) &&
+          body.ok === true &&
+          typeof body.ruleSaved === 'boolean' &&
+          (typeof body.savedRule === 'string' || body.savedRule === null);
+        if (!valid) {
+          showToast('The approval response was malformed; the approval card is unchanged.');
+          return;
+        }
+        clearMatchingPending(
+          'approvals',
+          requestSessionId,
+          requestToolCallInstanceId,
+          requestInteractionId,
+        );
+        if (always && decision === 'allow') {
+          if (body.ruleSaved === true && typeof body.savedRule === 'string') {
+            showToast(`Rule saved: ${body.savedRule}`);
+          } else if (body.ruleSaved === true) {
+            showToast('Rule saved.');
+          } else {
+            showToast('Approval allowed, but the always-allow rule could not be saved.');
+          }
+        }
       } catch (error) {
+        const failure = error as Error & { status?: number; code?: string };
+        if (failure.status === 404 && failure.code === 'interaction-not-found') {
+          clearMatchingPending(
+            'approvals',
+            requestSessionId,
+            requestToolCallInstanceId,
+            requestInteractionId,
+          );
+        }
         showToast(error instanceof Error ? error.message : 'Failed to submit approval.');
       }
     },
-    [showToast],
+    [clearMatchingPending, sessionId, showToast],
   );
 
   const answer = useCallback(
-    async (callId: string, text: string, optionId?: string) => {
+    async (
+      callId: string,
+      text: string,
+      optionId?: string,
+      interactionId?: string,
+      toolCallInstanceId?: string,
+    ) => {
+      const requestSessionId = sessionId;
+      const requestInteractionId = interactionId;
+      const requestToolCallInstanceId = toolCallInstanceId;
+      if (!requestSessionId || !callId || !requestInteractionId || !requestToolCallInstanceId) {
+        showToast('This question is missing its session information. Reopen the session to retry.');
+        return;
+      }
       try {
-        await apiFetch('/api/questions', {
+        const body = (await apiFetch('/api/questions', {
           method: 'POST',
           body: JSON.stringify({
+            sessionId: requestSessionId,
             callId,
-            ...(sessionId ? { sessionId } : {}),
+            interactionId: requestInteractionId,
             answer: text,
             ...(optionId ? { optionId } : {}),
           }),
-        });
+        })) as { ok?: unknown } | null;
+        if (body === null || typeof body !== 'object' || Array.isArray(body) || body.ok !== true) {
+          showToast('The answer response was malformed; the question card is unchanged.');
+          return;
+        }
+        clearMatchingPending(
+          'questions',
+          requestSessionId,
+          requestToolCallInstanceId,
+          requestInteractionId,
+        );
       } catch (error) {
+        const failure = error as Error & { status?: number; code?: string };
+        if (failure.status === 404 && failure.code === 'interaction-not-found') {
+          clearMatchingPending(
+            'questions',
+            requestSessionId,
+            requestToolCallInstanceId,
+            requestInteractionId,
+          );
+        }
         showToast(error instanceof Error ? error.message : 'Failed to submit answer.');
       }
     },
-    [showToast, sessionId],
+    [clearMatchingPending, sessionId, showToast],
   );
 
   // Overlapping refreshes (save then reload) must apply newest-first only:
@@ -208,6 +360,9 @@ export function useSessionRefresh({
     // refresh now legitimately running for the visible session.
     if (activeSessionRef.current !== changedId) return;
     if (switchingToRef.current && switchingToRef.current !== changedId) return;
+    const capturedVersions = snapshotModeVersions();
+    const initialIds = snapshotSessionIds();
+    const capturedVersion = getModeVersion(changedId);
     const refreshGeneration = loadGenerationRef.current;
     const myRefreshSeq = ++refreshSeqRef.current;
     const runGenerationAtStart = runGenerationRef.current;
@@ -234,15 +389,25 @@ export function useSessionRefresh({
       // Invalidate any detail load started before this refresh applied:
       // its older snapshot must not overwrite the newer settings state.
       loadGenerationRef.current += 1;
-      setSession(detail.session);
-      setSessions(list.sessions.filter((item) => !deletedIdsRef.current.has(item.id)));
-      setProviderId(detail.session.providerId);
-      setModel(detail.session.model);
-      setMode(restoreMode(detail.session.permissionMode));
+      const { session: displayed } = reconcileServerSession(
+        changedId,
+        detail.session,
+        capturedVersion,
+      );
+      const reconciled = reconcileServerSessions(list.sessions, capturedVersions, {
+        initialIds,
+        currentDetail: displayed,
+      }).filter((item) => !deletedIdsRef.current.has(item.id));
+      // Same commit as resync: a newer list response winning the shared
+      // mode state must be the mode the detail shows.
+      setSession(withActiveListMode(displayed, reconciled));
+      setSessions(reconciled);
+      setProviderId(displayed.providerId);
+      setModel(displayed.model);
       setUi((previous) => ({
         ...previous,
-        messages: detail.session.messages,
-        todos: detail.session.todos,
+        messages: displayed.messages,
+        todos: displayed.todos,
       }));
     } catch (error) {
       if (
@@ -258,12 +423,15 @@ export function useSessionRefresh({
     contentRevisionRef,
     deletedIdsRef,
     loadGenerationRef,
-    restoreMode,
     runGenerationRef,
     runningRef,
     sessionId,
     switchingToRef,
-    setMode,
+    reconcileServerSession,
+    reconcileServerSessions,
+    getModeVersion,
+    snapshotModeVersions,
+    snapshotSessionIds,
     setModel,
     setProviderId,
     setSession,

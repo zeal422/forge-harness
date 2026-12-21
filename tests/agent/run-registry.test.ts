@@ -4,6 +4,8 @@ import type { ApprovalRequest, QuestionRequest, ToolName } from '@/lib/types';
 
 const approval = (callId: string, tool: ToolName = 'bash'): ApprovalRequest => ({
   callId,
+  interactionId: `int-${callId}`,
+  toolCallInstanceId: `inst-${callId}`,
   tool,
   args: { command: 'ls' },
   reason: 'shell command',
@@ -12,6 +14,8 @@ const approval = (callId: string, tool: ToolName = 'bash'): ApprovalRequest => (
 
 const question = (callId: string): QuestionRequest => ({
   callId,
+  interactionId: `int-${callId}`,
+  toolCallInstanceId: `inst-${callId}`,
   question: 'Which colour?',
   options: ['red'],
   createdAt: new Date().toISOString(),
@@ -32,7 +36,7 @@ describe('RunRegistry', () => {
     const registry = new RunRegistry();
     const run = registry.start('s1', 'r1');
     const promise = registry.requestApproval('s1', approval('c1'), new AbortController().signal);
-    expect(registry.resolveApproval('c1', 'allow')).toBe(true);
+    expect(registry.resolveApproval('s1', 'c1', 'int-c1', 'allow')).toBe(true);
     await expect(promise).resolves.toEqual({ decision: 'allow' });
 
     const second = registry.requestApproval(
@@ -40,7 +44,7 @@ describe('RunRegistry', () => {
       approval('c2', 'edit_file'),
       new AbortController().signal,
     );
-    registry.resolveApproval('c2', 'allow', true);
+    registry.resolveApproval('s1', 'c2', 'int-c2', 'allow', true);
     await expect(second).resolves.toEqual({ decision: 'allow' });
     expect(run.allowedTools.has('edit_file')).toBe(true);
   });
@@ -49,9 +53,9 @@ describe('RunRegistry', () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
     const promise = registry.requestApproval('s1', approval('c1'), new AbortController().signal);
-    expect(registry.resolveApproval('c1', 'deny')).toBe(true);
+    expect(registry.resolveApproval('s1', 'c1', 'int-c1', 'deny')).toBe(true);
     await expect(promise).resolves.toEqual({ decision: 'deny' });
-    expect(registry.resolveApproval('missing', 'allow')).toBe(false);
+    expect(registry.resolveApproval('s1', 'missing', 'int-missing', 'allow')).toBe(false);
   });
 
   it('denies pending approvals when the run aborts or finishes', async () => {
@@ -73,9 +77,9 @@ describe('RunRegistry', () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
     const promise = registry.requestQuestion('s1', question('q1'), new AbortController().signal);
-    expect(registry.answerQuestion('q1', 'red')).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', 'red')).toBe('resolved');
     await expect(promise).resolves.toBe('red');
-    expect(registry.answerQuestion('missing', 'blue')).toBe('not-found');
+    expect(registry.answerQuestion('s1', 'missing', 'int-missing', 'blue')).toBe('not-found');
   });
 
   it('expires approvals and questions after the timeout', async () => {
@@ -156,7 +160,7 @@ describe('RunRegistry', () => {
     const pending = registry.listPending('s1');
     expect(JSON.stringify(pending)).not.toContain('hunter2secretvalue99');
     expect(pending.approvals[0]).not.toHaveProperty('ruleArgs');
-    expect(registry.getPendingApproval('c1')?.ruleArgs).toEqual({
+    expect(registry.getPendingApproval('s1', 'c1', 'int-c1')?.ruleArgs).toEqual({
       command: 'hunter2secretvalue99 deploy',
     });
     registry.finish('s1', 'completed');
@@ -178,7 +182,7 @@ describe('RunRegistry', () => {
     const pending = registry.listPending('s1', [secret]);
     expect(JSON.stringify(pending.approvals[0]!.args)).not.toContain(secret);
     expect(pending.approvals[0]!.reason).not.toContain(secret);
-    expect(registry.resolveApproval('c1', 'allow')).toBe(true);
+    expect(registry.resolveApproval('s1', 'c1', 'int-c1', 'allow')).toBe(true);
     await expect(promise).resolves.toEqual({ decision: 'allow' });
   });
 
@@ -186,12 +190,14 @@ describe('RunRegistry', () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
     void registry.requestApproval('s1', approval('c1'), new AbortController().signal);
-    expect(registry.getPendingApproval('c1')).toMatchObject({
+    expect(registry.getPendingApproval('s1', 'c1', 'int-c1')).toMatchObject({
       callId: 'c1',
+      interactionId: 'int-c1',
+      toolCallInstanceId: 'inst-c1',
       tool: 'bash',
       sessionId: 's1',
     });
-    expect(registry.getPendingApproval('missing')).toBeNull();
+    expect(registry.getPendingApproval('s1', 'missing', 'int-missing')).toBeNull();
   });
 });
 
@@ -200,7 +206,9 @@ describe('approval comments and pending lookup', () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
     const promise = registry.requestApproval('s1', approval('c9'), new AbortController().signal);
-    expect(registry.resolveApproval('c9', 'deny', false, 'use the staging db')).toBe(true);
+    expect(
+      registry.resolveApproval('s1', 'c9', 'int-c9', 'deny', false, 'use the staging db'),
+    ).toBe(true);
     await expect(promise).resolves.toEqual({ decision: 'deny', comment: 'use the staging db' });
   });
 
@@ -280,6 +288,8 @@ describe('question option ids and scoped answers', () => {
       's1',
       {
         callId: 'q1',
+        interactionId: 'int-q1',
+        toolCallInstanceId: 'inst-q1',
         question: `which ${secret}?`,
         options: [`opt ${secret}`, 'plain'],
         optionIds: ['oid-1', 'oid-2'],
@@ -294,7 +304,7 @@ describe('question option ids and scoped answers', () => {
     expect(pending.questions[0]!.optionIds).toEqual(['oid-1', 'oid-2']);
     expect(pending.questions[0]).not.toHaveProperty('displayOptions');
     // Stored state is untouched: answering by id still resolves the raw option.
-    expect(registry.answerQuestion('q1', 'ignored', 'oid-1')).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', 'ignored', 'oid-1')).toBe('resolved');
     await expect(promise).resolves.toBe(`opt ${secret}`);
   });
 
@@ -308,6 +318,8 @@ describe('question option ids and scoped answers', () => {
       's1',
       {
         callId: 'q1',
+        interactionId: 'int-q1',
+        toolCallInstanceId: 'inst-q1',
         question: 'pick',
         options: [`key=${first}`, `key=${second}`],
         optionIds: ['oid-first', 'oid-second'],
@@ -316,7 +328,9 @@ describe('question option ids and scoped answers', () => {
       ['key=[redacted]', 'key=[redacted]'],
     );
     // The submitted label exceeds the literal limit, but the id decides.
-    expect(registry.answerQuestion('q1', 'x'.repeat(9_000), 'oid-second')).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', 'x'.repeat(9_000), 'oid-second')).toBe(
+      'resolved',
+    );
     await expect(promise).resolves.toBe(`key=${second}`);
   });
 
@@ -331,7 +345,9 @@ describe('question option ids and scoped answers', () => {
         options: ['raw-secret-option'],
         optionIds: ['oid-real'],
       });
-      expect(registry.answerQuestion(callId, 'literal answer', optionId)).toBe('resolved');
+      expect(
+        registry.answerQuestion('s1', callId, `int-${callId}`, 'literal answer', optionId),
+      ).toBe('resolved');
       await expect(promise).resolves.toBe('literal answer');
     }
   });
@@ -342,13 +358,15 @@ describe('question option ids and scoped answers', () => {
     const secret = 'oldtabsecretvalue99';
     const promise = pendingWith(registry, 's1', {
       callId: 'q1',
+      interactionId: 'int-q1',
+      toolCallInstanceId: 'inst-q1',
       question: 'pick',
       options: [`code ${secret}`],
       optionIds: ['oid-1'],
       createdAt: new Date().toISOString(),
     });
     const redactedLabel = 'code [redacted]';
-    expect(registry.answerQuestion('q1', redactedLabel)).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', redactedLabel)).toBe('resolved');
     await expect(promise).resolves.toBe(redactedLabel);
   });
 
@@ -356,9 +374,11 @@ describe('question option ids and scoped answers', () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
     const promise = pendingWith(registry, 's1', question('q1'));
-    expect(registry.answerQuestion('q1', 'x'.repeat(8_001))).toBe('answer-too-long');
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', 'x'.repeat(8_001))).toBe(
+      'answer-too-long',
+    );
     expect(registry.listPending('s1').questions).toHaveLength(1);
-    expect(registry.answerQuestion('q1', 'short enough')).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', 'short enough')).toBe('resolved');
     await expect(promise).resolves.toBe('short enough');
   });
 
@@ -376,6 +396,8 @@ describe('question option ids and scoped answers', () => {
       's1',
       {
         callId: 'q-captured',
+        interactionId: 'int-q-captured',
+        toolCallInstanceId: 'inst-q-captured',
         question: 'pick',
         options: [rawOption],
         optionIds: ['oid-1'],
@@ -383,18 +405,24 @@ describe('question option ids and scoped answers', () => {
       },
       [expanded],
     );
-    expect(registry.answerQuestion('q-captured', expanded)).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'q-captured', 'int-q-captured', expanded)).toBe(
+      'resolved',
+    );
     await expect(captured).resolves.toBe(expanded);
 
     // Current-secrets recovery covers labels without a captured copy.
     const current = pendingWith(registry, 's1', {
       callId: 'q-current',
+      interactionId: 'int-q-current',
+      toolCallInstanceId: 'inst-q-current',
       question: 'pick',
       options: [rawOption],
       optionIds: ['oid-1'],
       createdAt: new Date().toISOString(),
     });
-    expect(registry.answerQuestion('q-current', expanded, undefined, [secret])).toBe('resolved');
+    expect(
+      registry.answerQuestion('s1', 'q-current', 'int-q-current', expanded, undefined, [secret]),
+    ).toBe('resolved');
     await expect(current).resolves.toBe(expanded);
 
     // Whitespace-padded submissions still match on trimmed equality.
@@ -403,6 +431,8 @@ describe('question option ids and scoped answers', () => {
       's1',
       {
         callId: 'q-padded',
+        interactionId: 'int-q-padded',
+        toolCallInstanceId: 'inst-q-padded',
         question: 'pick',
         options: [rawOption],
         optionIds: ['oid-1'],
@@ -411,7 +441,7 @@ describe('question option ids and scoped answers', () => {
       [expanded],
     );
     const submitted = `  ${expanded}  `;
-    expect(registry.answerQuestion('q-padded', submitted)).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'q-padded', 'int-q-padded', submitted)).toBe('resolved');
     await expect(padded).resolves.toBe(submitted);
   });
 
@@ -425,6 +455,8 @@ describe('question option ids and scoped answers', () => {
       's1',
       {
         callId: 'q-rehydrated',
+        interactionId: 'int-q-rehydrated',
+        toolCallInstanceId: 'inst-q-rehydrated',
         question: 'pick',
         options: [rawOption],
         optionIds: ['oid-1'],
@@ -438,7 +470,9 @@ describe('question option ids and scoped answers', () => {
     expect(registry.listPending('s1', [secret]).questions[0]!.options![0]).toBe(issued);
     expect(registry.listPending('s1', [secret]).questions[0]).not.toHaveProperty('issuedLabels');
     // After rotation the label matches neither captured nor current labels.
-    expect(registry.answerQuestion('q-rehydrated', issued, undefined, [])).toBe('resolved');
+    expect(
+      registry.answerQuestion('s1', 'q-rehydrated', 'int-q-rehydrated', issued, undefined, []),
+    ).toBe('resolved');
     await expect(promise).resolves.toBe(issued);
   });
 
@@ -448,6 +482,8 @@ describe('question option ids and scoped answers', () => {
     registry.start('s2', 'r2');
     const first = pendingWith(registry, 's1', {
       callId: 'shared',
+      interactionId: 'int-s1-shared',
+      toolCallInstanceId: 'inst-shared',
       question: 'one',
       options: ['first-raw'],
       optionIds: ['oid-first'],
@@ -455,32 +491,40 @@ describe('question option ids and scoped answers', () => {
     });
     const second = pendingWith(registry, 's2', {
       callId: 'shared',
+      interactionId: 'int-s2-shared',
+      toolCallInstanceId: 'inst-shared',
       question: 'two',
       options: ['second-raw'],
       optionIds: ['oid-second'],
       createdAt: new Date().toISOString(),
     });
     // A mismatched session resolves nothing and leaves both pendings intact.
-    expect(registry.answerQuestion('shared', 'nope', 'oid-second', [], 'ghost')).toBe('not-found');
+    expect(registry.answerQuestion('ghost', 'shared', 'int-s2-shared', 'nope', 'oid-second')).toBe(
+      'not-found',
+    );
     expect(registry.listPending('s1').questions).toHaveLength(1);
     expect(registry.listPending('s2').questions).toHaveLength(1);
     // Scoped by session and id resolves only the addressed question.
-    expect(registry.answerQuestion('shared', 'label', 'oid-second', [], 's2')).toBe('resolved');
+    expect(registry.answerQuestion('s2', 'shared', 'int-s2-shared', 'label', 'oid-second')).toBe(
+      'resolved',
+    );
     await expect(second).resolves.toBe('second-raw');
     expect(registry.listPending('s1').questions).toHaveLength(1);
     // Scoped free text resolves the addressed session too.
-    expect(registry.answerQuestion('shared', 'free text', undefined, [], 's1')).toBe('resolved');
+    expect(registry.answerQuestion('s1', 'shared', 'int-s1-shared', 'free text')).toBe('resolved');
     await expect(first).resolves.toBe('free text');
   });
 
-  it('keeps the legacy global scan when no session is supplied', async () => {
+  it('never falls back to a global scan: wrong session or interaction resolves nothing', async () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
     registry.start('s2', 'r2');
     const first = pendingWith(registry, 's1', question('shared'));
     const second = pendingWith(registry, 's2', question('shared'));
-    expect(registry.answerQuestion('shared', 'legacy')).toBe('resolved');
-    await expect(first).resolves.toBe('legacy');
+    expect(registry.answerQuestion('s2', 'shared', 'int-wrong', 'nope')).toBe('not-found');
+    expect(registry.answerQuestion('ghost', 'shared', 'int-shared', 'nope')).toBe('not-found');
+    expect(registry.answerQuestion('s1', 'shared', 'int-shared', 'scoped')).toBe('resolved');
+    await expect(first).resolves.toBe('scoped');
     expect(registry.listPending('s2').questions).toHaveLength(1);
     registry.finish('s2', 'completed');
     await expect(second).resolves.toBe('');

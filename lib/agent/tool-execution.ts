@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { TodoItem, ToolName } from '../types';
 import { truncate } from '../utils';
 import type { AgentMessage } from './types';
@@ -5,9 +6,21 @@ import { DEFAULT_TOOL_TIMEOUT_MS, type RunDeps } from './run-types';
 import type { ToolDefinition, ToolResult } from '../tools/types';
 import { firePostToolUseHooks, firePreToolUseHooks } from './hooks';
 import { evaluatePermission, specifierForTool } from './permissions';
-import { hasCredentialPathArg, hasCredentialPathData, redactToolArgs } from './run-secrets';
+import {
+  hasCredentialPathArg,
+  hasCredentialPathData,
+  maskUrlPasswordsDeep,
+  redactToolArgs,
+} from './run-secrets';
 import { safeEmit } from './history';
-import { redactDeep, redactText, REDACTION_EXEMPT_TOOLS } from '../security/redact';
+import {
+  maskUrlPasswords,
+  redactDeep,
+  redactText,
+  REDACTION_EXEMPT_TOOLS,
+} from '../security/redact';
+import { createToolCallSecretState } from './tool-execution-secrets';
+import { rejectToolCall } from './tool-lifecycle';
 
 export interface ToolExecutionContext {
   deps: RunDeps;
@@ -57,65 +70,29 @@ export async function executeToolCall(
   const args = parseArgs(call.arguments);
   const tool = ctx.toolMap.get(toolName);
   const risk = tool ? (tool.evaluateRisk ? tool.evaluateRisk(args) : tool.risk) : 'execute';
-  // A getter resolves fresh per call so mid-run credentials join the set.
-  // The initial lookup is forced: it feeds outward surfaces (the tool_call
-  // event and the persisted row) before any wait can refresh it later.
-  const asSecretList = (value: unknown): string[] =>
-    Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
-  type SecretsGetter = (force?: boolean) => ReadonlyArray<string>;
-  const callSecretsGetter = (getter: SecretsGetter, force = false): string[] => {
-    try {
-      return asSecretList(getter(force));
-    } catch {
-      return [];
-    }
-  };
-  const secretsGetter = typeof deps.secrets === 'function' ? (deps.secrets as SecretsGetter) : null;
-  let resolvedSecrets = secretsGetter
-    ? callSecretsGetter(secretsGetter, true)
-    : asSecretList(deps.secrets ?? []);
-  const refreshSecrets = (): ReadonlyArray<string> => {
-    if (secretsGetter) {
-      // Forced refresh at continuation points (after approval, hook and
-      // execution waits) bypasses the runner TTL cache, so credentials
-      // added during the wait join before any protected surface is built.
-      // Keep the union observed during this call so a credential rotated
-      // away mid-call still masks call-start values. A malformed or
-      // throwing getter degrades to no new secrets.
-      resolvedSecrets = [
-        ...new Set([...resolvedSecrets, ...callSecretsGetter(secretsGetter, true)]),
-      ];
-    }
-    return resolvedSecrets;
-  };
-  // Arguments cross several boundaries the result redactor never sees:
-  // persisted tool-call rows (resent to the provider from stored history),
-  // SSE events, approval payloads and HTTP hook payloads. Everything
-  // outward gets the redacted copy; the tool itself still runs the
-  // original arguments, and permission evaluation keeps the originals too.
-  const safeArgs = redactToolArgs(args, resolvedSecrets);
-  // Refreshes mutate this object in place: the pending approval holds this
-  // reference, so listPending sees the re-redacted args after a wait.
-  const refreshSafeArgs = (): Record<string, unknown> => {
-    const fresh = redactToolArgs(args, resolvedSecrets);
-    for (const key of Object.keys(safeArgs)) delete safeArgs[key];
-    Object.assign(safeArgs, fresh);
-    return safeArgs;
-  };
+  const secretState = createToolCallSecretState(deps.secrets, args);
+  const safeArgs = secretState.safeArgs;
+  const resolvedSecrets = () => secretState.getSecrets();
+  const refreshSecrets = () => secretState.refreshSecrets();
+  const refreshSafeArgs = () => secretState.refreshSafeArgs();
 
-  // Persistence updates target the row addToolCall actually wrote: a
-  // provider-duplicate call id is suffixed there, and updating by the
-  // provider id would overwrite the first call's row. Events and the
-  // model-facing history keep the provider call id untouched.
+  // Unknown provider names are untrusted text; registry names pass through.
+  const outwardToolName = tool
+    ? toolName
+    : (redactText(toolName, { secrets: resolvedSecrets() }) as ToolName);
   const persistId = persist
     ? deps.store!.addToolCall({
         sessionId: deps.sessionId,
         messageId: ctx.messageId,
         id: callId,
-        tool: toolName,
+        tool: outwardToolName,
         args: safeArgs,
       }).id
     : callId;
+  // Durable instance id: the persisted row id, or a minted UUID when not
+  // persisted. Provider callId stays separate on events/history.
+  const toolCallInstanceId = persist ? persistId : randomUUID();
+  let askedInteractionId: string | undefined;
   // Re-redacted args computed after a wait are written back here so a
   // credential added while waiting cannot survive in the stored row.
   const persistSafeArgs = (): void => {
@@ -128,39 +105,41 @@ export async function executeToolCall(
     if (!approvalNote) return;
     approvalNoteEntry = {
       role: 'user',
-      content: redactText(approvalNote, { secrets: resolvedSecrets }),
+      content: redactText(approvalNote, { secrets: resolvedSecrets() }),
     };
     history.push(approvalNoteEntry);
   };
   // Rewrite the pushed entry with the final set after execution.
   const reRedactApprovalNote = (): void => {
     if (approvalNoteEntry && approvalNote) {
-      approvalNoteEntry.content = redactText(approvalNote, { secrets: resolvedSecrets });
+      approvalNoteEntry.content = redactText(approvalNote, { secrets: resolvedSecrets() });
     }
   };
   safeEmit(deps.emit, {
     type: 'tool_call',
     callId,
+    toolCallInstanceId,
     messageId: ctx.messageId,
-    tool: toolName,
+    tool: outwardToolName,
     args: safeArgs,
     risk,
   });
 
   if (!tool) {
     const output = `Tool error: unknown tool "${toolName}".`;
-    if (persist) {
-      deps.store!.updateToolCall(persistId, { status: 'error', result: output, durationMs: 0 });
-    }
-    safeEmit(deps.emit, {
-      type: 'tool_result',
-      callId,
-      tool: toolName,
-      status: 'error',
-      output,
-      durationMs: 0,
-    });
-    history.push({ role: 'tool', toolCallId: callId, name: toolName, content: output });
+    history.push(
+      rejectToolCall(
+        deps,
+        persist,
+        persistId,
+        callId,
+        toolCallInstanceId,
+        outwardToolName,
+        'error',
+        output,
+        refreshSecrets,
+      ),
+    );
     return { aborted: false, counted: false, history };
   }
 
@@ -175,20 +154,21 @@ export async function executeToolCall(
 
   if (permission.decision === 'deny') {
     const output = redactText(`Permission denied: ${permission.reason}`, {
-      secrets: resolvedSecrets,
+      secrets: resolvedSecrets(),
     });
-    if (persist) {
-      deps.store!.updateToolCall(persistId, { status: 'denied', result: output, durationMs: 0 });
-    }
-    safeEmit(deps.emit, {
-      type: 'tool_result',
-      callId,
-      tool: toolName,
-      status: 'denied',
-      output,
-      durationMs: 0,
-    });
-    history.push({ role: 'tool', toolCallId: callId, name: toolName, content: output });
+    history.push(
+      rejectToolCall(
+        deps,
+        persist,
+        persistId,
+        callId,
+        toolCallInstanceId,
+        toolName,
+        'denied',
+        output,
+        refreshSecrets,
+      ),
+    );
     return { aborted: false, counted: false, history };
   }
 
@@ -196,17 +176,15 @@ export async function executeToolCall(
     if (persist) {
       deps.store!.updateToolCall(persistId, { status: 'awaiting_approval' });
     }
-    const reason = redactText(permission.reason, { secrets: resolvedSecrets });
-    safeEmit(deps.emit, {
-      type: 'approval_required',
-      callId,
-      tool: toolName,
-      args: safeArgs,
-      reason,
-    });
-    const approval = await deps.requestApproval(
+    const reason = redactText(permission.reason, { secrets: resolvedSecrets() });
+    const interactionId = randomUUID();
+    // Register synchronously first: a client POST racing the event must
+    // always find the pending entry. No await between register and emit.
+    const approvalPromise = deps.requestApproval(
       {
         callId,
+        interactionId,
+        toolCallInstanceId,
         tool: toolName,
         args: safeArgs,
         reason,
@@ -218,36 +196,49 @@ export async function executeToolCall(
       },
       deps.signal,
     );
+    safeEmit(deps.emit, {
+      type: 'approval_required',
+      callId,
+      interactionId,
+      toolCallInstanceId,
+      tool: toolName,
+      args: safeArgs,
+      reason,
+    });
+    const approval = await approvalPromise;
     // The approval wait may have spanned a credential change: refresh
     // before the denial output below and before hook payloads are built.
     refreshSecrets();
-    safeEmit(deps.emit, { type: 'approval_resolved', callId, decision: approval.decision });
+    safeEmit(deps.emit, {
+      type: 'approval_resolved',
+      callId,
+      interactionId,
+      toolCallInstanceId,
+      decision: approval.decision,
+    });
     if (approval.decision !== 'allow') {
       const comment = approval.comment?.trim();
       const output = redactText(
         comment
           ? `Permission denied by the user: ${comment}. Do not retry the same action without changing your approach or asking for clarification.`
           : 'Permission denied by the user. Do not retry the same action without changing your approach or asking for clarification.',
-        { secrets: resolvedSecrets },
+        { secrets: resolvedSecrets() },
       );
       refreshSafeArgs();
-      if (persist) {
-        deps.store!.updateToolCall(persistId, {
-          status: 'denied',
-          args: safeArgs,
-          result: output,
-          durationMs: 0,
-        });
-      }
-      safeEmit(deps.emit, {
-        type: 'tool_result',
-        callId,
-        tool: toolName,
-        status: 'denied',
-        output,
-        durationMs: 0,
-      });
-      history.push({ role: 'tool', toolCallId: callId, name: toolName, content: output });
+      history.push(
+        rejectToolCall(
+          deps,
+          persist,
+          persistId,
+          callId,
+          toolCallInstanceId,
+          toolName,
+          'denied',
+          output,
+          refreshSecrets,
+          safeArgs,
+        ),
+      );
       return { aborted: false, counted: false, history };
     }
     refreshSafeArgs();
@@ -275,25 +266,21 @@ export async function executeToolCall(
     persistSafeArgs();
     if (verdict.blocked) {
       const output = redactText(`Permission denied: ${verdict.reason}`, {
-        secrets: resolvedSecrets,
+        secrets: resolvedSecrets(),
       });
-      if (persist) {
-        deps.store!.updateToolCall(persistId, {
-          status: 'denied',
-          result: output,
-          durationMs: 0,
-        });
-      }
-      safeEmit(deps.emit, {
-        type: 'tool_result',
+      const entry = rejectToolCall(
+        deps,
+        persist,
+        persistId,
         callId,
-        tool: toolName,
-        status: 'denied',
+        toolCallInstanceId,
+        toolName,
+        'denied',
         output,
-        durationMs: 0,
-      });
+        refreshSecrets,
+      );
       pushApprovalNote();
-      history.push({ role: 'tool', toolCallId: callId, name: toolName, content: output });
+      history.push(entry);
       return { aborted: false, counted: false, history };
     }
   }
@@ -330,6 +317,7 @@ export async function executeToolCall(
       tool.execute(args, {
         sessionId: deps.sessionId,
         callId,
+        toolCallInstanceId,
         workspace: deps.workspace,
         dataDir: deps.dataDir,
         signal: toolController.signal,
@@ -340,8 +328,18 @@ export async function executeToolCall(
         store: deps.store,
         emit: deps.emit,
         setTodos: ctx.setTodos,
-        askUser: (question, options, optionIds, displayOptions) =>
-          deps.askUser(question, options, callId, optionIds, displayOptions),
+        askUser: (question, options, optionIds, displayOptions, interactionId, askedInstanceId) => {
+          askedInteractionId = interactionId;
+          return deps.askUser(
+            question,
+            options,
+            callId,
+            optionIds,
+            displayOptions,
+            interactionId,
+            askedInstanceId ?? toolCallInstanceId,
+          );
+        },
         runSubagent: deps.runSubagent,
       }),
       timeoutPromise,
@@ -360,9 +358,9 @@ export async function executeToolCall(
     toolController.abort();
   }
   const durationMs = Math.round(performance.now() - toolStartedAt);
-  // Execution itself is a wait too: refresh once more so a credential
-  // added while the tool ran still masks its result and data blob.
+  // Execution is a wait too: refresh so mid-run credentials mask results.
   refreshSecrets();
+  const finalToolName = redactText(toolName, { secrets: resolvedSecrets() }) as ToolName;
   refreshSafeArgs();
   reRedactApprovalNote();
   // Redact before anything downstream: the store, the transcript and the model
@@ -370,20 +368,26 @@ export async function executeToolCall(
   // asked to see exactly that content, unless the file is credential-shaped.
   // Credential files mask every assignment value: shape patterns alone miss
   // generic .env keys and credential-bearing URLs when those secrets were
-  // never configured in Forge.
+  // never configured in Forge. Exempt reads keep configured secrets raw but
+  // still mask complete URL userinfo passwords, matching the read-copy path.
   const credentialContext = hasCredentialPathData(result.data) || hasCredentialPathArg(args);
-  const redactionOptions = { secrets: resolvedSecrets, maskAllAssignments: credentialContext };
+  const redactionOptions = { secrets: resolvedSecrets(), maskAllAssignments: credentialContext };
   const exempt = REDACTION_EXEMPT_TOOLS.has(toolName) && !credentialContext;
   const output = truncate(
-    exempt ? result.output : redactText(result.output, redactionOptions),
+    exempt ? maskUrlPasswords(result.output) : redactText(result.output, redactionOptions),
     60_000,
   );
   const safeData =
-    exempt || result.data === undefined ? result.data : redactDeep(result.data, redactionOptions);
+    result.data === undefined
+      ? undefined
+      : exempt
+        ? maskUrlPasswordsDeep(result.data)
+        : redactDeep(result.data, redactionOptions);
 
   if (persist) {
     deps.store!.updateToolCall(persistId, {
       status: resultStatus,
+      tool: finalToolName,
       args: safeArgs,
       result: output,
       data: safeData ?? null,
@@ -393,23 +397,26 @@ export async function executeToolCall(
   safeEmit(deps.emit, {
     type: 'tool_result',
     callId,
-    tool: toolName,
+    toolCallInstanceId,
+    tool: finalToolName,
     status: resultStatus,
     output,
     data: safeData,
     durationMs,
   });
-  if (toolName === 'ask_user') {
+  if (askedInteractionId !== undefined) {
     safeEmit(deps.emit, {
       type: 'question_answered',
       callId,
+      interactionId: askedInteractionId,
+      toolCallInstanceId,
       answer: output.startsWith('User answered:') ? output.slice(14).trimStart() : '',
     });
   }
   history.push({
     role: 'tool',
     toolCallId: callId,
-    name: toolName,
+    name: finalToolName,
     content: output,
   });
 
@@ -420,7 +427,7 @@ export async function executeToolCall(
         {
           ...hookPayload,
           // Rebuilt from originals with the latest set, so credentials added during waits are covered.
-          args: redactToolArgs(args, resolvedSecrets),
+          args: redactToolArgs(args, resolvedSecrets()),
           status: resultStatus,
           // Redact the full output before truncating so no secret splits at the cap boundary.
           output: truncate(redactText(result.output, redactionOptions), 60_000),

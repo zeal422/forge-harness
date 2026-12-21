@@ -2,7 +2,7 @@
 
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 import { apiFetch } from '@/lib/client/api';
-import type { SessionDetail } from '@/lib/types';
+import type { PermissionMode, SessionDetail } from '@/lib/types';
 import type { RunUiState } from '@/lib/client/run-events';
 import type { SessionPayload } from '@/lib/client/transcript';
 
@@ -26,6 +26,10 @@ export function useRunStop({
   activateDeferredVerdicts,
   deliverDetailToWatches,
   abortStream,
+  clearStreamIntake,
+  pendingRevisionRef,
+  reconcileServerSession,
+  getModeVersion,
   setSession,
   setUi,
 }: {
@@ -41,6 +45,14 @@ export function useRunStop({
     generations?: ReadonlySet<number>,
   ) => void;
   abortStream: () => void;
+  clearStreamIntake: () => void;
+  pendingRevisionRef: MutableRefObject<number>;
+  reconcileServerSession: (
+    sessionId: string,
+    serverSession: SessionDetail,
+    capturedVersion: number,
+  ) => { session: SessionDetail; applied: boolean; presentedMode: PermissionMode };
+  getModeVersion: (sessionId: string) => number;
   setSession: Dispatch<SetStateAction<SessionDetail | null>>;
   setUi: Dispatch<SetStateAction<RunUiState>>;
 }) {
@@ -51,6 +63,8 @@ export function useRunStop({
     // with the generation of the run they queue behind.
     const stoppedGeneration = sendSeqRef.current;
     const stopGeneration = ++sendSeqRef.current;
+    clearStreamIntake();
+    pendingRevisionRef.current += 1;
     abortStream();
     clearRunPolling();
     try {
@@ -80,6 +94,7 @@ export function useRunStop({
         }));
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
+      const capturedVersion = getModeVersion(stoppedId);
       const { session: detail } = await apiFetch<SessionPayload>(
         `/api/sessions/${encodeURIComponent(stoppedId)}`,
       );
@@ -95,11 +110,12 @@ export function useRunStop({
         activateDeferredVerdicts(stoppedId, stopGeneration);
         return;
       }
-      setSession(detail);
+      const { session: displayed } = reconcileServerSession(stoppedId, detail, capturedVersion);
+      setSession(displayed);
       setUi((previous) => ({
         ...previous,
-        messages: detail.messages,
-        todos: detail.todos,
+        messages: displayed.messages,
+        todos: displayed.todos,
         streamingId: null,
         approvals: {},
         questions: {},
@@ -110,10 +126,10 @@ export function useRunStop({
       // passed, so no newer stream owns this session: deliver this
       // snapshot now, and activate the stopped generations so a still
       // running snapshot keeps fetching instead of waiting for fallback.
-      deliverDetailToWatches(stoppedId, detail);
+      deliverDetailToWatches(stoppedId, displayed);
       activateDeferredVerdicts(stoppedId, stoppedGeneration);
       activateDeferredVerdicts(stoppedId, stopGeneration);
-      if (detail.status === 'running') {
+      if (displayed.status === 'running') {
         // The server is still unwinding (a provider stream or tool
         // call ignoring abort past the stop delay). Keep observing:
         // polling's aborted branch applies the eventual terminal
@@ -136,6 +152,10 @@ export function useRunStop({
     }
   }, [
     abortStream,
+    clearStreamIntake,
+    getModeVersion,
+    pendingRevisionRef,
+    reconcileServerSession,
     activateDeferredVerdicts,
     activeSessionRef,
     clearRunPolling,

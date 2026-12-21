@@ -15,6 +15,7 @@ export interface CompactResponse {
   overBudget: boolean | null;
   maxChars: number;
   summary: string | null;
+  summarySource: 'model' | 'fallback' | null;
   /** Failure detail on `error` results; the production route sends these as HTTP 500 instead. */
   error?: string;
 }
@@ -26,7 +27,11 @@ export interface SlashCommandContext {
   providers: ClientAppConfig['providers'];
   sendMessage: (content: string) => Promise<void>;
   stop: () => Promise<void>;
-  setMode: (mode: PermissionMode) => void;
+  changeMode: (
+    mode: PermissionMode,
+  ) => Promise<
+    { ok: true; mode: PermissionMode } | { ok: false; mode: PermissionMode; error: string }
+  >;
   setModel: (model: string) => void;
   setProvider: (providerId: string, model: string) => void;
   resync: () => Promise<void>;
@@ -79,8 +84,10 @@ export async function executeSlashCommand(
         ctx.showToast('Stop the running agent before switching modes.');
         break;
       }
-      ctx.setMode(next);
-      ctx.showToast(`Permission mode: ${next}`);
+      const result = await ctx.changeMode(next);
+      // The mode hook already showed the error toast on failure; only a
+      // settled server-effective mode earns the success line.
+      if (result.ok) ctx.showToast(`Permission mode: ${result.mode}`);
       break;
     }
     case 'model': {
@@ -155,7 +162,15 @@ export async function executeSlashCommand(
           );
           break;
         }
-        if (result.overBudget === true && result.charsAfter !== null) {
+        if (result.summarySource === 'fallback') {
+          const base =
+            'Compaction used a fallback note: the summarizer failed or produced no usable summary text, so older messages were replaced with a generic note.';
+          ctx.showToast(
+            result.overBudget === true && result.charsAfter !== null
+              ? `${base} History is still over the ${result.maxChars}-character budget (${result.charsAfter} chars in history).`
+              : base,
+          );
+        } else if (result.overBudget === true && result.charsAfter !== null) {
           ctx.showToast(
             `Compacted, but history is still over the ${result.maxChars}-character budget (${result.charsAfter} chars in history).`,
           );

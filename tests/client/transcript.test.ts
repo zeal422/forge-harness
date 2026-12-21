@@ -25,6 +25,7 @@ function message(overrides: Partial<ChatMessage> = {}): ChatMessage {
 function toolCall(overrides: Partial<ToolCallRecord> = {}): ToolCallRecord {
   return {
     id: 'c1',
+    toolCallInstanceId: 'c1',
     messageId: 'm1',
     tool: 'bash',
     args: { command: 'ls' },
@@ -98,17 +99,19 @@ describe('transcript helpers', () => {
   });
 
   it('leaves sibling tool calls untouched when patching a later call', () => {
-    const first = toolCall({ id: 'c1' });
-    const second = toolCall({ id: 'c2' });
+    const first = toolCall({ id: 'c1', toolCallInstanceId: 'c1' });
+    const second = toolCall({ id: 'c2', toolCallInstanceId: 'c2' });
     const messages = [message({ toolCalls: [first, second] })];
     const patched = patchToolCall(messages, 'c2', (call) => ({ ...call, status: 'success' }));
     expect(patched[0]!.toolCalls[0]).toBe(first);
     expect(patched[0]!.toolCalls[1]).toMatchObject({ id: 'c2', status: 'success' });
   });
 
-  it('hydrates pending approvals and questions keyed by call id', () => {
+  it('hydrates pending approvals and questions keyed by toolCallInstanceId', () => {
     const approval: ApprovalRequest = {
       callId: 'a1',
+      interactionId: 'int-a1',
+      toolCallInstanceId: 'inst-a1',
       tool: 'bash',
       args: {},
       reason: 'runs a command',
@@ -116,6 +119,8 @@ describe('transcript helpers', () => {
     };
     const question: QuestionRequest = {
       callId: 'q1',
+      interactionId: 'int-q1',
+      toolCallInstanceId: 'inst-q1',
       question: 'Which file?',
       options: ['a', 'b'],
       optionIds: ['oid-a', 'oid-b'],
@@ -123,10 +128,10 @@ describe('transcript helpers', () => {
     };
     const hydrated = hydratePending({ approvals: [approval], questions: [question] });
     expect(hydrated).toEqual({
-      approvals: { a1: approval },
-      questions: { q1: question },
+      approvals: { 'inst-a1': approval },
+      questions: { 'inst-q1': question },
     });
-    expect(hydrated.questions.q1?.optionIds).toEqual(['oid-a', 'oid-b']);
+    expect(hydrated.questions['inst-q1']?.optionIds).toEqual(['oid-a', 'oid-b']);
     expect(hydratePending()).toEqual({ approvals: {}, questions: {} });
   });
 });

@@ -2,8 +2,11 @@ import { getStore, type HarnessStore } from '../db';
 import {
   collectConfiguredSecrets,
   isCredentialPath,
+  maskUrlPasswords,
   redactDeep,
+  redactIncompleteCredentialTail,
   redactText,
+  setOwnEntry,
   REDACTION_EXEMPT_TOOLS,
 } from '../security/redact';
 import type { ToolCallRecord } from '../types';
@@ -84,6 +87,28 @@ export function collectGuardedSecrets(store?: HarnessStore): string[] {
   }
 }
 
+/**
+ * Tail-masks a `<context-summary>` body: the credential tail sits at the
+ * end of the inner summary, before the closing tag, so the end-anchored
+ * helper runs on the unwrapped inner text and the wrapper is restored.
+ * The canonical persisted wrapper appends a fixed prose suffix after the
+ * closing tag; that suffix is preserved (standard redaction only) and the
+ * summary body is unwrapped regardless of what follows the tag. The inner
+ * group is greedy to the final closing tag, so a summary body that echoes
+ * an earlier closing tag still gets the tail guard at its real end.
+ */
+export function redactContextSummaryContent(
+  content: string,
+  secrets: ReadonlyArray<string>,
+): string {
+  const match = /^(<context-summary>\n?)([\s\S]*)(\n?<\/context-summary>)([\s\S]*)$/.exec(content);
+  if (!match) {
+    return redactIncompleteCredentialTail(redactText(content, { secrets }), secrets);
+  }
+  const inner = redactIncompleteCredentialTail(redactText(match[2]!, { secrets }), secrets);
+  return `${match[1]}${inner}${match[3]}${redactText(match[4]!, { secrets })}`;
+}
+
 function isCredentialPathValue(value: unknown): boolean {
   return typeof value === 'string' && isCredentialPath(value);
 }
@@ -122,6 +147,26 @@ export function redactToolArgs(
  * because imports accept args and data independently, so a benign
  * `data.path` beside a credential `args.path` must not downgrade masking.
  */
+/** Narrow complete-URL-userinfo mask over every string value, structure preserved. */
+export function maskUrlPasswordsDeep(value: unknown): unknown {
+  if (typeof value === 'string') return maskUrlPasswords(value);
+  if (Array.isArray(value)) {
+    const mapped = value.map((item) => maskUrlPasswordsDeep(item));
+    return mapped.every((item, index) => item === value[index]) ? value : mapped;
+  }
+  if (value && typeof value === 'object') {
+    const result: Record<string, unknown> = {};
+    let changed = false;
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const masked = maskUrlPasswordsDeep(item);
+      setOwnEntry(result, key, masked);
+      if (masked !== item) changed = true;
+    }
+    return changed ? result : value;
+  }
+  return value;
+}
+
 export function redactStoredToolCall(
   call: ToolCallRecord,
   secrets: ReadonlyArray<string>,
@@ -129,18 +174,31 @@ export function redactStoredToolCall(
   const args = call.args ?? {};
   const argsCredential = hasCredentialPathArg(args);
   const credential = hasCredentialPathData(call.data) || argsCredential;
-  const options = { secrets, maskAllAssignments: credential };
+  const options = { secrets, maskAllAssignments: credential, preserveIdentity: true };
   const exempt = REDACTION_EXEMPT_TOOLS.has(call.tool) && !credential;
-  return {
-    ...call,
-    args: redactDeep(args, { secrets, maskAllAssignments: argsCredential }),
-    result:
-      call.result === null || call.result === undefined || exempt
-        ? call.result
-        : redactText(call.result, options),
-    data:
-      call.data === null || call.data === undefined || exempt
-        ? call.data
-        : redactDeep(call.data, options),
-  };
+  const redactedArgs = redactDeep(args, {
+    secrets,
+    maskAllAssignments: argsCredential,
+    preserveIdentity: true,
+  });
+  // Exempt read_file content stays readable except complete URL userinfo
+  // passwords, which mask narrowly here (never the tail helper).
+  const redactedResult =
+    call.result === null || call.result === undefined
+      ? call.result
+      : exempt
+        ? maskUrlPasswords(call.result)
+        : redactText(call.result, options);
+  const redactedData =
+    call.data === null || call.data === undefined
+      ? call.data
+      : exempt
+        ? maskUrlPasswordsDeep(call.data)
+        : redactDeep(call.data, options);
+  // Nothing changed: reuse the stored row object so unchanged messages
+  // keep identity through redactedSessionCopy.
+  if (redactedArgs === call.args && redactedResult === call.result && redactedData === call.data) {
+    return call;
+  }
+  return { ...call, args: redactedArgs, result: redactedResult, data: redactedData };
 }

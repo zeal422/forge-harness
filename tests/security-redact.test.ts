@@ -409,7 +409,7 @@ describe('redactText', () => {
       "DB_PASSWORD='[redacted]'\nNEXT=ok",
     );
     expect(redactText('prompt_tokens="12345678"')).toBe('prompt_tokens="12345678"');
-    expect(redactText('API_KEY="short"')).toBe('API_KEY="short"');
+    expect(redactText('API_KEY="short"')).toBe('API_KEY="[redacted]"');
   });
 
   it('masks multi-line quoted values in credential files, line numbers included', () => {

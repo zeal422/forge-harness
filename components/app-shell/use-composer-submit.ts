@@ -32,7 +32,7 @@ export function useComposerSubmit({
   activeSessionRef,
   runGenerationRef,
   stop,
-  setMode,
+  changeMode,
   setModel,
   setProviderId,
   resyncAfterRun,
@@ -59,7 +59,11 @@ export function useComposerSubmit({
   /** Current run generation, captured before slash work for its resync. */
   runGenerationRef: MutableRefObject<number>;
   stop: () => Promise<void>;
-  setMode: Dispatch<SetStateAction<PermissionMode>>;
+  changeMode: (
+    mode: PermissionMode,
+  ) => Promise<
+    { ok: true; mode: PermissionMode } | { ok: false; mode: PermissionMode; error: string }
+  >;
   setModel: Dispatch<SetStateAction<string>>;
   setProviderId: Dispatch<SetStateAction<string>>;
   resyncAfterRun: (
@@ -123,7 +127,7 @@ export function useComposerSubmit({
           return sendMessage(text, [], submissionId);
         },
         stop,
-        setMode,
+        changeMode,
         setModel,
         setProvider: (nextProvider, nextModel) => {
           setProviderId(nextProvider);
@@ -181,7 +185,7 @@ export function useComposerSubmit({
       session,
       sessionId,
       sessionLoadError,
-      setMode,
+      changeMode,
       setModel,
       setProviderId,
       setUi,

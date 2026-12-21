@@ -20,8 +20,16 @@ export interface MessageProps {
     decision: 'allow' | 'deny',
     always?: boolean,
     comment?: string,
+    interactionId?: string,
+    toolCallInstanceId?: string,
   ) => Promise<void>;
-  onAnswer: (callId: string, answer: string, optionId?: string) => Promise<void>;
+  onAnswer: (
+    callId: string,
+    answer: string,
+    optionId?: string,
+    interactionId?: string,
+    toolCallInstanceId?: string,
+  ) => Promise<void>;
   /** Present when the session supports rewind; null hides the menu. */
   onRewind?:
     ((messageId: string, mode: 'code' | 'conversation' | 'both') => void | Promise<void>) | null;
@@ -156,7 +164,7 @@ function RewindMenu({
             }
           }
         }}
-        title="Rewind to before this message"
+        title="Rewind options for this message (this message stays; Conversation only and Code + conversation drop later messages)"
         className="text-muted-2 hover:text-lime inline-flex h-6 items-center gap-1 rounded px-1 font-mono text-[9px] tracking-widest uppercase transition-colors disabled:opacity-40"
       >
         <History className="h-3 w-3" /> rewind
@@ -386,11 +394,11 @@ export function MessageItem({
 
       {message.toolCalls.map((call) => (
         <ToolCard
-          key={call.id}
+          key={call.toolCallInstanceId ?? call.id}
           call={call}
-          approval={approvals[call.id]}
-          question={questions[call.id]}
-          subagentLogs={subagentLogs[call.id]}
+          approval={approvals[call.toolCallInstanceId ?? call.id]}
+          question={questions[call.toolCallInstanceId ?? call.id]}
+          subagentLogs={subagentLogs[call.toolCallInstanceId ?? call.id]}
           onApprove={onApprove}
           onAnswer={onAnswer}
         />

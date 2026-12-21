@@ -122,6 +122,8 @@ describe('scoped always-allow rules', () => {
         's1',
         {
           callId: 'c1',
+          interactionId: 'int-c1',
+          toolCallInstanceId: 'inst-c1',
           tool: 'bash',
           args: { command: 'npm test' },
           reason: 'shell',
@@ -136,7 +138,7 @@ describe('scoped always-allow rules', () => {
       effect: 'allow' as const,
       raw: 'bash(npm test*)',
     };
-    registry.resolveApproval('c1', 'allow', true, undefined, proposal);
+    registry.resolveApproval('s1', 'c1', 'int-c1', 'allow', true, undefined, proposal);
     expect(run.allowedTools.has('bash')).toBe(false);
     expect(registry.getScopedRules('s1')).toHaveLength(1);
     expect(registry.getScopedRules('s1')[0]).toMatchObject({ specifier: 'npm test*' });

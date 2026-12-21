@@ -170,6 +170,7 @@ describe('write_file guards', () => {
     const ctx: ToolContext = {
       sessionId: 'test',
       callId: 'call-1',
+      toolCallInstanceId: 'call-1',
       workspace,
       dataDir: workspace,
       signal: new AbortController().signal,

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { SessionPayload } from '@/lib/client/transcript';
 import { allocatePersistedCopies, type RunUiState } from '@/lib/client/run-events';
-import type { SessionDetail, SessionSummary } from '@/lib/types';
+import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
 import {
   activateDormantWatches,
   dormantTickSkipped,
@@ -32,12 +32,23 @@ import { applyPollingDetail } from './polling-state';
 export function useRunPolling({
   activeSessionRef,
   runGenerationRef,
+  pendingRevisionRef,
+  reconcileServerSession,
+  snapshotModeVersions,
   setSession,
   setSessions,
   setUi,
 }: {
   activeSessionRef: MutableRefObject<string | null>;
   runGenerationRef: MutableRefObject<number>;
+  /** Bumped synchronously at every local pending-map mutation. */
+  pendingRevisionRef: MutableRefObject<number>;
+  reconcileServerSession: (
+    sessionId: string,
+    serverSession: SessionDetail,
+    capturedVersion: number,
+  ) => { session: SessionDetail; applied: boolean; presentedMode: PermissionMode };
+  snapshotModeVersions: () => Map<string, number>;
   setSession: (session: SessionDetail) => void;
   setSessions: (updater: (previous: SessionSummary[]) => SessionSummary[]) => void;
   setUi: (updater: (previous: RunUiState) => RunUiState) => void;
@@ -152,15 +163,18 @@ export function useRunPolling({
           return;
         }
         const generation = startGeneration;
+        const pendingRevisionAtFetch = pendingRevisionRef.current;
+        const capturedVersions = snapshotModeVersions();
         const controller = new AbortController();
         pollAbortRef.current = controller;
         inFlightSeqRef.current = mySeq;
         void (async () => {
           try {
-            const { session: detail } = await apiFetch<SessionPayload>(
+            const payload = await apiFetch<SessionPayload>(
               `/api/sessions/${encodeURIComponent(id)}`,
               { signal: controller.signal },
             );
+            const detail = payload.session;
             if (
               pollSeqRef.current !== mySeq ||
               runGenerationRef.current !== generation ||
@@ -169,13 +183,37 @@ export function useRunPolling({
               if (pollSeqRef.current === mySeq) clearRunPolling();
               return;
             }
-            setSession(detail);
-            setUi((previous) => applyPollingDetail(previous, detail));
-            setSessions((previous) =>
-              previous.map((item) => (item.id === id ? { ...item, ...detail } : item)),
+            // Acceptance computed synchronously before any commit: a poll
+            // fetched before a pending/run mutation is stale wholesale
+            // (running or terminal) and must not touch UI, detail,
+            // summary, watches, or the poll timer.
+            const pendingCurrent = pendingRevisionRef.current === pendingRevisionAtFetch;
+            if (!pendingCurrent) {
+              // Keep the timer: the next tick fetches a current snapshot.
+              return;
+            }
+            const { session: displayed } = reconcileServerSession(
+              id,
+              detail,
+              capturedVersions.get(id) ?? 0,
             );
-            deliverDetailToWatches(id, detail);
-            if (detail.status !== 'running') clearRunPolling();
+            setSession(displayed);
+            setUi(
+              (previous) => applyPollingDetail(previous, displayed, payload.pending, true).state,
+            );
+            if (payload.pending !== undefined) pendingRevisionRef.current += 1;
+            // Summary merge keeps every other entry: the poll fetched one
+            // detail, not the full list, so list reconciliation would
+            // wrongly drop pre-existing sessions as deleted elsewhere.
+            setSessions((previous) =>
+              previous.map((item) =>
+                item.id === id && displayed.updatedAt >= item.updatedAt
+                  ? { ...item, ...displayed }
+                  : item,
+              ),
+            );
+            deliverDetailToWatches(id, displayed);
+            if (displayed.status !== 'running') clearRunPolling();
           } catch (error) {
             // Transient network errors keep polling; Stop still works. A
             // permanent refusal ends the timer and surfaces the failure
@@ -211,7 +249,10 @@ export function useRunPolling({
       activeSessionRef,
       clearRunPolling,
       deliverDetailToWatches,
+      pendingRevisionRef,
+      reconcileServerSession,
       runGenerationRef,
+      snapshotModeVersions,
       setSession,
       setSessions,
       setUi,
@@ -320,7 +361,14 @@ export function useRunPolling({
       content: string,
       imageData: string[],
       settle: (persisted: boolean) => void,
-      evidence?: { baseCount: number; priorOccurrences?: number; anchorId?: string | null },
+      evidence?: {
+        baseCount: number;
+        priorOccurrences?: number;
+        anchorId?: string | null;
+        priorEvidenceIds?: string[];
+        priorServerOccurrences?: number;
+        priorLocalPrompts?: Array<{ content: string; imageData: string[] }>;
+      },
       options?: { dormant?: boolean; streamGeneration?: number },
     ) => {
       let bySession = sessionWatchesRef.current.get(id);

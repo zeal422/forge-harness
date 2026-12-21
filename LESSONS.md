@@ -297,3 +297,99 @@ Symptom: a configured secret in the first user prompt surfaced verbatim in the s
 ## 2026-12-19: Credential context must come from argument and result paths together
 
 Symptom: raw credential content returned without a `data.path` (for example an MCP tool result or an error return) kept generic assignment values visible in history and `postToolUse` payloads. Cause: whole-assignment masking was keyed only to `result.data.path`, which raw and error returns do not carry. Guard: credential context is the OR of argument path fields and the result path through one shared helper, and the read exemption mirrors the same context. Proof: a stub raw-content tool test pins history and hook masking from the argument path alone, and the existing credential read tests pin the result-path cases unchanged.
+
+## 2026-12-20: Disconnect detaches; rehydration owns recovery
+
+Symptom: reloading during a pending question aborted the whole run when the stream's disconnect handlers called abort. Cause: consumer cancel, request abort, and controller close were one boolean that also aborted the claimed run. Guard: keep the three transport states separate, never abort a claimed run on disconnect (pre-claim aborts still abort the just-claimed run before setup), stop transport idempotently on enqueue failure, and let detail plus polling rehydrate pending state with a revision guard that rejects stale snapshots wholesale. Proof: `tests/api-message-disconnect.test.ts`, `tests/client/polling-state.test.ts`, and `e2e/pending-reload.spec.ts`.
+
+## 2026-12-20: Equal timestamps reorder snapshots
+
+Symptom: rapid writes sharing one millisecond let delayed PATCH, detail, and list responses overwrite newer mode and transcript state. Cause: ordering trusted `updated_at` equality, and several writes never touched the session row at all. Guard: advance `updated_at` strictly from the persisted row value on every session-row and detail-visible write (including message edits, tool-call writes, rewind cuts, and stale cleanup), treat future timestamps beyond a small skew as stale, and keep the client mode baseline separate from displayed snapshot timestamps. Proof: `tests/db-session-timestamps.test.ts` and `tests/client/session-mode-state.test.ts`.
+
+## 2026-12-20: Tail masking belongs at boundaries, not in the standard pass
+
+Symptom: incomplete credentials at the end of truncated assistant text survived read copies, history, and sliced summaries, while putting the same fail-closed check inside the standard redactor rewrote `http://redis:6379` and `sk-test` prose everywhere. Cause: one helper served both jobs. Guard: keep public `redactText` standard-only (complete URL passwords still mask everywhere) and run the end-anchored tail helper only at assistant persistence, emission, read-copy, history, and sliced-summary boundaries, with configured-secret prefixes of at least 6 characters masked server-side. Proof: `tests/security-redact-shapes.test.ts`, `tests/agent/loop-redaction-tail.test.ts`, and `tests/agent/session-compact-tail.test.ts`.
+
+## 2026-12-20: callId is not identity
+
+Symptom: approval and question resolution matched only provider callId and session, so a reused id could resolve, answer, or save a rule for the wrong interaction, and duplicate provider ids broke card association after reload. Cause: pending state, terminal events, and UI maps all keyed by the provider id alone. Guard: mint a server `interactionId` per interaction (registry key, required on resolution POSTs, carried on terminal events) and associate cards by durable `toolCallInstanceId` (the persisted row id), with exact-object cleanup and identity-checked client clearing. Proof: `tests/api-interaction-identity.test.ts`, `tests/agent/tool-execution-identity.test.ts`, and `tests/client/interaction-identity.test.ts`.
+
+## 2026-12-20: Streamed deltas must not render before whole-content redaction
+
+Symptom: a secret split across `text_delta` frames could display its first half before the completing frame arrived, and a message ending mid-credential displayed the fragment on completion or abort. Cause: each frame was redacted and rendered independently. Guard: withhold raw deltas in a per-message intake buffer (never in UI state), clear it at every transcript reset, and materialize only sanitized whole content at `assistant_end` or a terminal flush with the tail guard applied. Proof: `tests/client/sse-redaction.test.ts` and `e2e/client-redaction.spec.ts`.
+
+## 2026-12-20: Prompt identity must survive read-copy redaction
+
+Symptom: a prompt containing a credential-shaped span (for example a URL password) settled as a second redacted bubble beside the raw optimistic one, and the persistence verdict then reported the prompt unpersisted. Cause: stored user bodies redact on read copies and the sanitizing intake redacts streamed user messages, while every client prompt comparison required exact equality with the raw local text. Guard: one redaction-aware matcher in prompt-persistence shape-normalizes both sides and treats settled `[redacted]` spans as ordered wildcards, shared by finalizers, polling, the deferred allocator, occurrence counts, and steering replacement, with anchor, count, and image semantics unchanged and no secret list needed in the browser. Proof: run-events, sse-redaction, and polling-state tests cover URL and configured-secret matching plus anchors, and the client-redaction e2e settles a redacted prompt without restoring the raw draft.
+
+## 2026-12-20: Length heuristics must be scoped by credential strength
+
+Symptom: short quoted values under strong credential names (`password="hunter2"`, `API_KEY="short"`) and short tokens on explicit `Authorization: Bearer/Basic` headers passed through redaction unchanged. Cause: minimum-length prose heuristics (short quoted strings are prose; bare scheme tokens need 12 chars) applied uniformly, including in explicitly credential-bearing contexts. Guard: strong credential names mask any nonempty quoted value, and an explicit Authorization header masks its token at any length, while generic short quoted prose and bare scheme words in ordinary prose keep their length heuristics, empty quoted values stay empty, and metadata/counter exceptions stay intact. Proof: `tests/security-redact.test.ts` pins strong-name short quoted masking (including nested tool output), empty and generic exceptions, and short/long/lowercase header masking against prose non-header cases.
+
+## 2026-12-20: Write path and read path must mask the same narrow spans
+
+Symptom: exempt ordinary `read_file` results carried raw URL userinfo passwords into history, events, and persisted rows, even though read copies already masked them. Cause: the write-time exempt branch passed output and data through untouched while the read-copy path applied the narrow URL mask. Guard: exempt branches mask complete URL userinfo passwords (never the tail helper) on both paths; plain configured secrets keep the read exemption and incomplete URLs stay readable. Proof: `tests/agent/tool-execution-redaction.test.ts` pins history, event, and persisted masking with the real read tool.
+
+## 2026-12-20: OTP names need segment boundaries in text matching
+
+Symptom: `otp="123456"` and `totp=123456` passed the standard text redactor and tail helper unchanged while structured fields masked. Cause: assignment keyword lists omitted OTP names, and a plain substring addition would also catch unrelated words such as hotpot. Guard: OTP alternatives require a non-alphanumeric follow edge in the assignment pattern and whole identifier segments in the tail helper, so `otp_code` masks but `hotpot="x"` and `prototype="abc"` stay readable; digit-counter exceptions already excluded OTP names. Proof: `tests/security-redact-shapes.test.ts` pins quoted, bare, colon, nested, and tail cases plus benign regressions.
+
+## 2026-12-20: Precompute suffix boundaries for repeated invalid candidates
+
+Symptom: the incomplete-tail guard took seconds on long assistant text with many repeated invalid unquoted credential candidates. Cause: each candidate rescanned the remaining suffix for whitespace. Guard: precompute the last whitespace index once per `assignmentCandidate` pass and reject unquoted values starting at or before it in O(1); quoted scanning stays as is. Proof: `tests/security-redact-shapes.test.ts` pins bounded completion on 2000 repeated candidates.
+
+## 2026-12-20: Persistence growth must exclude rows present at send time
+
+Symptom: occurrence growth proved a send persisted when an older row only began matching after its read copy acquired `[redacted]` markers. Cause: counts compared totals without knowing which rows predated the send. Guard: send-time evidence snapshots every server-backed user row id (plus the server match count); growth and allocator pools exclude those ids, preserving anchor, trimming, and queue-order semantics. Proof: `tests/client/prompt-persistence.test.ts` pins the drifted-row probe false and a fresh copy true.
+
+## 2026-12-20: Untrusted JSON keys need defineProperty copies
+
+Symptom: own `__proto__` keys from imported tool-call data vanished in mask/redact copies. Cause: `result[key] = value` on a plain object hits the `Object.prototype` setter, which ignores strings and re-prototypes for objects. Guard: copy helpers assign through `Object.defineProperty` (`setOwnEntry` in `lib/security/redact-shapes.ts`) so every own JSON key survives as an enumerable data property and the result prototype stays `Object.prototype`; identity returns for unchanged containers are untouched. Proof: `tests/agent/run-secrets.test.ts`, `tests/security-redact-shapes.test.ts`, and `tests/client/sse-redaction.test.ts` pin own-key survival with masked values.
+
+## 2026-12-20: Greedy credential spans must stop at field boundaries
+
+Symptom: URL password masking consumed across a JSON quote into the next field and corrupted the structure. Cause: the userinfo and password character classes allowed quotes, backticks, and angle brackets, so the greedy run-to-last-`@` crossed fields. Guard: both classes exclude `"'` + backtick + `<>`; in-authority `@` characters still count because backtracking finds the last in-authority `@` before the boundary character. Proof: `tests/security-redact-shapes.test.ts` pins JSON, HTML, and template adjacency.
+
+## 2026-12-20: Local prompts reserve their settled rows before growth proof
+
+Symptom: a rejected steer claimed the settled row of a still-local main prompt whose read copy redacted into a wildcard match, dropping the steer draft. Cause: occurrence growth counted fresh settled rows without attributing them to still-local prompts ahead of the submission. Guard: send/steer evidence snapshots every still-local user prompt; judgement reserves each one's earliest attributable settled row (in snapshot order, skipping rows already present at send) before anchor, base-index, growth, and allocator eligibility, superseding identical-prompt padding when a snapshot exists. The snapshot must survive every hand-off (finalizer forwarding, `run_started` rebuilds, deferred watches) or the drifted copy proves again downstream. Nonmatching locals reserve only their own rows, so a genuinely persisted steer still proves. Proof: `tests/client/prompt-persistence.test.ts` and `tests/client/run-events.test.ts` pin the drifted-main probe false through the finalizer path, a later genuine copy true, and the nonmatching-main control true.
+
+## 2026-12-20: Declared engines ranges must match API availability, not just majors
+
+Symptom: Node 23 satisfied a `>=22.16` engines range but lacks `DatabaseSync.isTransaction` entirely, silently breaking transaction ownership. Cause: the range was written from the minimum-version fact without checking later minor lines. Guard: `lib/runtime-support.ts` owns the range (`>=22.16 <23 || >=24`) with a test pinning it to `package.json` engines, the store fails fast before pragmas when the version or handle check fails, and doctor reports both rows. Proof: `tests/runtime-support.test.ts` version matrix plus a fake-Node-23 doctor shim test.
+
+## 2026-12-20: Early-exit paths must redact at the shared exit, not per caller
+
+Symptom: unknown-tool rejections persisted and emitted the raw provider tool name (and any secret inside it) while other denial paths looked safe. Cause: each early-exit caller redacted for itself, and the unknown-tool caller did not. Guard: `rejectToolCall` redacts output, args, and tool name with the refreshed secret union for every rejection, and unknown names are masked at row insert and the `tool_call` event too. The stored row tool column is rewritten with the refreshed masked name on rejection and on allowed completion, so a secret learned mid-wait cannot survive in row, event, or history names. Proof: `tests/agent/tool-execution-redaction.test.ts` rejection suite (unknown secret/URL names, permission, mid-wait approval and hook denials) plus `tests/agent/tool-execution-tool-name.test.ts`.
+
+## 2026-12-20: Overlapping URL quantifiers backtrack quadratically on long authorities
+
+Symptom: `maskUrlPasswords` on `https://user:` plus 32,000 filler chars without `@` took about 1.4s unquoted and 1.3s quoted, roughly quadrupling per doubling. Cause: overlapping head, apostrophe-segment, and tail quantifiers rescanned the remaining run at every backtrack position while looking for a delimiter that never comes. Guard: `lib/security/redact-url.ts` matches one non-overlapping authority span and validates apostrophes and the delimiter `@` in a single callback scan, staying linear (0 to 1ms at 32k in isolated probes). Proof: bounded 32k performance regression in `tests/security-redact-shapes.test.ts` plus the seeded boundary corpus in `tests/security-redaction-invariants.test.ts`.
+
+## 2026-12-21: Alternation order decides which separator wins
+
+Symptom: `password => hunter2hunter2` redacted only the `>` and leaked the real value. Cause: the assignment separator alternation tried `=` before `=>`, so the shorter alternative won and the value run started after it. Guard: `=>` is tried before `=` and `:` in `ASSIGNMENT_PATTERN`. Proof: `tests/security-redact-shapes.test.ts` arrow cases plus the fixed-separator loop in `tests/security-redaction-invariants.test.ts`.
+
+## 2026-12-21: Rejecting `@` in usernames skips the whole URL
+
+Symptom: `https://alice@example.com:cedar-mountain-42@db.internal` stayed unmasked. Cause: the authority parser returned early when the username contained `@`, before looking for a password colon inside the userinfo. Guard: the password colon is the first colon before the last `@`; a colon after the last `@` is a host port and stays untouched. Proof: `tests/security-redact-shapes.test.ts` unquoted, quoted, and JSON forms plus host:port controls.
+
+## 2026-12-21: Failed optimistic prompts must not reserve resubmission rows
+
+Symptom: a definitively rejected send left its local prompt in the transcript when resync also failed; the restored draft resubmitted, and the stale local copy reserved the sole settled row, so persistence proof failed and the draft was dropped. Cause: the rejection transition kept the optimistic message while evidence snapshots reserve settled rows for still-local prompts. Guard: definitive rejection removes the optimistic copy in the error transition under the existing ownership guards. Proof: `e2e/resync-rejected-resend.spec.ts`.
+
+## 2026-12-21: A consumed span must not swallow the next URL's scheme
+
+Symptom: `https://a.test,https://b:secret@host` stayed unmasked. Cause: the first authority span stopped at the second URL's slashes and the global scan resumed after them, consuming the scheme start. Guard: the authority scanner stops at an embedded `://` scheme and rescans it as its own URL. Proof: comma, semicolon, and directly adjacent regressions in `tests/security-redact-shapes.test.ts` plus invariants in `tests/security-redaction-invariants.test.ts`.
+
+## 2026-12-21: Backticks are not single quotes for apostrophe context
+
+Symptom: apostrophe passwords inside backticks (`pa'-ss`, trailing `pass'`) stayed unmasked. Cause: the quoted-context rule treated a backtick prefix like a single quote, so word-internal-only apostrophe joining applied inside template-quoted text. Guard: strict quoted handling applies only to a single-quote prefix; backtick-wrapped URLs use the unquoted rule. Proof: apostrophe regressions in `tests/security-redact-shapes.test.ts` and `tests/security-redaction-invariants.test.ts`.
+
+## 2026-12-21: Queued PATCH outcomes must prefer newer observations
+
+Symptom: with one PATCH in flight and a second queued, the first promise resolved with the stale confirmed mode even though a newer observed server mode had been retained. Cause: the carried-mode fallback order put confirmed ahead of a fresher observation. Guard: `queuedCarriedMode` prefers a newer retained observation while a PATCH remains queued, without promoting or clearing it; promotion still happens only at drain. Proof: `tests/client/session-mode-state.test.ts` queued success and failure cases plus eligibility-aware builders in `tests/client/session-mode-invariants.test.ts`.
+
+## 2026-12-21: Review passes must show executed evidence, not confidence labels
+
+Symptom: three review passes reported no verified findings and one declared itself safe to merge, while two passes executed no tests and the fourth pass never completed; the orchestrator repeated the clean framing. Cause: static inspection was treated as verification and report adjectives were accepted without command evidence. Guard: `AGENTS.md` requires review reports to list executed commands and results, labels unexecuted reading as static inspection only, treats unfinished passes as incomplete, forbids relaying a verdict without transcript evidence, and requires a failing regression test or probe proof for fixes; `docs/development.md` carries the report fields. Proof: process incident from the reviewer activity log; no runtime test applies, so acceptance depends on checking transcript commands before repeating a verdict.

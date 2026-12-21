@@ -218,8 +218,16 @@ export interface ToolCardProps {
     decision: 'allow' | 'deny',
     always?: boolean,
     comment?: string,
+    interactionId?: string,
+    toolCallInstanceId?: string,
   ) => Promise<void>;
-  onAnswer: (callId: string, answer: string, optionId?: string) => Promise<void>;
+  onAnswer: (
+    callId: string,
+    answer: string,
+    optionId?: string,
+    interactionId?: string,
+    toolCallInstanceId?: string,
+  ) => Promise<void>;
 }
 
 export function ToolCard({
@@ -298,13 +306,30 @@ export function ToolCard({
       {showApproval && approval ? (
         <ApprovalInline
           approval={approval}
-          onDecide={(decision, always, comment) => onApprove(call.id, decision, always, comment)}
+          onDecide={(decision, always, comment) =>
+            onApprove(
+              approval.callId,
+              decision,
+              always,
+              comment,
+              approval.interactionId,
+              approval.toolCallInstanceId,
+            )
+          }
         />
       ) : null}
       {showQuestion && question ? (
         <QuestionInline
           question={question}
-          onAnswer={(answer, optionId) => onAnswer(call.id, answer, optionId)}
+          onAnswer={(answer, optionId) =>
+            onAnswer(
+              question.callId,
+              answer,
+              optionId,
+              question.interactionId,
+              question.toolCallInstanceId,
+            )
+          }
         />
       ) : null}
 

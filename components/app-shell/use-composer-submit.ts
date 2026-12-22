@@ -1,6 +1,12 @@
 'use client';
 
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import {
+  useCallback,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { ConfigProviderSummary } from '@/lib/client/types';
 import type { RunUiState } from '@/lib/client/run-events';
@@ -74,7 +80,9 @@ export function useComposerSubmit({
   setUi: Dispatch<SetStateAction<RunUiState>>;
   showToast: (message: string) => void;
 }) {
-  return useCallback(
+  const [helpOpen, setHelpOpen] = useState(false);
+  const closeHelp = useCallback(() => setHelpOpen(false), []);
+  const submit = useCallback(
     async (content: string, images: ComposerImage[], submissionId?: string) => {
       // Creation and load failures reject through the same error state the
       // composer restore listens to, so the draft comes back instead of
@@ -151,6 +159,7 @@ export function useComposerSubmit({
           }));
         },
         showToast,
+        showSlashHelp: () => setHelpOpen(true),
         compactSession: (id) =>
           apiFetch<CompactResponse>(`/api/sessions/${id}/compact`, {
             method: 'POST',
@@ -193,4 +202,5 @@ export function useComposerSubmit({
       stop,
     ],
   );
+  return { submit, helpOpen, closeHelp };
 }

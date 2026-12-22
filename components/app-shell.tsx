@@ -263,7 +263,7 @@ export function AppShell() {
     setMobilePanel,
     creatingSessionRef: creatingSessionRef,
   });
-  const handleComposerSubmit = useComposerSubmit({
+  const { submit, helpOpen, closeHelp } = useComposerSubmit({
     sessionId,
     session,
     sessionLoadError,
@@ -421,9 +421,9 @@ export function AppShell() {
           contextInfo={contextInfo}
           permissionModes={config.permissionModes}
           messageBodyLimitBytes={config.messageBodyLimitBytes}
-          onSend={(content, images, submissionId) =>
-            void handleComposerSubmit(content, images, submissionId)
-          }
+          onSend={(content, images, submissionId) => void submit(content, images, submissionId)}
+          helpOpen={helpOpen}
+          onCloseHelp={closeHelp}
           onStop={() => void stop()}
         />
       </main>

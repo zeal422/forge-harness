@@ -455,7 +455,9 @@ test('dropdowns stay inside the viewport: composer opens up, run panel opens dow
 
   async function measure() {
     return page.evaluate(() => {
-      const menuEl = document.querySelector('[role="listbox"]')!;
+      const menuEl = Array.from(document.querySelectorAll('[role="listbox"]')).find(
+        (el) => el.getClientRects().length > 0,
+      )!;
       const menu = menuEl.getBoundingClientRect();
       const trigger = menuEl.parentElement!.firstElementChild!.getBoundingClientRect();
       return {
@@ -523,4 +525,253 @@ test('dropdowns stay inside the viewport: composer opens up, run panel opens dow
   expect(down.bottom).toBeLessThanOrEqual(down.height);
   expect(down.left).toBeGreaterThanOrEqual(0);
   expect(down.right).toBeLessThanOrEqual(down.width);
+});
+
+test('composer dropdown wins hit-testing over overlapping empty-state suggestions', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 720 });
+  await createSessionViaUi(page);
+  await expect(
+    page.getByRole('button', { name: 'Add an API endpoint with validation and tests' }),
+  ).toBeVisible();
+
+  const providerTrigger = page.locator('button[aria-haspopup="listbox"][aria-label$="Provider"]');
+  await providerTrigger.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+
+  // Find a point where an option row and the suggestion tile overlap.
+  const overlap = await page.evaluate(() => {
+    const tile = Array.from(document.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Add an API endpoint with validation and tests'),
+    );
+    if (!tile) return null;
+    const tileRect = tile.getBoundingClientRect();
+    const listbox = Array.from(document.querySelectorAll('[role="listbox"]')).find(
+      (el) => el.getClientRects().length > 0,
+    );
+    if (!listbox) return null;
+    for (const option of listbox.querySelectorAll('[role="option"]')) {
+      const rect = option.getBoundingClientRect();
+      const x1 = Math.max(rect.left, tileRect.left);
+      const x2 = Math.min(rect.right, tileRect.right);
+      const y1 = Math.max(rect.top, tileRect.top);
+      const y2 = Math.min(rect.bottom, tileRect.bottom);
+      if (x2 - x1 > 8 && y2 - y1 > 4) {
+        return {
+          x: (x1 + x2) / 2,
+          y: (y1 + y2) / 2,
+          label: option.querySelector('span')?.textContent ?? '',
+        };
+      }
+    }
+    return null;
+  });
+  if (!overlap) throw new Error('provider menu does not overlap a suggestion tile at this size');
+
+  // The topmost element at the overlapped point must be the menu option, not
+  // the suggestion tile painted over it.
+  const hit = await page.evaluate(({ x, y }) => {
+    const element = document.elementFromPoint(x, y);
+    return {
+      inListbox: element?.closest('[role="listbox"]') !== null,
+      optionLabel: element?.closest('[role="option"]')?.querySelector('span')?.textContent ?? null,
+    };
+  }, overlap);
+  expect(hit.inListbox).toBe(true);
+  expect(hit.optionLabel).toBe(overlap.label);
+
+  // Clicking the covered point selects the option instead of the suggestion.
+  await page.mouse.click(overlap.x, overlap.y);
+  await expect(page.getByRole('listbox')).toBeHidden();
+  await expect(providerTrigger).toContainText(overlap.label);
+  await expect(page.locator('[data-testid="composer-input"]')).toHaveValue('');
+});
+
+test('permission mode option tooltips show beside the hovered row only', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createSessionViaUi(page);
+  const modeTrigger = page.locator(
+    'button[aria-haspopup="listbox"][aria-label$="Permission mode"]',
+  );
+  const tooltip = page.getByRole('tooltip');
+
+  // The closed trigger has no tooltip on hover or focus.
+  await modeTrigger.hover();
+  await expect(tooltip).toHaveCount(0);
+  await modeTrigger.focus();
+  await expect(tooltip).toHaveCount(0);
+
+  // Opening focuses the selected option but shows no tooltip until hover.
+  await modeTrigger.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await expect(tooltip).toHaveCount(0);
+  for (const [name, snippet] of [
+    ['Auto', 'Tools run without approval'],
+    ['Default', 'Writes and shell commands need approval'],
+    ['Plan', 'Read-only research'],
+  ] as const) {
+    const option = page.getByRole('option', { name });
+    await option.hover();
+    await expect(tooltip).toContainText(snippet);
+    const [optionBox, box] = await Promise.all([option.boundingBox(), tooltip.boundingBox()]);
+    if (!optionBox || !box) throw new Error('option or tooltip has no bounding box');
+    // Immediately right of the hovered row, vertically overlapping it, at a
+    // readable width, fully inside the viewport, and click-transparent.
+    expect(box.x).toBeGreaterThanOrEqual(optionBox.x + optionBox.width);
+    expect(box.y).toBeLessThan(optionBox.y + optionBox.height);
+    expect(box.y + box.height).toBeGreaterThan(optionBox.y);
+    expect(box.width).toBeGreaterThanOrEqual(200);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(1440);
+    expect(box.y + box.height).toBeLessThanOrEqual(900);
+    const pointerEvents = await tooltip.evaluate((el) => getComputedStyle(el).pointerEvents);
+    expect(pointerEvents).toBe('none');
+  }
+
+  // Mouse leave hides the tooltip while the menu stays open.
+  await page.mouse.move(720, 200);
+  await expect(tooltip).toBeHidden();
+  await expect(page.getByRole('listbox')).toBeVisible();
+
+  // The tooltip never intercepts the click on the option beside it.
+  await page.getByRole('option', { name: 'Plan' }).hover();
+  await expect(tooltip).toContainText('Read-only research');
+  await page.getByRole('option', { name: 'Plan' }).click();
+  await expect(page.getByRole('listbox')).toBeHidden();
+  await expect(modeTrigger).toContainText('Plan');
+  await expect(tooltip).toBeHidden();
+
+  // Reopening shows no tooltip until hover; Escape hides both the menu and
+  // the tooltip while keeping focus on the trigger.
+  await modeTrigger.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await expect(tooltip).toHaveCount(0);
+  await page.getByRole('option', { name: 'Auto' }).hover();
+  await expect(tooltip).toContainText('Tools run without approval');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toBeHidden();
+  await expect(tooltip).toBeHidden();
+  await expect(modeTrigger).toBeFocused();
+
+  // Narrow viewport: the right side has room for a readable tooltip once
+  // the width shrinks to fit, so it stays right of the row instead of
+  // flipping left and clamping over the menu.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await modeTrigger.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await expect(tooltip).toHaveCount(0);
+  const narrowOption = page.getByRole('option', { name: 'Default' });
+  // Hover near the top of the row, not the center: after the shrink below,
+  // a center pointer lands within half a pixel of the next row's boundary.
+  const narrowStartBox = await narrowOption.boundingBox();
+  if (!narrowStartBox) throw new Error('narrow option has no starting box');
+  await page.mouse.move(narrowStartBox.x + narrowStartBox.width / 2, narrowStartBox.y + 6);
+  await expect(tooltip).toContainText('Writes and shell commands need approval');
+  const [narrowOptionBox, narrowBox] = await Promise.all([
+    narrowOption.boundingBox(),
+    tooltip.boundingBox(),
+  ]);
+  if (!narrowOptionBox || !narrowBox) throw new Error('narrow option or tooltip has no box');
+  expect(narrowBox.x).toBeGreaterThanOrEqual(narrowOptionBox.x + narrowOptionBox.width);
+  expect(narrowBox.y).toBeLessThan(narrowOptionBox.y + narrowOptionBox.height);
+  expect(narrowBox.y + narrowBox.height).toBeGreaterThan(narrowOptionBox.y);
+  expect(narrowBox.width).toBeGreaterThanOrEqual(180);
+  expect(narrowBox.x).toBeGreaterThanOrEqual(0);
+  expect(narrowBox.y).toBeGreaterThanOrEqual(0);
+  expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(390);
+  expect(narrowBox.y + narrowBox.height).toBeLessThanOrEqual(844);
+
+  // Shrinking further while the pointer stays over the row re-measures the
+  // tooltip instead of leaving it stale past the new right edge.
+  await page.setViewportSize({ width: 320, height: 844 });
+  await expect
+    .poll(async () => {
+      const [optionBox, box] = await Promise.all([
+        narrowOption.boundingBox(),
+        tooltip.boundingBox(),
+      ]);
+      if (!optionBox || !box) return false;
+      return (
+        box.x + box.width <= 320 &&
+        box.y < optionBox.y + optionBox.height &&
+        box.y + box.height > optionBox.y
+      );
+    })
+    .toBe(true);
+  const [movedOptionBox, movedBox] = await Promise.all([
+    narrowOption.boundingBox(),
+    tooltip.boundingBox(),
+  ]);
+  if (!movedOptionBox || !movedBox) throw new Error('moved option or tooltip has no box');
+  expect(movedBox.x + movedBox.width).toBeLessThanOrEqual(320);
+  expect(movedBox.y).toBeLessThan(movedOptionBox.y + movedOptionBox.height);
+  expect(movedBox.y + movedBox.height).toBeGreaterThan(movedOptionBox.y);
+  expect(movedBox.width).toBeGreaterThanOrEqual(140);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Keyboard focus carries a permanent hidden description per option even
+  // though the visual tooltip stays hover-only.
+  await modeTrigger.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await expect(tooltip).toHaveCount(0);
+  const snippetsByMode: Record<string, string> = {
+    Auto: 'Tools run without approval',
+    Default: 'Writes and shell commands need approval',
+    Plan: 'Read-only research',
+  };
+  const readDescribed = () =>
+    page.evaluate(() => {
+      const el = document.activeElement;
+      const id = el?.getAttribute('aria-describedby');
+      return {
+        label: el?.textContent?.trim() ?? '',
+        id,
+        text: id ? (document.getElementById(id)?.textContent ?? null) : null,
+      };
+    });
+  let described = await readDescribed();
+  expect(Object.keys(snippetsByMode)).toContain(described.label);
+  expect(described.id).toBeTruthy();
+  expect(described.text).toContain(snippetsByMode[described.label] ?? '');
+  await expect(tooltip).toHaveCount(0);
+  await page.keyboard.press('ArrowDown');
+  described = await readDescribed();
+  expect(Object.keys(snippetsByMode)).toContain(described.label);
+  expect(described.text).toContain(snippetsByMode[described.label] ?? '');
+  await expect(tooltip).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toBeHidden();
+
+  // Run panel: the select sits near the right viewport edge, so the tooltip
+  // falls back to the left of the row at readable width, still on screen.
+  await openRunPanel(page);
+  const panelTrigger = page.locator('label:has-text("Permissions") button').first();
+  await panelTrigger.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await expect(tooltip).toHaveCount(0);
+  const autoOption = page.getByRole('option', { name: 'Auto' });
+  await autoOption.hover();
+  await expect(tooltip).toContainText('Tools run without approval');
+  const [panelOptionBox, panelBox] = await Promise.all([
+    autoOption.boundingBox(),
+    tooltip.boundingBox(),
+  ]);
+  if (!panelOptionBox || !panelBox) throw new Error('panel option or tooltip has no box');
+  expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(panelOptionBox.x + 1);
+  expect(panelBox.width).toBeGreaterThanOrEqual(200);
+  expect(panelBox.x).toBeGreaterThanOrEqual(0);
+  expect(panelBox.x + panelBox.width).toBeLessThanOrEqual(1440);
+  expect(panelBox.y).toBeGreaterThanOrEqual(0);
+  expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(900);
+  // Portaled to the body so no scroll ancestor can clip the left fallback.
+  const portal = await tooltip.evaluate((el) => ({
+    parentIsBody: el.parentElement === document.body,
+    inOverflow: el.closest('.overflow-y-auto') !== null,
+  }));
+  expect(portal.parentIsBody).toBe(true);
+  expect(portal.inOverflow).toBe(false);
 });

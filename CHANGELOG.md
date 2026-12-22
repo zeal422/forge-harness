@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2026-12-22
+
+### Added
+
+- Typing a slash command in the composer now opens a styled autocomplete palette above the composer: it filters commands by prefix as you type, supports ArrowUp/ArrowDown (keeping the active row scrolled into view), Tab, Enter, Escape, hover, and click, leaves modified Tab presses to normal focus navigation, dismisses on outside click so it never covers a Select dropdown, completes partial commands (with a trailing space for commands that take arguments), and still executes an exact full command on Enter. The textarea is wired as a combobox (`aria-autocomplete="list"`, `aria-haspopup="listbox"`, plus `aria-controls` (kept pointing at the listbox, which stays mounted hidden while closed) and `aria-activedescendant` tracking the active row while focus stays in the textarea), IME composition keystrokes are left alone, and selecting a suggestion with the pointer keeps the palette dismissed after focus returns to the textarea. The palette also dismisses when keyboard focus leaves the composer, and suggestion rows are not Tab stops, so Shift+Tab navigates away normally instead of landing inside a listbox whose Escape is then dead.
+- `/help` now opens a styled command list panel above the composer listing every slash command with its arguments and description at a comfortable height with no clipped rows, instead of dumping the commands as a raw multiline toast. Selecting a command from the panel inserts it into the composer; Escape, outside click, or the close button dismisses it.
+- Hovering a permission mode option in the open composer or run-panel dropdown now shows a styled tooltip beside that option row describing what Auto, Default, and Plan allow. The tooltip appears only while the dropdown is open and the pointer is over an option, is announced via `aria-describedby`, never intercepts clicks, stays inside the viewport unclipped by scroll containers, shrinks to fit beside the row on narrow screens instead of flipping over it, and tracks the row across resizes and scrolls, and each option permanently carries its description via `aria-describedby` for keyboard and screen-reader users.
+
+### Fixed
+
+- Composer dropdown menus no longer paint under chat content: the composer dock now sits at z-30 (above transcript rows, the sticky running pill, and the scroll-to-bottom control at z-10/z-20, and below mobile drawers at z-50, toasts, and the providers modal), so an upward-opening menu stays visible and clickable where it overlaps suggestion tiles or other chat content.
+
 ## [0.2.4] - 2026-12-22
 
 ### Fixed

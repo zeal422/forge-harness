@@ -38,6 +38,7 @@ function context(overrides: Partial<SlashCommandContext> = {}) {
     resync: vi.fn(async () => undefined),
     refreshWorkspace: vi.fn(),
     showToast: vi.fn(),
+    showSlashHelp: vi.fn(),
     compactSession: vi.fn(async (): Promise<CompactResponse> => ({
       ok: true,
       reason: 'compacted',
@@ -87,10 +88,11 @@ describe('executeSlashCommand', () => {
     expect(calls.showToast).toHaveBeenCalledWith('Unknown command /nope. Type /help for the list.');
   });
 
-  it('shows help and aborts only when a run is active', async () => {
+  it('opens the help panel and aborts only when a run is active', async () => {
     const help = context();
     await executeSlashCommand(command('help'), help.ctx);
-    expect(help.calls.showToast).toHaveBeenCalledWith(expect.stringContaining('/help'));
+    expect(help.calls.showSlashHelp).toHaveBeenCalledOnce();
+    expect(help.calls.showToast).not.toHaveBeenCalled();
 
     const active = context({ running: true });
     await executeSlashCommand(command('abort'), active.ctx);

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  filterSlashCommands,
   INIT_PROMPT,
+  isExactSlashToken,
   parseSlashCommand,
+  slashCompletion,
+  slashPaletteToken,
   SLASH_COMMANDS,
-  SLASH_HELP_TEXT,
 } from '@/lib/client/slash';
 
 describe('parseSlashCommand', () => {
@@ -68,12 +71,38 @@ describe('slash command registry', () => {
     }
   });
 
-  it('renders the help text with one line per command', () => {
-    const lines = SLASH_HELP_TEXT.split('\n');
-    expect(lines).toHaveLength(SLASH_COMMANDS.length);
-    for (const line of lines) {
-      expect(line).toMatch(/^\//);
-    }
+  it('offers every command for a bare slash, filtered by prefix', () => {
+    expect(filterSlashCommands('/')).toHaveLength(SLASH_COMMANDS.length);
+    expect(filterSlashCommands('/he').map((command) => command.name)).toEqual(['help']);
+    expect(filterSlashCommands('/MO').map((command) => command.name)).toEqual(['mode', 'model']);
+    expect(filterSlashCommands('/zzz')).toEqual([]);
+  });
+
+  it('only offers the palette while the command token is being typed', () => {
+    expect(slashPaletteToken('/')).toBe('/');
+    expect(slashPaletteToken('/He')).toBe('/he');
+    expect(slashPaletteToken('hello')).toBeNull();
+    expect(slashPaletteToken(' /he')).toBeNull();
+    expect(slashPaletteToken('/mode pl')).toBeNull();
+    expect(slashPaletteToken('/he\nnext')).toBeNull();
+  });
+
+  it('distinguishes an exact command token from a partial completion', () => {
+    expect(isExactSlashToken('/help')).toBe(true);
+    expect(isExactSlashToken('/HELP')).toBe(true);
+    expect(isExactSlashToken('/mode')).toBe(true);
+    expect(isExactSlashToken('/hel')).toBe(false);
+    expect(isExactSlashToken('/mode ')).toBe(false);
+    expect(isExactSlashToken('/mode plan')).toBe(false);
+  });
+
+  it('completes with a trailing space only for commands that take args', () => {
+    const byName = new Map(SLASH_COMMANDS.map((command) => [command.name, command]));
+    expect(slashCompletion(byName.get('help')!)).toBe('/help');
+    expect(slashCompletion(byName.get('mode')!)).toBe('/mode ');
+    expect(slashCompletion(byName.get('model')!)).toBe('/model ');
+    expect(slashCompletion(byName.get('provider')!)).toBe('/provider ');
+    expect(slashCompletion(byName.get('abort')!)).toBe('/abort');
   });
 
   it('ships an init prompt that directs the agent to inspect before writing', () => {

@@ -1,6 +1,6 @@
 import type { PermissionMode } from '@/lib/types';
 import type { AppConfig as ClientAppConfig } from './types';
-import { INIT_PROMPT, SLASH_HELP_TEXT, type ParsedSlash } from './slash';
+import { INIT_PROMPT, type ParsedSlash } from './slash';
 import { formatCompactChars } from './transcript';
 
 export interface CompactResponse {
@@ -37,6 +37,7 @@ export interface SlashCommandContext {
   resync: () => Promise<void>;
   refreshWorkspace: () => void;
   showToast: (message: string) => void;
+  showSlashHelp: () => void;
   compactSession: (sessionId: string) => Promise<CompactResponse>;
 }
 
@@ -55,7 +56,7 @@ export async function executeSlashCommand(
   const { command, args } = parsed;
   switch (command.name) {
     case 'help':
-      ctx.showToast(SLASH_HELP_TEXT);
+      ctx.showSlashHelp();
       break;
     case 'abort':
       if (ctx.running) await ctx.stop();

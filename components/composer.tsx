@@ -24,12 +24,16 @@ import { ALLOWED_IMAGE_TYPES, MAX_IMAGES, type ComposerImage } from './composer-
 
 export type { ComposerImage } from './composer-images';
 import { Kbd } from './ui';
+import { MODE_LABELS, MODE_TOOLTIPS } from './permission-modes';
+import { useSlashPalette } from './use-slash-palette';
 
 const MODE_HINTS: Record<PermissionMode, string> = {
   auto: 'Auto: tools run without approval',
   default: 'Default: writes and shell need approval',
   plan: 'Plan: read-only research',
 };
+
+const noop = () => {};
 
 export interface ComposerProps {
   value: string;
@@ -79,6 +83,8 @@ export interface ComposerProps {
    * applies only below the local default; absent means local behavior.
    */
   messageBodyLimitBytes?: number;
+  helpOpen?: boolean;
+  onCloseHelp?: () => void;
   onSend: (content: string, images: ComposerImage[], submissionId?: string) => void;
   onStop: () => void;
 }
@@ -111,10 +117,19 @@ export function Composer({
   permissionModes,
   contextInfo,
   messageBodyLimitBytes,
+  helpOpen = false,
+  onCloseHelp = noop,
   onSend,
   onStop,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const slashPalette = useSlashPalette({
+    value,
+    onChange,
+    textareaRef,
+    helpOpen,
+    onCloseHelp,
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [imageErrorState, setImageErrorState] = useState<{
     message: string | null;
@@ -233,14 +248,19 @@ export function Composer({
   }));
   const modeOptions = (permissionModes ?? ['auto', 'default', 'plan']).map((option) => ({
     value: option,
-    label: option.charAt(0).toUpperCase() + option.slice(1),
+    label: MODE_LABELS[option],
+    tooltip: MODE_TOOLTIPS[option],
   }));
   const displayMode = modeOptions.some((option) => option.value === mode)
     ? mode
     : (modeOptions[0]?.value ?? mode);
 
   return (
-    <div className="border-line bg-surface/80 border-t px-3 pt-2 pb-3 backdrop-blur">
+    // z-30 sits above chat content (z-10/z-20) but below drawers (z-50),
+    // toast (z-60), and the providers modal (z-70). Without it, backdrop-blur
+    // traps the dock at z-auto and menus inside cannot paint over the chat.
+    <div className="border-line bg-surface/80 relative z-30 border-t px-3 pt-2 pb-3 backdrop-blur">
+      {slashPalette.node}
       <div className="w-full">
         <div
           className={cx(
@@ -291,7 +311,13 @@ export function Composer({
             data-testid="composer-input"
             ref={textareaRef}
             value={value}
-            onChange={(event) => onChange(event.target.value)}
+            {...slashPalette.comboboxProps}
+            onFocus={slashPalette.handleFocus}
+            onBlur={slashPalette.handleBlur}
+            onChange={(event) => {
+              slashPalette.handleChange();
+              onChange(event.target.value);
+            }}
             onPaste={(event: ClipboardEvent<HTMLTextAreaElement>) => {
               const files = Array.from(event.clipboardData.files ?? []);
               if (files.length > 0) {
@@ -300,6 +326,7 @@ export function Composer({
               }
             }}
             onKeyDown={(event) => {
+              if (slashPalette.handleKeyDown(event)) return;
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 submit();
@@ -347,7 +374,6 @@ export function Composer({
               options={modeOptions}
               disabled={running}
               ariaLabel="Permission mode"
-              title={MODE_HINTS[mode]}
               className="w-[76px] min-w-0 sm:w-[92px]"
             />
             <Select

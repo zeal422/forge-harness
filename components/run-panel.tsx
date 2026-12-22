@@ -7,13 +7,8 @@ import type { PermissionMode, SessionDetail } from '@/lib/types';
 import { cx, formatCost, formatDuration, formatTokens, pluralize } from '@/lib/utils';
 import { Badge, Button } from './ui';
 import { Select } from './ui/select';
+import { MODE_LABELS, MODE_TOOLTIPS } from './permission-modes';
 import type { useRunPanelEditor } from './run-panel-state';
-
-const MODE_LABELS: Record<PermissionMode, string> = {
-  auto: 'Auto',
-  default: 'Default',
-  plan: 'Plan',
-};
 
 function RunPanelInner({
   session,
@@ -197,6 +192,7 @@ function RunPanelInner({
                 options={config.permissionModes.map((item) => ({
                   value: item,
                   label: MODE_LABELS[item],
+                  tooltip: MODE_TOOLTIPS[item],
                 }))}
                 ariaLabel="Permission mode"
               />

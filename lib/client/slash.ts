@@ -18,10 +18,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   { name: 'init', description: 'Ask the agent to write an AGENTS.md for this workspace' },
 ];
 
-export const SLASH_HELP_TEXT = SLASH_COMMANDS.map(
-  (command) => `/${command.name}${command.args ? ` ${command.args}` : ''} · ${command.description}`,
-).join('\n');
-
 /** Prompt sent for /init. The agent explores the workspace and writes AGENTS.md
  * itself, so the file reflects the real project instead of a template. */
 export const INIT_PROMPT = [
@@ -37,6 +33,34 @@ export const INIT_PROMPT = [
 
 export type ParsedSlash =
   { kind: 'command'; command: SlashCommand; args: string } | { kind: 'unknown'; name: string };
+
+/** The in-progress command token while the user is still typing the command
+ * name: the value starts with `/` and contains no whitespace yet (no args,
+ * no multi-line text). Returns the lowercased token including the slash. */
+export function slashPaletteToken(value: string): string | null {
+  if (!value.startsWith('/') || /\s/.test(value)) return null;
+  return value.toLowerCase();
+}
+
+/** Commands whose name starts with the typed token prefix (`/` alone matches all). */
+export function filterSlashCommands(token: string): SlashCommand[] {
+  const prefix = token.startsWith('/') ? token.slice(1).toLowerCase() : token.toLowerCase();
+  return SLASH_COMMANDS.filter((command) => command.name.startsWith(prefix));
+}
+
+/** True when the typed token already names a whole command, so Enter must
+ * execute it as before instead of completing the highlighted suggestion. */
+export function isExactSlashToken(value: string): boolean {
+  const token = slashPaletteToken(value);
+  if (!token) return false;
+  return SLASH_COMMANDS.some((command) => `/${command.name}` === token);
+}
+
+/** Text inserted by selecting a suggestion: a trailing space when the
+ * command takes arguments, so the user can type them next. */
+export function slashCompletion(command: SlashCommand): string {
+  return command.args ? `/${command.name} ` : `/${command.name}`;
+}
 
 /** Parses "/name args..." into a known command, an unknown name, or null
  * when the input is not a slash command at all. */

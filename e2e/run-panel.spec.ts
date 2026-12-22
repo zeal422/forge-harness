@@ -446,3 +446,81 @@ test('save stays disabled during the optimistic run before the detail catches up
   });
   await expect(save).toBeEnabled();
 });
+
+test('dropdowns stay inside the viewport: composer opens up, run panel opens down', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await createSessionViaUi(page);
+
+  async function measure() {
+    return page.evaluate(() => {
+      const menuEl = document.querySelector('[role="listbox"]')!;
+      const menu = menuEl.getBoundingClientRect();
+      const trigger = menuEl.parentElement!.firstElementChild!.getBoundingClientRect();
+      return {
+        top: menu.top,
+        bottom: menu.bottom,
+        left: menu.left,
+        right: menu.right,
+        triggerTop: trigger.top,
+        triggerBottom: trigger.bottom,
+        width: window.innerWidth,
+        height: window.innerHeight,
+      };
+    });
+  }
+
+  const composerProvider = page.locator('button[aria-haspopup="listbox"][aria-label$="Provider"]');
+  await composerProvider.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  const up = await measure();
+  expect(up.bottom).toBeLessThanOrEqual(up.triggerTop);
+  expect(up.top).toBeGreaterThanOrEqual(0);
+  expect(up.bottom).toBeLessThanOrEqual(up.height);
+  expect(up.left).toBeGreaterThanOrEqual(0);
+  expect(up.right).toBeLessThanOrEqual(up.width);
+  await page.getByRole('option', { name: 'OpenAI' }).click();
+  await expect(composerProvider).toContainText('OpenAI');
+
+  const composerMode = page.locator(
+    'button[aria-haspopup="listbox"][aria-label$="Permission mode"]',
+  );
+  await composerMode.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  const modeUp = await measure();
+  expect(modeUp.bottom).toBeLessThanOrEqual(modeUp.triggerTop);
+  expect(modeUp.top).toBeGreaterThanOrEqual(0);
+  expect(modeUp.bottom).toBeLessThanOrEqual(modeUp.height);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toBeHidden();
+  await expect(composerMode).toBeFocused();
+
+  // Shrinking the viewport while the menu is open re-measures it: at this
+  // height the stale 256px cap would overflow the top edge, so the resized
+  // menu must shrink to the space above its trigger and stay on screen.
+  await composerProvider.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 320 });
+  // The resize listener re-measures asynchronously; poll until it lands.
+  await expect.poll(async () => (await measure()).top).toBeGreaterThanOrEqual(0);
+  const shrunk = await measure();
+  expect(shrunk.top).toBeGreaterThanOrEqual(0);
+  expect(shrunk.bottom).toBeLessThanOrEqual(shrunk.height);
+  expect(shrunk.bottom).toBeLessThanOrEqual(shrunk.triggerTop);
+  expect(shrunk.bottom - shrunk.top).toBeLessThan(256);
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toBeHidden();
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  await openRunPanel(page);
+  await page.locator('label:has-text("Provider") button').first().click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  const down = await measure();
+  expect(down.top).toBeGreaterThanOrEqual(down.triggerBottom);
+  expect(down.top).toBeGreaterThanOrEqual(0);
+  expect(down.bottom).toBeLessThanOrEqual(down.height);
+  expect(down.left).toBeGreaterThanOrEqual(0);
+  expect(down.right).toBeLessThanOrEqual(down.width);
+});

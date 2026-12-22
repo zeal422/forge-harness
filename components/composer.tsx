@@ -241,7 +241,7 @@ export function Composer({
 
   return (
     <div className="border-line bg-surface/80 border-t px-3 pt-2 pb-3 backdrop-blur">
-      <div className="mx-auto w-full max-w-4xl">
+      <div className="w-full">
         <div
           className={cx(
             'focus-within:border-lime/40 rounded-xl border bg-[#0b0f14] transition-colors',
@@ -406,7 +406,7 @@ export function Composer({
             )}
           </div>
         </div>
-        <p className="text-muted-2 mt-1.5 flex flex-wrap items-center justify-center gap-x-2 font-mono text-[9px]">
+        <p className="text-muted-2 mt-1.5 flex flex-wrap items-center gap-x-2 pl-[17px] font-mono text-[9px]">
           {contextInfo ? <ContextMeter info={contextInfo} /> : null}
           <span>
             {MODE_HINTS[mode]} · <Kbd>/</Kbd>help for commands · Forge can read, write and execute

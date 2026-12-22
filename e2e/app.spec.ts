@@ -130,6 +130,87 @@ test('renders a streamed agent run', async ({ page }) => {
   await expect(page.getByText('Hello from the mock stream.')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText('Say hello').last()).toBeVisible();
 });
+test('transcript and composer span the full center pane at wide widths', async ({ page }) => {
+  // At this width the pane exceeds the old centered 896px cap, so a regression is measurable.
+  await page.setViewportSize({ width: 1910, height: 1000 });
+  const session = await createSessionViaUi(page);
+  mockSessionDetail(page, session.id, {
+    ...session,
+    status: 'idle',
+    messages: [
+      {
+        id: 'user-1',
+        sessionId: session.id,
+        role: 'user',
+        content: 'Say hello',
+        meta: {},
+        createdAt: new Date().toISOString(),
+        toolCalls: [],
+      },
+      {
+        id: 'message-1',
+        sessionId: session.id,
+        role: 'assistant',
+        content: 'Hello from the mock stream.',
+        meta: { usage: RUN_STATS.usage },
+        createdAt: new Date().toISOString(),
+        toolCalls: [],
+      },
+    ],
+  });
+  mockMessagesStream(page, session.id, [
+    {
+      type: 'run_started',
+      runId: 'run-1',
+      sessionId: session.id,
+      model: 'glm-4-plus',
+      permissionMode: 'auto',
+    },
+    { type: 'turn_started', turn: 1, maxTurns: 40 },
+    { type: 'assistant_start', messageId: 'message-1', turn: 1 },
+    {
+      type: 'assistant_end',
+      messageId: 'message-1',
+      content: 'Hello from the mock stream.',
+      toolCalls: [],
+      usage: RUN_STATS.usage,
+    },
+    RUN_DONE,
+  ]);
+  await page.locator('[data-testid="composer-input"]').fill('Say hello');
+  await page.locator('[data-testid="composer-input"]').press('Enter');
+  await expect(page.getByText('Hello from the mock stream.')).toBeVisible({ timeout: 15_000 });
+  const boxes = await page.evaluate(() => {
+    const main = document.querySelector('main')!.getBoundingClientRect();
+    const column = document.querySelector('[data-chat-scroll]')!.firstElementChild!;
+    const transcript = column.getBoundingClientRect();
+    const content = column.firstElementChild!.getBoundingClientRect();
+    const input = document.querySelector('[data-testid="composer-input"]')!;
+    const cardElement = input.parentElement!;
+    const card = cardElement.getBoundingClientRect();
+    const footerText = cardElement.nextElementSibling!.firstElementChild!.getBoundingClientRect();
+    const inputBox = input.getBoundingClientRect();
+    return {
+      mainWidth: main.width,
+      transcriptWidth: transcript.width,
+      contentInset: content.left - main.left,
+      cardWidth: card.width,
+      cardInset: card.left - main.left,
+      footerDelta: footerText.left - inputBox.left,
+    };
+  });
+  // Full pane width minus the shared 12px side padding (and the transcript
+  // scrollbar), content edges on the header line, footer on the input text edge.
+  expect(boxes.mainWidth).toBeGreaterThan(1100);
+  expect(boxes.transcriptWidth).toBeGreaterThan(boxes.mainWidth - 40);
+  expect(boxes.cardWidth).toBeGreaterThan(boxes.mainWidth - 30);
+  expect(boxes.contentInset).toBeGreaterThanOrEqual(10);
+  expect(boxes.contentInset).toBeLessThanOrEqual(14);
+  expect(boxes.cardInset).toBeGreaterThanOrEqual(10);
+  expect(boxes.cardInset).toBeLessThanOrEqual(14);
+  // Footer delta is the textarea's 16px text padding, so it is not centered.
+  expect(Math.abs(boxes.footerDelta - 16)).toBeLessThanOrEqual(2);
+});
 test('shows workspace and run panels', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Files' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Todos' })).toBeVisible();

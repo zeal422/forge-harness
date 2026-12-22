@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.4] - 2026-12-22
+
+### Fixed
+
+- The transcript and composer now span the full center pane aligned to the header's 12px content edge instead of a centered 896px column, removing the dead side gutters at wide widths. The composer footer/status line (context meter and mode hint) is left-aligned to the textarea text edge instead of centered in the pane.
+- The shared Select dropdown is viewport-aware: it opens downward when it fits, flips above the trigger when the space below cannot fit the menu and the space above is larger, and caps its height to the available side with scrolling (re-measured on resize and scroll while open). Composer mode, provider, and model menus at the bottom of the viewport stay reachable, while run-panel selects with room below still open downward.
+- New e2e coverage pins the wide-viewport layout (transcript and composer full width with aligned insets, footer on the input text edge) and dropdown placement (composer menus open upward inside the viewport and update the selection, run-panel menus open downward), and the desktop/narrow visual baselines were regenerated for the footer alignment.
+- Pressing Escape with a dropdown open inside a mobile drawer now closes only the dropdown and returns focus to its trigger; a second Escape closes the drawer and restores focus to the drawer opener. The drawer defers Escape while one of its listboxes is open, so the topmost layer consumes the keypress, and dismissing a standalone Select with Escape likewise returns focus to its trigger instead of dropping it to the body.
+
 ## [0.2.3] - 2026-12-21
 
 ### Fixed

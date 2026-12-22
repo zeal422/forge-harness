@@ -150,7 +150,7 @@ export function ChatView({
         tabIndex={-1}
         className="min-h-0 flex-1 overflow-y-auto"
       >
-        <div className="mx-auto w-full max-w-4xl space-y-7 px-4 py-6">
+        <div className="w-full space-y-7 px-3 py-6">
           {orphanApprovals.map((approval) => (
             <div
               key={approval.toolCallInstanceId}

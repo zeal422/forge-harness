@@ -304,4 +304,42 @@ test.describe('mobile right drawer trap', () => {
     await page.locator('button[title="Workspace and run details"]').click();
     await expect(prompt).toHaveValue('unsaved drawer edit');
   });
+
+  test('escape closes an open run panel dropdown before the right drawer', async ({
+    page,
+    request,
+  }) => {
+    const session = await createViaApi(request, `Right escape ${Date.now()}`);
+    await page.reload();
+    await expect(page.getByText('FORGE').first()).toBeVisible();
+    await page.locator('button[title="Sessions"]').click();
+    await page
+      .locator('div.fixed.inset-0')
+      .locator(`button:has-text("${session.title}")`)
+      .first()
+      .click();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('header p').first()).toHaveText(session.title);
+
+    const opener = page.locator('button[title="Workspace and run details"]');
+    await opener.click();
+    await page.getByRole('button', { name: 'Run', exact: true }).click();
+    const dialog = page.locator('div.fixed.inset-0').locator('[role="dialog"]');
+    const providerTrigger = dialog.locator('label:has-text("Provider") button').first();
+    await providerTrigger.click();
+    await expect(page.getByRole('listbox')).toBeVisible();
+
+    // The first Escape belongs to the topmost layer: only the listbox closes,
+    // and focus returns to the dropdown trigger inside the still-open drawer.
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('listbox')).toBeHidden();
+    await expect(dialog).toBeVisible();
+    await expect(providerTrigger).toBeFocused();
+
+    // With no listbox open, the next Escape closes the drawer itself and
+    // focus returns to the button that opened it.
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+  });
 });

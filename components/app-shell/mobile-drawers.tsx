@@ -40,6 +40,9 @@ export function MobileDrawers({
     (drawer?.querySelector<HTMLElement>('button:not([disabled])') ?? drawer)?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // An open listbox inside the drawer owns the first Escape: its own
+        // handler closes it, and the next Escape reaches this branch.
+        if (drawer?.querySelector('[role="listbox"]')) return;
         onCloseRef.current();
         return;
       }

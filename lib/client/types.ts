@@ -13,11 +13,21 @@ export interface ConfigProviderSummary {
   oauthNotes?: string;
 }
 
+export interface EffectiveAppSettings {
+  defaultProviderId: string;
+  defaultModel: string;
+  defaultPermissionMode: PermissionMode;
+  lastProjectId: string | null;
+}
+
 export interface AppConfig {
   providers: ConfigProviderSummary[];
   defaultProvider: string;
   models: string[];
   defaultModel: string;
+  defaultPermissionMode?: PermissionMode;
+  deployTarget?: 'local' | 'vercel';
+  projectsEnabled?: boolean;
   permissionModes: PermissionMode[];
   workspaceRoot: string;
   llmConfigured: boolean;

@@ -6,6 +6,7 @@ import { isOAuthConfigured } from '@/lib/providers/oauth';
 import { resolveWorkspacesRoot } from '@/lib/workspace';
 import { MAX_MESSAGE_BODY_BYTES } from '@/lib/agent/images';
 import { effectiveBodyLimit, isVercelDeployment } from '@/lib/deploy-target';
+import { resolveEffectiveDefaults } from '@/lib/app-settings';
 import type { AuthMethod } from '@/lib/providers/types';
 export const maxDuration = 300;
 
@@ -31,14 +32,25 @@ export async function GET() {
     oauthAvailable: preset.oauth ? isOAuthConfigured(preset) : false,
     oauthNotes: preset.oauth?.notes,
   }));
-  const defaultProvider = process.env.FORGE_DEFAULT_PROVIDER ?? 'zai';
-  const fallback = providers.find((provider) => provider.id === defaultProvider) ?? providers[0]!;
+  // Stored Settings defaults win over the FORGE_DEFAULT_PROVIDER env
+  // fallback, which wins over the catalog default (see lib/app-settings).
+  const store = getStore();
+  const effective = resolveEffectiveDefaults(
+    store.getAppSettings(),
+    process.env.FORGE_DEFAULT_PROVIDER,
+    { hosted: isVercelDeployment() },
+  );
+  const fallback =
+    providers.find((provider) => provider.id === effective.providerId) ?? providers[0]!;
 
   return json({
     providers,
     defaultProvider: fallback.id,
     models: fallback.models.map((model) => model.id),
-    defaultModel: fallback.defaultModel,
+    defaultModel: effective.model,
+    defaultPermissionMode: effective.permissionMode,
+    deployTarget: isVercelDeployment() ? 'vercel' : 'local',
+    projectsEnabled: !isVercelDeployment(),
     permissionModes: isVercelDeployment() ? ['auto'] : ['auto', 'default', 'plan'],
     workspaceRoot: resolveWorkspacesRoot(),
     llmConfigured: isAnyProviderConfigured(getStore()),

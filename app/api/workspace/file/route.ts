@@ -3,7 +3,8 @@ import path from 'node:path';
 import { apiError, json } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { languageForPath } from '@/lib/utils';
-import { getWorkspacePath, resolveInsideWorkspace } from '@/lib/workspace';
+import { isPathInsideOrEqual, resolveInsideWorkspace } from '@/lib/workspace';
+import { resolveWorkspaceForSession } from '@/lib/session-workspace';
 export const maxDuration = 300;
 
 const MAX_PREVIEW_BYTES = 2_000_000;
@@ -50,7 +51,7 @@ function openedFileInsideWorkspace(workspace: string, fd: number): boolean {
   try {
     const linkPath = fs.readlinkSync(`/proc/self/fd/${fd}`).replace(/ \(deleted\)$/, '');
     const portable = linkPath.startsWith('/') ? linkPath : path.resolve(workspace, linkPath);
-    return portable === root || portable.startsWith(`${root}${path.sep}`);
+    return isPathInsideOrEqual(root, portable);
   } catch {
     return false;
   }
@@ -86,7 +87,12 @@ export async function GET(req: Request) {
   const session = getStore().getSession(sessionId);
   if (!session) return apiError('Session not found.', 404);
 
-  const workspace = getWorkspacePath(sessionId);
+  let workspace: string;
+  try {
+    workspace = resolveWorkspaceForSession(getStore(), session);
+  } catch (error) {
+    return apiError(error instanceof Error ? error.message : 'Workspace unavailable.', 400);
+  }
   let target: string;
   try {
     target = resolveInsideWorkspace(workspace, filePath);

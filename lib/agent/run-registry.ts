@@ -1,6 +1,7 @@
 import type { ApprovalRequest, QuestionRequest } from '../types';
-import type { PermissionRule } from './permissions';
+import { toolRequiresScopedRule, type PermissionRule } from './permissions';
 import { redactDeep, redactText } from '../security/redact';
+import { workspacesOverlap } from '../workspace';
 
 /** The outcome of an approval prompt: the decision plus an optional comment. */
 export interface ApprovalResponse {
@@ -28,6 +29,8 @@ export type AnswerQuestionResult = 'resolved' | 'not-found' | 'answer-too-long';
 export interface ActiveRun {
   sessionId: string;
   runId: string;
+  /** Resolved workspace this run writes to; lets rewind exclude sibling sessions. */
+  workspace?: string;
   controller: AbortController;
   startedAt: number;
   status: 'running' | 'completed' | 'error' | 'aborted';
@@ -53,7 +56,7 @@ export class RunRegistry {
     this.questionTimeoutMs = options.questionTimeoutMs ?? QUESTION_TIMEOUT_MS;
   }
 
-  start(sessionId: string, runId: string): ActiveRun {
+  start(sessionId: string, runId: string, workspace?: string): ActiveRun {
     const existing = this.runs.get(sessionId);
     if (existing && existing.status === 'running') {
       throw new Error('A run is already active for this session.');
@@ -61,6 +64,7 @@ export class RunRegistry {
     const run: ActiveRun = {
       sessionId,
       runId,
+      workspace,
       controller: new AbortController(),
       startedAt: Date.now(),
       status: 'running',
@@ -81,6 +85,20 @@ export class RunRegistry {
   isRunning(sessionId: string): boolean {
     const run = this.runs.get(sessionId);
     return !!run && run.status === 'running';
+  }
+
+  /**
+   * True when a run of any other session is writing to the same folder.
+   * Paths compare through their canonical keys, so spelling differences
+   * (symlinked ancestors, trailing separators) cannot hide a shared
+   * project folder. Runs started without a workspace never match.
+   */
+  isWorkspaceInUse(workspace: string, excludeSessionId?: string): boolean {
+    for (const run of this.runs.values()) {
+      if (run.status !== 'running' || run.sessionId === excludeSessionId) continue;
+      if (run.workspace && workspacesOverlap(run.workspace, workspace)) return true;
+    }
+    return false;
   }
 
   /**
@@ -189,9 +207,11 @@ export class RunRegistry {
     if (always && decision === 'allow') {
       // Remember the scoped rule (command prefix / directory / domain)
       // for the rest of the run, not the bare tool: an "always allow"
-      // on `bash(git status*)` must never also cover `curl evil.sh`.
+      // on `bash(git status*)` must never also cover `curl evil.sh`. When
+      // a scoped tool's proposal failed (workspace mismatch, unparseable
+      // target), grant nothing rather than widening to the bare tool.
       if (proposedRule) run.scopedRules.push(proposedRule);
-      else run.allowedTools.add(pending.tool);
+      else if (!toolRequiresScopedRule(pending.tool)) run.allowedTools.add(pending.tool);
     }
     pending.resolve({ decision, ...(comment ? { comment } : {}) });
     return true;

@@ -43,28 +43,47 @@ import {
   listProviderCredentials,
   setProviderCredential,
 } from './repositories/credentials';
+import {
+  createProject,
+  deleteProject,
+  getProject,
+  getProjectByPath,
+  listProjects,
+  updateProject,
+} from './repositories/projects';
+import {
+  getAppSettings,
+  updateAppSettings,
+  type StoredAppSettings,
+} from './repositories/app-settings';
 import { countStrandedV2Credentials, rotateCredentialPayloads } from '../providers/rotation';
 import type { CredentialRotationResult } from '../providers/rotation';
 import type {
   AddPermissionRuleInput,
   AddSnapshotInput,
   AddToolCallInput,
+  CreateProjectInput,
   CreateSessionInput,
   PermissionRuleRecord,
   ProviderCredentialSummary,
   SnapshotRecord,
+  UpdateProjectInput,
   UpdateSessionInput,
   UpdateToolCallInput,
 } from './types';
 import type {
+  AppSettings,
   ChatMessage,
   MessageMeta,
+  ProjectRecord,
   RunStats,
   SessionDetail,
   SessionSummary,
   TodoItem,
   ToolCallRecord,
 } from '../types';
+
+export type { StoredAppSettings };
 import type { ProviderCredential } from '../providers/types';
 
 /** How often a long-lived process sweeps expired PKCE flows out of the table. */
@@ -327,6 +346,39 @@ export class HarnessStore {
 
   clearPendingOAuthFlows(): void {
     clearPendingOAuthFlows(this.db);
+  }
+
+  createProject(input: CreateProjectInput): ProjectRecord {
+    return createProject(this.db, input);
+  }
+
+  getProject(id: string): ProjectRecord | null {
+    return getProject(this.db, id);
+  }
+
+  getProjectByPath(path: string): ProjectRecord | null {
+    return getProjectByPath(this.db, path);
+  }
+
+  listProjects(options: { includeArchived?: boolean } = {}): ProjectRecord[] {
+    return listProjects(this.db, options);
+  }
+
+  updateProject(id: string, input: UpdateProjectInput): ProjectRecord | null {
+    return updateProject(this.db, id, input);
+  }
+
+  /** Unregisters project metadata only; sessions keep their folder snapshot. */
+  deleteProject(id: string): boolean {
+    return deleteProject(this.db, id);
+  }
+
+  getAppSettings(): StoredAppSettings {
+    return getAppSettings(this.db);
+  }
+
+  updateAppSettings(patch: Partial<AppSettings>): StoredAppSettings {
+    return updateAppSettings(this.db, patch);
   }
 }
 

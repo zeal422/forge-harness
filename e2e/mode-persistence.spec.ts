@@ -24,7 +24,7 @@ async function createNamedSession(
 }
 
 async function selectMode(page: Page, label: string): Promise<void> {
-  await page.getByLabel(/— Permission mode/).click();
+  await page.getByLabel(/: Permission mode/).click();
   await page.getByRole('option', { name: new RegExp(`^${label}`) }).click();
 }
 
@@ -60,7 +60,7 @@ test('persists a mode switch across reload', async ({ page, request }) => {
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await page.locator(`button:has-text("${session.title}")`).first().click();
-  await expect(page.getByLabel(/Plan — Permission mode/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByLabel(/Plan: Permission mode/)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('header')).toContainText('plan mode');
 });
 
@@ -80,7 +80,7 @@ test('restores the confirmed mode with a toast when the PATCH fails', async ({ p
   });
   await selectMode(page, 'Auto');
   await expect(page.getByText('mode save failed')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByLabel(/Plan — Permission mode/)).toBeVisible();
+  await expect(page.getByLabel(/Plan: Permission mode/)).toBeVisible();
 });
 
 test('send waits for a held mode PATCH and posts the settled mode', async ({ page, request }) => {
@@ -152,5 +152,5 @@ test('/mode persists through the slash command across reload', async ({ page, re
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await page.locator(`button:has-text("${session.title}")`).first().click();
-  await expect(page.getByLabel(/Plan — Permission mode/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByLabel(/Plan: Permission mode/)).toBeVisible({ timeout: 15_000 });
 });

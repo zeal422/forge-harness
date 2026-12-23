@@ -195,6 +195,16 @@ export function changeMode(
   return { promise, effect, optimisticMode: presentMode(state, requestedMode), version };
 }
 
+/**
+ * Applies the saved app default to the no-session starting mode, clamped
+ * to the allowed list. Per-session entries are never touched, so an active
+ * session keeps its own mode.
+ */
+export function applyDefaultMode(state: ModeState, mode: PermissionMode): PermissionMode {
+  state.noSessionMode = presentMode(state, mode);
+  return state.noSessionMode;
+}
+
 /** No-session selection: clamp locally, never queue a PATCH. */
 export function changeModeNoSession(
   state: ModeState,

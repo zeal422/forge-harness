@@ -81,4 +81,6 @@ export interface RunStreamDeps {
   ) => void;
   messagesRef: MutableRefObject<ChatMessage[]>;
   deletedIdsRef?: MutableRefObject<Set<string>>;
+  /** Selected project for a first-message lazy create, or null for scratch. */
+  getLazyCreateProjectId?: () => string | null;
 }

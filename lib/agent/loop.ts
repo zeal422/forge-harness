@@ -324,6 +324,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
               sessionId: deps.sessionId,
               messageId,
               files: diff.changed.slice(0, 400),
+              workspacePath: deps.workspace,
             });
           }
         } catch {

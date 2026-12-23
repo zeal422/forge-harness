@@ -5,6 +5,7 @@ import path from 'node:path';
 
 vi.mock('@/lib/agent/session-runner', () => ({
   isSessionRunning: vi.fn(),
+  isWorkspaceRunning: vi.fn(() => false),
 }));
 
 import { POST as rewindSession } from '@/app/api/sessions/[id]/rewind/route';

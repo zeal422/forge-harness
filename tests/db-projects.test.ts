@@ -1,0 +1,362 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { HarnessStore } from '@/lib/db';
+import { SCHEMA_VERSION, migrate } from '@/lib/db/schema';
+
+let store: HarnessStore;
+let dir: string;
+let folderA: string;
+let folderB: string;
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-projects-db-'));
+  store = new HarnessStore(path.join(dir, 'test.db'));
+  folderA = path.join(dir, 'alpha');
+  folderB = path.join(dir, 'beta');
+  fs.mkdirSync(folderA, { recursive: true });
+  fs.mkdirSync(folderB, { recursive: true });
+});
+
+afterEach(() => {
+  store.close();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('projects repository', () => {
+  it('creates projects, dedupes by lookup, and orders pinned first', () => {
+    const beta = store.createProject({ name: 'Beta', path: folderB });
+    const alpha = store.createProject({ name: 'Alpha', path: folderA });
+    expect(store.getProjectByPath(folderA)?.id).toBe(alpha.id);
+    expect(beta.sessionCount).toBe(0);
+    store.updateProject(alpha.id, { pinned: true });
+    expect(store.listProjects().map((project) => project.id)).toEqual([alpha.id, beta.id]);
+    expect(() => store.createProject({ name: 'Again', path: folderA })).toThrow(/UNIQUE/);
+  });
+
+  it('excludes archived projects unless asked', () => {
+    const alpha = store.createProject({ name: 'Alpha', path: folderA });
+    store.createProject({ name: 'Beta', path: folderB });
+    store.updateProject(alpha.id, { archived: true });
+    expect(store.listProjects().map((project) => project.name)).toEqual(['Beta']);
+    expect(store.listProjects({ includeArchived: true })).toHaveLength(2);
+  });
+
+  it('renames and moves the folder, updating attached session snapshots', () => {
+    const project = store.createProject({ name: 'Alpha', path: folderA });
+    const session = store.createSession({ projectId: project.id, workspacePath: folderA });
+    const moved = path.join(dir, 'alpha-moved');
+    fs.mkdirSync(moved);
+    const updated = store.updateProject(project.id, { name: 'Renamed', path: moved });
+    expect(updated).toMatchObject({ name: 'Renamed', path: moved });
+    const after = store.getSession(session.id)!;
+    expect(after.projectId).toBe(project.id);
+    expect(after.workspacePath).toBe(moved);
+    expect(store.listSessions()[0]?.projectId).toBe(project.id);
+  });
+
+  it('unregistering detaches sessions to their folder snapshot and clears the last-project setting', () => {
+    const project = store.createProject({ name: 'Alpha', path: folderA });
+    const marker = path.join(folderA, 'keep.txt');
+    fs.writeFileSync(marker, 'precious');
+    const session = store.createSession({ projectId: project.id, workspacePath: folderA });
+    store.updateAppSettings({ lastProjectId: project.id });
+    expect(store.deleteProject(project.id)).toBe(true);
+    expect(store.getProject(project.id)).toBeNull();
+    const detached = store.getSession(session.id)!;
+    expect(detached.projectId).toBeNull();
+    expect(detached.workspacePath).toBe(folderA);
+    expect(store.getAppSettings().lastProjectId).toBeNull();
+    expect(fs.existsSync(marker)).toBe(true);
+    expect(store.deleteProject(project.id)).toBe(false);
+  });
+
+  it('rolls back a folder change that would duplicate another project path', () => {
+    store.createProject({ name: 'Alpha', path: folderA });
+    const beta = store.createProject({ name: 'Beta', path: folderB });
+    expect(() => store.updateProject(beta.id, { path: folderA })).toThrow(/UNIQUE/);
+    expect(store.getProject(beta.id)?.path).toBe(folderB);
+  });
+
+  it('returns null when updating a missing project', () => {
+    expect(store.updateProject('missing', { name: 'Nope' })).toBeNull();
+    expect(store.getProject('missing')).toBeNull();
+  });
+});
+
+describe('app settings repository', () => {
+  it('starts unset and merges updates including null clears', () => {
+    expect(store.getAppSettings()).toMatchObject({
+      defaultProviderId: null,
+      defaultModel: null,
+      defaultPermissionMode: null,
+      lastProjectId: null,
+    });
+    const updated = store.updateAppSettings({
+      defaultProviderId: 'anthropic',
+      defaultModel: 'claude-sonnet-4-5',
+      defaultPermissionMode: 'plan',
+    });
+    expect(updated.defaultProviderId).toBe('anthropic');
+    expect(updated.updatedAt).not.toBe('');
+    const cleared = store.updateAppSettings({ defaultModel: null });
+    expect(cleared.defaultModel).toBeNull();
+    expect(cleared.defaultProviderId).toBe('anthropic');
+    expect(cleared.defaultPermissionMode).toBe('plan');
+  });
+});
+
+describe('schema v4 migration', () => {
+  it('upgrades a v3 database, preserving sessions as scratch', () => {
+    const dbPath = path.join(dir, 'v3.db');
+    const old = new DatabaseSync(dbPath);
+    old.exec(`CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      model TEXT NOT NULL DEFAULT 'glm-4-plus',
+      provider_id TEXT NOT NULL DEFAULT 'zai',
+      permission_mode TEXT NOT NULL DEFAULT 'default',
+      system_prompt TEXT,
+      todos_json TEXT NOT NULL DEFAULT '[]',
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      run_owner TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO sessions (id, title, status, created_at, updated_at)
+      VALUES ('v3-session', 'legacy', 'idle', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    PRAGMA user_version = 3;`);
+    old.close();
+
+    const upgraded = new HarnessStore(dbPath);
+    expect(upgraded.schemaApplied()).toBe(SCHEMA_VERSION);
+    expect(SCHEMA_VERSION).toBe(4);
+    const session = upgraded.getSession('v3-session')!;
+    expect(session.title).toBe('legacy');
+    expect(session.projectId).toBeNull();
+    expect(session.workspacePath).toBeNull();
+    expect(session.workspaceKind).toBe('scratch');
+    expect(upgraded.listProjects()).toEqual([]);
+    expect(upgraded.getAppSettings().defaultProviderId).toBeNull();
+    upgraded.close();
+
+    const backupDir = path.join(dir, 'backups');
+    expect(fs.readdirSync(backupDir).filter((name) => name.endsWith('.db'))).toHaveLength(1);
+  });
+
+  it('adds the snapshot workspace path column unbound and backfills session kinds', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, project_id TEXT, workspace_path TEXT);
+      CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+      CREATE TABLE snapshots (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        files_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO projects (id, path) VALUES ('p1', '/tmp/proj-b');
+      INSERT INTO sessions (id, project_id, workspace_path) VALUES
+        ('s-attached', 'p1', '/tmp/proj-b'),
+        ('s-detached', NULL, '/tmp/proj-a'),
+        ('s-scratch', NULL, NULL);
+      INSERT INTO snapshots (id, session_id, message_id, created_at) VALUES
+        ('snap-attached', 's-attached', 'm1', '2026-01-01T00:00:00.000Z'),
+        ('snap-detached', 's-detached', 'm2', '2026-01-01T00:00:00.000Z'),
+        ('snap-scratch', 's-scratch', 'm3', '2026-01-01T00:00:00.000Z');
+    `);
+    migrate(db);
+    const rows = db
+      .prepare('SELECT id, workspace_path FROM snapshots ORDER BY id')
+      .all() as unknown as Array<{ id: string; workspace_path: string | null }>;
+    // Legacy capture folders are unknown, so every row stays unbound;
+    // assigning the current session or project folder could later permit
+    // a cross-folder rewind after a move.
+    expect(rows).toEqual([
+      { id: 'snap-attached', workspace_path: null },
+      { id: 'snap-detached', workspace_path: null },
+      { id: 'snap-scratch', workspace_path: null },
+    ]);
+    const kinds = db
+      .prepare('SELECT id, workspace_kind FROM sessions ORDER BY id')
+      .all() as unknown as Array<{ id: string; workspace_kind: string }>;
+    expect(kinds).toEqual([
+      { id: 's-attached', workspace_kind: 'project' },
+      { id: 's-detached', workspace_kind: 'project' },
+      { id: 's-scratch', workspace_kind: 'scratch' },
+    ]);
+    db.close();
+  });
+
+  it('heals workspace kinds when a rerun finds the column added but backfill skipped', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        workspace_path TEXT,
+        workspace_kind TEXT NOT NULL DEFAULT 'scratch'
+      );
+      CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+      CREATE TABLE snapshots (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        files_json TEXT NOT NULL DEFAULT '[]',
+        workspace_path TEXT,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO sessions (id, project_id, workspace_path) VALUES
+        ('s-attached', 'p1', '/tmp/proj-b'),
+        ('s-detached', NULL, '/tmp/proj-a'),
+        ('s-scratch', NULL, NULL);
+    `);
+    migrate(db);
+    const kinds = db
+      .prepare('SELECT id, workspace_kind FROM sessions ORDER BY id')
+      .all() as unknown as Array<{ id: string; workspace_kind: string }>;
+    expect(kinds).toEqual([
+      { id: 's-attached', workspace_kind: 'project' },
+      { id: 's-detached', workspace_kind: 'project' },
+      { id: 's-scratch', workspace_kind: 'scratch' },
+    ]);
+    db.close();
+  });
+
+  it('leaves legacy snapshot workspace paths unbound when a rerun finds the column present', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        workspace_path TEXT,
+        workspace_kind TEXT NOT NULL DEFAULT 'scratch'
+      );
+      CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+      CREATE TABLE snapshots (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        files_json TEXT NOT NULL DEFAULT '[]',
+        workspace_path TEXT,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO projects (id, path) VALUES ('p1', '/tmp/proj-b');
+      INSERT INTO sessions (id, project_id, workspace_path, workspace_kind) VALUES
+        ('s-attached', 'p1', '/tmp/proj-b', 'project'),
+        ('s-detached', NULL, '/tmp/proj-a', 'project'),
+        ('s-scratch', NULL, NULL, 'scratch');
+      INSERT INTO snapshots (id, session_id, message_id, workspace_path, created_at) VALUES
+        ('snap-attached', 's-attached', 'm1', NULL, '2026-01-01T00:00:00.000Z'),
+        ('snap-detached', 's-detached', 'm2', NULL, '2026-01-01T00:00:00.000Z'),
+        ('snap-scratch', 's-scratch', 'm3', NULL, '2026-01-01T00:00:00.000Z');
+    `);
+    migrate(db);
+    const rows = db
+      .prepare('SELECT id, workspace_path FROM snapshots ORDER BY id')
+      .all() as unknown as Array<{ id: string; workspace_path: string | null }>;
+    // Legacy capture folders are unknown, so every row stays unbound;
+    // assigning the current session or project folder could later permit
+    // a cross-folder rewind after a move.
+    expect(rows).toEqual([
+      { id: 'snap-attached', workspace_path: null },
+      { id: 'snap-detached', workspace_path: null },
+      { id: 'snap-scratch', workspace_path: null },
+    ]);
+    db.close();
+  });
+
+  it('rolls back the workspace_kind column when its backfill fails, then backfills on rerun', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, project_id TEXT, workspace_path TEXT);
+      CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+      CREATE TABLE snapshots (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        files_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO sessions (id, project_id, workspace_path) VALUES
+        ('s-attached', 'p1', '/tmp/proj-b'),
+        ('s-detached', NULL, '/tmp/proj-a'),
+        ('s-scratch', NULL, NULL);
+      CREATE TRIGGER fail_kind_backfill BEFORE UPDATE ON sessions
+      BEGIN SELECT RAISE(ABORT, 'simulated interruption'); END;
+    `);
+    expect(() => migrate(db)).toThrow(/simulated interruption/);
+    const columnsAfterFailure = (
+      db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
+    ).map((column) => column.name);
+    expect(columnsAfterFailure).not.toContain('workspace_kind');
+
+    db.exec('DROP TRIGGER fail_kind_backfill');
+    migrate(db);
+    const kinds = db
+      .prepare('SELECT id, workspace_kind FROM sessions ORDER BY id')
+      .all() as unknown as Array<{ id: string; workspace_kind: string }>;
+    expect(kinds).toEqual([
+      { id: 's-attached', workspace_kind: 'project' },
+      { id: 's-detached', workspace_kind: 'project' },
+      { id: 's-scratch', workspace_kind: 'scratch' },
+    ]);
+    db.close();
+  });
+
+  it('does not bind a legacy project snapshot to the moved-to folder on rerun', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        workspace_path TEXT,
+        workspace_kind TEXT NOT NULL DEFAULT 'scratch'
+      );
+      CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+      CREATE TABLE snapshots (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        files_json TEXT NOT NULL DEFAULT '[]',
+        workspace_path TEXT,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO projects (id, path) VALUES ('p1', '/tmp/proj-b');
+      INSERT INTO sessions (id, project_id, workspace_path, workspace_kind) VALUES
+        ('s-attached', 'p1', '/tmp/proj-b', 'project');
+      INSERT INTO snapshots (id, session_id, message_id, workspace_path, created_at) VALUES
+        ('snap-attached', 's-attached', 'm1', NULL, '2026-01-01T00:00:00.000Z');
+    `);
+    migrate(db);
+    migrate(db);
+    const rows = db
+      .prepare('SELECT id, workspace_path FROM snapshots ORDER BY id')
+      .all() as unknown as Array<{ id: string; workspace_path: string | null }>;
+    expect(rows).toEqual([{ id: 'snap-attached', workspace_path: null }]);
+    db.close();
+  });
+
+  it('adds every missing session column to a bare pre-provider table', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL);');
+    migrate(db);
+    const columns = (
+      db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>
+    ).map((column) => column.name);
+    expect(columns).toEqual(
+      expect.arrayContaining(['provider_id', 'run_owner', 'project_id', 'workspace_path']),
+    );
+    const tables = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{
+        name: string;
+      }>
+    ).map((row) => row.name);
+    expect(tables).toEqual(expect.arrayContaining(['projects', 'app_settings']));
+    db.close();
+  });
+});

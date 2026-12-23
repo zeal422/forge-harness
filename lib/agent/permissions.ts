@@ -192,6 +192,16 @@ export function collectPermissionRules(
 }
 
 /**
+ * True for tools whose "always allow" proposal must carry a workspace or
+ * host specifier. When proposal fails for one of these (for example a path
+ * outside the active run workspace), the run must not fall back to granting
+ * the bare tool.
+ */
+export function toolRequiresScopedRule(tool: ToolName): boolean {
+  return tool === 'bash' || tool === 'write_file' || tool === 'edit_file' || tool === 'fetch_url';
+}
+
+/**
  * Proposes the rule an "always allow" click should remember: the command
  * prefix for bash, the parent directory for file writes, the host for
  * fetch_url, and the bare tool for everything else. The bash specifier ends

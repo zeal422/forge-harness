@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
 import {
+  applyDefaultMode as pureApplyDefaultMode,
   changeMode as pureChangeMode,
   changeModeNoSession,
   clampToAllowedModes as pureClamp,
@@ -249,6 +250,18 @@ export function useSessionMode({
     [activeSessionRef, setVisibleMode],
   );
 
+  // Saved Settings default becomes the no-session starting mode. With no
+  // active session the visible mode follows immediately; with one active
+  // it only updates the starting mode for the next new session.
+  const applyDefaultMode = useCallback(
+    (mode: PermissionMode): PermissionMode => {
+      const presented = pureApplyDefaultMode(modeStateRef.current, mode);
+      if (!activeSessionRef.current) setVisibleMode(presented);
+      return presented;
+    },
+    [activeSessionRef, setVisibleMode],
+  );
+
   const clampToAllowedModes = useCallback(
     (modes: PermissionMode[]) => {
       pureClamp(modeStateRef.current, modes);
@@ -293,6 +306,7 @@ export function useSessionMode({
     reconcileServerSession,
     reconcileServerSessions,
     clampToAllowedModes,
+    applyDefaultMode,
     getModeVersion,
     snapshotModeVersions,
     snapshotSessionIds,

@@ -40,7 +40,8 @@ export function isRealWorkspaceRoot(workspace: string): boolean {
   }
 }
 
-export function getWorkspacePath(sessionId: string): string {
+/** Lexical managed-scratch path for a session id, without creating anything. */
+export function managedWorkspacePath(sessionId: string): string {
   // Session ids become directory names; anything with separators or `..`
   // would escape the workspaces root, so reject it before joining.
   if (!SESSION_ID_PATTERN.test(sessionId)) {
@@ -49,8 +50,11 @@ export function getWorkspacePath(sessionId: string): string {
       'INVALID_SESSION_ID',
     );
   }
-  const root = resolveWorkspacesRoot();
-  const workspace = path.join(root, sessionId); /*turbopackIgnore: true*/
+  return path.join(/*turbopackIgnore: true*/ resolveWorkspacesRoot(), sessionId);
+}
+
+export function getWorkspacePath(sessionId: string): string {
+  const workspace = managedWorkspacePath(sessionId);
   fs.mkdirSync(workspace, { recursive: true });
   if (!isRealWorkspaceRoot(workspace)) {
     throw new WorkspaceError(
@@ -58,7 +62,149 @@ export function getWorkspacePath(sessionId: string): string {
       'WORKSPACE_ROOT_UNTRUSTED',
     );
   }
-  return workspace;
+  // Return the canonical folder, not the lexical alias: snapshot capture
+  // binds this path, and a symlinked workspaces ancestor retargeted later
+  // must compare unequal at rewind instead of matching through the alias.
+  return canonicalPathKey(workspace);
+}
+
+/**
+ * Canonical comparison key for workspace identity: the realpath when the
+ * folder exists, else the lexical resolution. Two sessions sharing one
+ * folder through different spellings (symlinked ancestors in the managed
+ * root, a trailing separator) compare equal exactly when they name the
+ * same directory on disk today.
+ */
+export function canonicalPathKey(target: string): string {
+  const resolved = path.resolve(target);
+  try {
+    return fs.realpathSync(/*turbopackIgnore: true*/ resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export function sameCanonicalPath(left: string, right: string): boolean {
+  return canonicalPathKey(left) === canonicalPathKey(right);
+}
+
+/**
+ * True when two workspace references name the same folder without following
+ * symlinks: snapshot binding compares the path a session resolved to at
+ * capture time against the path it resolves to now, so an old folder later
+ * replaced by a symlink to the new one stays a different workspace.
+ */
+export function sameWorkspacePath(left: string, right: string): boolean {
+  return path.resolve(left) === path.resolve(right);
+}
+
+/**
+ * Lexical containment check: true when candidate is root itself or lies
+ * inside root. Used for workspace overlap and managed-directory reference
+ * checks, where a parent or sibling must never count as a match.
+ */
+export function isPathInsideOrEqual(root: string, candidate: string): boolean {
+  const base = path.resolve(root);
+  const target = path.resolve(candidate);
+  const relative = path.relative(base, target);
+  if (relative === '') return true;
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+/** True when two workspaces are equal or one contains the other. */
+export function workspacesOverlap(left: string, right: string): boolean {
+  const leftKey = canonicalPathKey(left);
+  const rightKey = canonicalPathKey(right);
+  return isPathInsideOrEqual(leftKey, rightKey) || isPathInsideOrEqual(rightKey, leftKey);
+}
+
+/**
+ * A chosen project folder must stay a real directory at its canonical path.
+ * Project paths are stored through realpath, so a symlink planted at the
+ * folder root after registration fails this check instead of silently
+ * re-anchoring containment to the link target. Missing folders refuse
+ * rather than being recreated: the folder is the user's, not Forge's.
+ * The realpath must still equal the stored canonical path: replacing a
+ * parent directory with a symlink to an outside folder keeps the final
+ * component a real directory, so the lstat checks alone would pass while
+ * every file operation lands outside the registered folder.
+ */
+export function assertProjectFolder(folder: string): string {
+  const resolved = path.resolve(folder);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(/*turbopackIgnore: true*/ resolved);
+  } catch {
+    throw new WorkspaceError(
+      `Project folder "${resolved}" does not exist. Re-select the folder in Settings > Projects.`,
+      'PROJECT_FOLDER_MISSING',
+    );
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new WorkspaceError(
+      `Project folder "${resolved}" is not a real directory; refusing a symlinked or missing folder. Re-select the folder in Settings > Projects.`,
+      'PROJECT_FOLDER_MISSING',
+    );
+  }
+  let real: string;
+  try {
+    real = fs.realpathSync(/*turbopackIgnore: true*/ resolved);
+  } catch {
+    throw new WorkspaceError(
+      `Project folder "${resolved}" does not exist. Re-select the folder in Settings > Projects.`,
+      'PROJECT_FOLDER_MISSING',
+    );
+  }
+  if (real !== resolved) {
+    throw new WorkspaceError(
+      `Project folder "${resolved}" now resolves to "${real}"; refusing a folder redirected through a parent symlink. Re-select the folder in Settings > Projects.`,
+      'PROJECT_FOLDER_REDIRECTED',
+    );
+  }
+  return resolved;
+}
+
+export interface SessionWorkspaceRef {
+  sessionId: string;
+  projectId?: string | null;
+  workspacePath?: string | null;
+  /** Current folder of the owning project, when the session is attached to one. */
+  projectPath?: string | null;
+  /**
+   * Persistent ownership: a project-owned snapshot that equals the managed
+   * path must pass the project-folder assertion instead of falling into the
+   * recreating scratch branch.
+   */
+  workspaceKind?: 'scratch' | 'project' | null;
+}
+
+/**
+ * The one workspace resolution path for every session-scoped caller.
+ * Attached sessions run in the project's current folder; detached sessions
+ * (project unregistered) keep their last folder snapshot; scratch sessions
+ * keep the managed workspaces/<sessionId> behavior. A scratch-owned snapshot
+ * that points at the managed path resolves through the scratch branch so the
+ * directory is created and trust-checked exactly as before; a project-owned
+ * snapshot at the same path is asserted as a user folder instead.
+ */
+export function resolveSessionWorkspace(ref: SessionWorkspaceRef): string {
+  if (ref.projectId && ref.projectPath) {
+    return assertProjectFolder(ref.projectPath);
+  }
+  if (ref.workspacePath) {
+    const snapshot = path.resolve(ref.workspacePath);
+    if (snapshot === managedWorkspacePath(ref.sessionId) && ref.workspaceKind !== 'project') {
+      return getWorkspacePath(ref.sessionId);
+    }
+    return assertProjectFolder(snapshot);
+  }
+  if (ref.projectId) {
+    throw new WorkspaceError(
+      'The project for this session no longer exists and no folder snapshot was kept.',
+      'PROJECT_FOLDER_MISSING',
+    );
+  }
+  return getWorkspacePath(ref.sessionId);
 }
 
 export function ensureWorkspace(workspace: string): string {
@@ -104,7 +250,7 @@ export function resolveInsideWorkspace(workspace: string, input = '.'): string {
     ancestor = parent;
   }
   const realAncestor = safeRealpath(ancestor);
-  if (realAncestor !== realRoot && !realAncestor.startsWith(`${realRoot}${path.sep}`)) {
+  if (!isPathInsideOrEqual(realRoot, realAncestor)) {
     throw new WorkspaceError(
       `Path "${input}" resolves outside the session workspace through a symlink.`,
       'PATH_OUTSIDE_WORKSPACE',

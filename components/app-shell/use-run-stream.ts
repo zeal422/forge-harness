@@ -54,6 +54,7 @@ export function useRunStream({
   deliverDetailToWatches,
   messagesRef,
   deletedIdsRef,
+  getLazyCreateProjectId,
   runGenerationRef: sendSeqRef,
 }: RunStreamDeps) {
   const messageCountRef = useRef(messageCount);
@@ -155,9 +156,12 @@ export function useRunStream({
       if (!activeId) {
         creatingRef.current = true;
         try {
+          const lazyProjectId = getLazyCreateProjectId?.() ?? null;
+          const createBody: Record<string, unknown> = { model, providerId, permissionMode: mode };
+          if (lazyProjectId) createBody.projectId = lazyProjectId;
           const { session: created } = await apiFetch<{ session: SessionDetail }>('/api/sessions', {
             method: 'POST',
-            body: JSON.stringify({ model, providerId, permissionMode: mode }),
+            body: JSON.stringify(createBody),
           });
           activeId = created.id;
           createdHere = true;
@@ -198,9 +202,8 @@ export function useRunStream({
         }
       }
       const runSessionId = activeId;
-      // Capture the target session before awaiting the mode queue; after
-      // resuming, optimistic visible writes apply only while it is still
-      // the active session (the POST still goes to the captured id).
+      // Capture the target session before awaiting the mode queue; after resuming, optimistic
+      // visible writes apply only while it is still the active session (POST uses captured id).
       if (!createdHere) effectiveMode = await settleMode(runSessionId);
       if (sendSeqRef.current !== sendSeq) {
         // Stop or a newer send superseded this submission while the mode
@@ -338,9 +341,7 @@ export function useRunStream({
         }
       } finally {
         // Clear only the slot this send owns (late old finalizers).
-        if (runStreamController.current === controller) {
-          runStreamController.current = null;
-        }
+        if (runStreamController.current === controller) runStreamController.current = null;
         const settled = await resyncAfterRun(runSessionId, sendSeq);
         // This stream is over: dormant queued-steer watches on the run
         // may now fetch terminal evidence instead of polling beside a
@@ -360,9 +361,8 @@ export function useRunStream({
             images.map((image) => image.data),
             sendEvidence,
           );
-        // Prompt proof (run_started) is not run settlement: only a clean
-        // completion proof or a terminal snapshot settles the run. While
-        // unsettled, a detached verdict watch owns the record even if
+        // Prompt proof (run_started) is not run settlement: only a clean completion proof or a
+        // terminal snapshot settles the run. While unsettled, a detached verdict watch owns the record even if
         // ownership moves on; polling rejoins the UI while still owned.
         const owned = activeSessionRef.current === runSessionId && sendSeqRef.current === sendSeq;
         const unsettled =
@@ -397,6 +397,7 @@ export function useRunStream({
       clearRunPolling,
       creatingRef,
       handleEvent,
+      getLazyCreateProjectId,
       mode,
       model,
       onForeignVerdict,

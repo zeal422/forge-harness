@@ -144,4 +144,165 @@ describe('guarded DELETE', () => {
       vi.useRealTimers();
     }
   });
+
+  it('leaves the project folder fully intact when a project session is deleted', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-project-'));
+    try {
+      const marker = path.join(projectDir, 'keep.txt');
+      fs.writeFileSync(marker, 'precious');
+      const project = getStore().createProject({ name: 'Keep', path: projectDir });
+      const session = getStore().createSession({
+        permissionMode: 'auto',
+        projectId: project.id,
+        workspacePath: projectDir,
+      });
+      const res = await deleteRequest(session.id);
+      expect(res.status).toBe(200);
+      expect(getStore().getSession(session.id)).toBeNull();
+      expect(fs.readFileSync(marker, 'utf8')).toBe('precious');
+      expect(getStore().getProject(project.id)).not.toBeNull();
+    } finally {
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a detached folder intact when its session is deleted after unregister', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-detached-'));
+    try {
+      const marker = path.join(projectDir, 'keep.txt');
+      fs.writeFileSync(marker, 'precious');
+      const project = getStore().createProject({ name: 'Detached', path: projectDir });
+      const session = getStore().createSession({
+        permissionMode: 'auto',
+        projectId: project.id,
+        workspacePath: projectDir,
+      });
+      expect(getStore().deleteProject(project.id)).toBe(true);
+      const res = await deleteRequest(session.id);
+      expect(res.status).toBe(200);
+      expect(fs.readFileSync(marker, 'utf8')).toBe('precious');
+    } finally {
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a registered project folder that is a managed scratch directory', async () => {
+    const { session, workspace, file } = seedWithWorkspace();
+    const canonical = fs.realpathSync(workspace);
+    const project = getStore().createProject({ name: 'ScratchProject', path: canonical });
+    const projectSession = getStore().createSession({
+      permissionMode: 'auto',
+      projectId: project.id,
+      workspacePath: canonical,
+    });
+    const res = await deleteRequest(session.id);
+    expect(res.status).toBe(200);
+    expect(getStore().getSession(session.id)).toBeNull();
+    // The folder is a registered project now: deleting its original scratch
+    // session must not remove the folder, its files, or the project rows.
+    expect(fs.readFileSync(file, 'utf8')).toBe('precious');
+    expect(getStore().getProject(project.id)).not.toBeNull();
+    expect(getStore().getSession(projectSession.id)).not.toBeNull();
+  });
+
+  it('keeps a scratch directory still referenced by a detached session snapshot', async () => {
+    const { session, workspace, file } = seedWithWorkspace();
+    const canonical = fs.realpathSync(workspace);
+    const holder = getStore().createSession({
+      permissionMode: 'auto',
+      workspacePath: canonical,
+    });
+    const res = await deleteRequest(session.id);
+    expect(res.status).toBe(200);
+    expect(getStore().getSession(session.id)).toBeNull();
+    expect(fs.readFileSync(file, 'utf8')).toBe('precious');
+    expect(getStore().getSession(holder.id)).not.toBeNull();
+  });
+
+  it('keeps a managed directory when a project lives in a descendant folder', async () => {
+    const { session, workspace } = seedWithWorkspace();
+    const child = path.join(workspace, 'project');
+    fs.mkdirSync(child, { recursive: true });
+    const marker = path.join(child, 'marker.txt');
+    fs.writeFileSync(marker, 'nested project');
+    const canonical = fs.realpathSync(child);
+    const project = getStore().createProject({ name: 'Nested', path: canonical });
+    const projectSession = getStore().createSession({
+      permissionMode: 'auto',
+      projectId: project.id,
+      workspacePath: canonical,
+    });
+    const res = await deleteRequest(session.id);
+    expect(res.status).toBe(200);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('nested project');
+    expect(getStore().getProject(project.id)).not.toBeNull();
+    expect(getStore().getSession(projectSession.id)).not.toBeNull();
+  });
+
+  it('keeps a managed directory when a detached session keeps a descendant snapshot', async () => {
+    const { session, workspace } = seedWithWorkspace();
+    const child = path.join(workspace, 'nested');
+    fs.mkdirSync(child, { recursive: true });
+    const marker = path.join(child, 'marker.txt');
+    fs.writeFileSync(marker, 'nested holder');
+    const canonical = fs.realpathSync(child);
+    const holder = getStore().createSession({
+      permissionMode: 'auto',
+      workspacePath: canonical,
+    });
+    const res = await deleteRequest(session.id);
+    expect(res.status).toBe(200);
+    expect(fs.readFileSync(marker, 'utf8')).toBe('nested holder');
+    expect(getStore().getSession(holder.id)).not.toBeNull();
+  });
+
+  it('removes a scratch directory when references lie outside it', async () => {
+    const { session, workspace, file } = seedWithWorkspace();
+    const parentProject = getStore().createProject({
+      name: 'Parent',
+      path: fs.realpathSync(workspacesRoot),
+    });
+    const sibling = path.join(workspacesRoot, 'sibling');
+    fs.mkdirSync(sibling, { recursive: true });
+    const siblingHolder = getStore().createSession({
+      permissionMode: 'auto',
+      workspacePath: fs.realpathSync(sibling),
+    });
+    const res = await deleteRequest(session.id);
+    expect(res.status).toBe(200);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.existsSync(workspace)).toBe(false);
+    expect(getStore().getProject(parentProject.id)).not.toBeNull();
+    expect(getStore().getSession(siblingHolder.id)).not.toBeNull();
+  });
+
+  it('never deletes a re-pointed detached project folder even when its path is the managed path', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-repoint-'));
+    try {
+      const store = getStore();
+      const project = store.createProject({ name: 'Moving', path: projectDir });
+      const session = store.createSession({
+        permissionMode: 'auto',
+        projectId: project.id,
+        workspacePath: projectDir,
+      });
+      const managed = getWorkspacePath(session.id);
+      const marker = path.join(managed, 'marker.txt');
+      fs.writeFileSync(marker, 'kept through unregister');
+      expect(store.updateProject(project.id, { path: fs.realpathSync(managed) })).not.toBeNull();
+      expect(store.deleteProject(project.id)).toBe(true);
+      const detached = store.getSession(session.id)!;
+      expect(detached.projectId).toBeNull();
+      expect(detached.workspacePath).toBe(fs.realpathSync(managed));
+      expect(detached.workspaceKind).toBe('project');
+
+      const res = await deleteRequest(session.id);
+      expect(res.status).toBe(200);
+      expect(store.getSession(session.id)).toBeNull();
+      expect(fs.readFileSync(marker, 'utf8')).toBe('kept through unregister');
+      expect(fs.existsSync(managed)).toBe(true);
+    } finally {
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
 });

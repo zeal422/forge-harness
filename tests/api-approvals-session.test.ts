@@ -253,4 +253,135 @@ describe('approval session and interaction scoping', () => {
       fs.rmSync(workspacesRoot, { recursive: true, force: true });
     }
   });
+
+  it('scopes pending write rules to the run workspace captured before a project move', async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-move-')));
+    const folderA = path.join(dir, 'a');
+    const folderB = path.join(dir, 'b');
+    fs.mkdirSync(folderA, { recursive: true });
+    fs.mkdirSync(folderB, { recursive: true });
+    const store = getStore();
+    const registry = getRunRegistry();
+    const project = store.createProject({ name: 'Alpha', path: folderA });
+    const session = store.createSession({
+      permissionMode: 'default',
+      projectId: project.id,
+      workspacePath: folderA,
+    });
+    try {
+      registry.start(session.id, 'run-move', folderA);
+      // Absolute path under folder A, approved after the project row moved
+      // to folder B: the grant must still scope to folder A's directory.
+      const absPromise = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-abs',
+          interactionId: 'int-abs',
+          toolCallInstanceId: 'inst-abs',
+          tool: 'write_file',
+          args: { path: path.join(folderA, 'src', 'config.ts') },
+          ruleArgs: { path: path.join(folderA, 'src', 'config.ts') },
+          reason: 'write',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      expect(store.updateProject(project.id, { path: folderB })).not.toBeNull();
+      const absRes = await resolveApproval(
+        post({
+          sessionId: session.id,
+          callId: 'c-abs',
+          interactionId: 'int-abs',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(absRes.status).toBe(200);
+      await expect(absRes.json()).resolves.toMatchObject({
+        ruleSaved: true,
+        savedRule: 'write_file(src/**)',
+      });
+      await expect(absPromise).resolves.toEqual({ decision: 'allow' });
+      const run = registry.get(session.id)!;
+      expect(run.allowedTools.has('write_file')).toBe(false);
+      expect(registry.getScopedRules(session.id)).toEqual([
+        expect.objectContaining({ tool: 'write_file', specifier: 'src/**' }),
+      ]);
+      expect(store.listPermissionRules().filter((rule) => rule.tool === 'write_file')).toEqual([
+        expect.objectContaining({ tool: 'write_file', pattern: 'src/**', effect: 'allow' }),
+      ]);
+
+      // Relative path resolves against the same captured run workspace.
+      const relPromise = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-rel',
+          interactionId: 'int-rel',
+          toolCallInstanceId: 'inst-rel',
+          tool: 'edit_file',
+          args: { path: 'src/config.ts' },
+          ruleArgs: { path: 'src/config.ts' },
+          reason: 'edit',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const relRes = await resolveApproval(
+        post({
+          sessionId: session.id,
+          callId: 'c-rel',
+          interactionId: 'int-rel',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(relRes.status).toBe(200);
+      await expect(relRes.json()).resolves.toMatchObject({
+        ruleSaved: true,
+        savedRule: 'edit_file(src/**)',
+      });
+      await expect(relPromise).resolves.toEqual({ decision: 'allow' });
+      expect(run.allowedTools.has('edit_file')).toBe(false);
+      expect(registry.getScopedRules(session.id)).toHaveLength(2);
+
+      // A path outside the active run workspace yields no scoped proposal
+      // and must not fall back to granting the bare file tool.
+      const outPromise = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-out',
+          interactionId: 'int-out',
+          toolCallInstanceId: 'inst-out',
+          tool: 'write_file',
+          args: { path: path.join(folderB, 'src', 'config.ts') },
+          ruleArgs: { path: path.join(folderB, 'src', 'config.ts') },
+          reason: 'write',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const outRes = await resolveApproval(
+        post({
+          sessionId: session.id,
+          callId: 'c-out',
+          interactionId: 'int-out',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(outRes.status).toBe(200);
+      await expect(outRes.json()).resolves.toMatchObject({ ruleSaved: false, savedRule: null });
+      await expect(outPromise).resolves.toEqual({ decision: 'allow' });
+      expect(run.allowedTools.has('write_file')).toBe(false);
+      expect(registry.getScopedRules(session.id)).toHaveLength(2);
+      expect(
+        store
+          .listPermissionRules()
+          .filter((rule) => rule.tool === 'write_file' || rule.tool === 'edit_file'),
+      ).toHaveLength(2);
+    } finally {
+      registry.finish(session.id, 'completed');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

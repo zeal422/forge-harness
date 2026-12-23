@@ -21,15 +21,21 @@ export function createSession(db: DatabaseSync, input: CreateSessionInput = {}):
   const id = randomUUID();
   const timestamp = now();
   const title = input.title?.trim() || 'New session';
+  // Any project link or folder snapshot marks a project-owned workspace,
+  // including sessions that were later detached by unregistering.
+  const workspaceKind = input.projectId || input.workspacePath ? 'project' : 'scratch';
   db.prepare(
-    `INSERT INTO sessions (id, title, status, model, provider_id, permission_mode, system_prompt, todos_json, stats_json, created_at, updated_at)
-     VALUES (?, ?, 'idle', ?, ?, ?, ?, '[]', '{}', ?, ?)`,
+    `INSERT INTO sessions (id, title, status, model, provider_id, permission_mode, project_id, workspace_path, workspace_kind, system_prompt, todos_json, stats_json, created_at, updated_at)
+     VALUES (?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, '[]', '{}', ?, ?)`,
   ).run(
     id,
     title,
     input.model ?? 'glm-4-plus',
     input.providerId ?? 'zai',
     input.permissionMode ?? 'default',
+    input.projectId ?? null,
+    input.workspacePath ?? null,
+    workspaceKind,
     input.systemPrompt ?? null,
     timestamp,
     timestamp,

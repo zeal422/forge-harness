@@ -63,6 +63,7 @@ export interface SessionActionDeps {
   clearRunPolling: () => void;
   clearStreamIntake: () => void;
   pendingRevisionRef: MutableRefObject<number>;
+  resetNoSessionComposer: () => void;
 }
 /** Session lifecycle actions that do not belong to the streaming run itself. */
 export function useSessionActions({
@@ -94,6 +95,7 @@ export function useSessionActions({
   clearRunPolling,
   clearStreamIntake,
   pendingRevisionRef,
+  resetNoSessionComposer,
 }: SessionActionDeps) {
   const loadGeneration = useRef(0);
   const deletedIdsRef = useRef(new Set<string>());
@@ -289,76 +291,92 @@ export function useSessionActions({
     ],
   );
 
-  const newSession = useCallback(async (): Promise<string | null> => {
-    // Creating a session during a run detaches this client from the old
-    // session only; the claimed server run is never aborted here.
-    if (deletingRef.current) {
-      showToast('Finishing the delete first.');
-      return null;
-    }
-    if (!confirmLeave()) {
-      resetDiscardConfirmation();
-      return null;
-    }
-    loadGeneration.current += 1;
-    // Creation supersedes any pending switch: invalidation must pair with the flag.
-    clearSwitching();
-    creatingRef.current = true;
-    let createdId: string | null = null;
-    try {
-      const { session: created } = await apiFetch<{ session: SessionDetail }>('/api/sessions', {
-        method: 'POST',
-        body: JSON.stringify({ model, providerId, permissionMode: mode }),
-      });
-      if (!confirmLeave()) {
-        resetDiscardConfirmation();
-        const displayMode = seedFromSession(created, { activate: false });
-        setSessions((previous) => [{ ...created, permissionMode: displayMode }, ...previous]);
-        showToast('Stayed on the current session; unsaved run settings were kept.');
+  const newSession = useCallback(
+    async (projectId?: string | null): Promise<string | null> => {
+      // Creating a session during a run detaches this client from the old
+      // session only; the claimed server run is never aborted here.
+      if (deletingRef.current) {
+        showToast('Finishing the delete first.');
         return null;
       }
-      createdId = created.id;
-      resetDiscardConfirmation();
+      if (!confirmLeave()) {
+        resetDiscardConfirmation();
+        return null;
+      }
+      loadGeneration.current += 1;
+      // Creation supersedes any pending switch: invalidation must pair with the flag.
       clearSwitching();
-      const displayMode = seedFromSession(created, { activate: true });
-      const displayedCreated = { ...created, permissionMode: displayMode };
-      setSessions((previous) => [displayedCreated, ...previous]);
-      setSessionId(created.id);
-      activeSessionRef.current = created.id;
-      setSession(displayedCreated);
-      setSessionLoadError(null);
-      setFailedSessionId(null);
-      setUi((previous) => ({
-        ...INITIAL_RUN_UI,
-        workspaceVersion: previous.workspaceVersion + 1,
-      }));
-    } catch (error) {
-      resetDiscardConfirmation();
-      clearSwitching();
-      showToast(error instanceof Error ? error.message : 'Failed to create session.');
-      return null;
-    } finally {
-      creatingRef.current = false;
-    }
-    return createdId;
-  }, [
-    activeSessionRef,
-    clearSwitching,
-    confirmLeave,
-    creatingRef,
-    loadGeneration,
-    resetDiscardConfirmation,
-    mode,
-    model,
-    providerId,
-    seedFromSession,
-    setSession,
-    setSessionId,
-    setSessionLoadError,
-    setSessions,
-    setUi,
-    showToast,
-  ]);
+      creatingRef.current = true;
+      let createdId: string | null = null;
+      try {
+        // With an active session the composer state belongs to that
+        // session, so the new one omits provider/model/mode and the server
+        // applies the saved Settings defaults. With no active session the
+        // composer state is the no-session draft (synced to defaults on
+        // boot/refresh, or explicitly edited) and is sent as-is.
+        const hasActiveSession = activeSessionRef.current !== null;
+        const { session: created } = await apiFetch<{ session: SessionDetail }>('/api/sessions', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(hasActiveSession ? {} : { model, providerId, permissionMode: mode }),
+            ...(projectId === undefined ? {} : { projectId }),
+          }),
+        });
+        if (!confirmLeave()) {
+          resetDiscardConfirmation();
+          const displayMode = seedFromSession(created, { activate: false });
+          setSessions((previous) => [{ ...created, permissionMode: displayMode }, ...previous]);
+          showToast('Stayed on the current session; unsaved run settings were kept.');
+          return null;
+        }
+        createdId = created.id;
+        resetDiscardConfirmation();
+        clearSwitching();
+        const displayMode = seedFromSession(created, { activate: true });
+        const displayedCreated = { ...created, permissionMode: displayMode };
+        setSessions((previous) => [displayedCreated, ...previous]);
+        setSessionId(created.id);
+        activeSessionRef.current = created.id;
+        setProviderId(created.providerId);
+        setModel(created.model);
+        setSession(displayedCreated);
+        setSessionLoadError(null);
+        setFailedSessionId(null);
+        setUi((previous) => ({
+          ...INITIAL_RUN_UI,
+          workspaceVersion: previous.workspaceVersion + 1,
+        }));
+      } catch (error) {
+        resetDiscardConfirmation();
+        clearSwitching();
+        showToast(error instanceof Error ? error.message : 'Failed to create session.');
+        return null;
+      } finally {
+        creatingRef.current = false;
+      }
+      return createdId;
+    },
+    [
+      activeSessionRef,
+      clearSwitching,
+      confirmLeave,
+      creatingRef,
+      loadGeneration,
+      resetDiscardConfirmation,
+      mode,
+      model,
+      providerId,
+      seedFromSession,
+      setModel,
+      setProviderId,
+      setSession,
+      setSessionId,
+      setSessionLoadError,
+      setSessions,
+      setUi,
+      showToast,
+    ],
+  );
 
   const { deleteSession, deleteInFlight } = useSessionDelete({
     running,
@@ -378,6 +396,7 @@ export function useSessionActions({
     setUi,
     showToast,
     deletingRef,
+    resetNoSessionComposer,
   });
 
   const { rewind, approve, answer, handleSessionChanged } = useSessionRefresh({

@@ -16,7 +16,9 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 - **Mid-run steering**: messages sent while a run is active are queued and delivered at the next turn boundary; subagents can run in the background (max 3) with results injected into the conversation.
 - **Snapshots & rewind**: the workspace state is captured around mutating tool calls; every user message offers rewind of code, conversation, or both.
 - **HTTP hooks**: `preToolUse` (can block a call), `postToolUse` and `runEnd` hooks configured in `forge.json`. Plan mode skips hooks along with setup commands and MCP startup. In `default` and `auto` modes hooks are trusted workspace config, payloads carry redacted arguments and output, and localhost hooks remain supported (destination restriction is future work).
-- **Sandboxed workspace**: each session gets its own directory, every path is resolved inside it, and symlink escapes are rejected. Optional bubblewrap namespace isolation with the network off and an unsandboxed setup phase for dependency installs outside plan mode.
+- **Sandboxed workspace**: project sessions share the registered project folder and scratch sessions use per-session managed directories under the workspaces root; every path is resolved inside the session workspace, and symlink escapes are rejected. Optional bubblewrap namespace isolation with the network off and an unsandboxed setup phase for dependency installs outside plan mode.
+- **Projects**: register real folders as projects and start sessions directly inside them (tools, files, snapshots, and bash all use the project folder). Sessions without a project stay in managed scratch workspaces, grouped separately in the sidebar. Deleting a session or unregistering a project never deletes project files. See [Projects](./docs/projects.md).
+- **Settings**: the sidebar Settings window covers Providers (BYOK keys, OAuth, connection tests), Models and General defaults for new sessions (default provider, model, and permission mode, persisted server-side), Projects, and a read-only Runtime diagnostics section.
 - **Multi-provider with BYOK & OAuth**: 22 provider presets covering major hosted APIs, local Ollama, and custom OpenAI-compatible endpoints. API keys are encrypted with AES-256-GCM before storage; Anthropic OAuth uses PKCE with a popup flow.
 - **Cost tracking**: published per-model pricing converted to an estimated USD cost alongside token stats; `forge.smallModel` routes compaction to a cheaper model.
 - **Headless mode**: `bun run exec "prompt"` drives a headless run from scripts.
@@ -35,7 +37,7 @@ bun run dev
 
 Open the preview. The server listens on `127.0.0.1:3000`, loopback only, so a plain start is unreachable from other machines. To serve your network, run `bun run start:network` (or `dev:network`) with `FORGE_ACCESS_TOKEN` set. The network command refuses to start without a token, and the token then gates every page and API request.
 
-Every provider is BYOK here: add a key in the Providers panel or set the provider's documented environment variable (see [Providers, BYOK & OAuth](./docs/providers.md)). Web search uses the configured key for its endpoint. The UI shows a model-health indicator and a red badge if credentials are missing.
+Every provider is BYOK here: add a key in Settings > Providers or set the provider's documented environment variable (see [Providers, BYOK & OAuth](./docs/providers.md)). Web search uses the configured key for its endpoint. The UI shows a model-health indicator and a red badge if credentials are missing.
 
 ## Documentation
 
@@ -45,6 +47,7 @@ Full reference documentation lives in [`docs/`](./docs/README.md):
 - [Tools](./docs/tools.md): the 12 tools with arguments, risks and limits
 - [Permissions & security](./docs/permissions.md): modes, approval flow, sandboxing, threat model
 - [Providers, BYOK & OAuth](./docs/providers.md): provider catalog, encrypted keys, OAuth setup
+- [Projects & settings](./docs/projects.md): project folders, scratch sessions, Settings defaults, folder browsing
 - [Development](./docs/development.md): testing, coverage policy, e2e, configuration
 - [Changelog](./CHANGELOG.md): release history
 
@@ -64,6 +67,8 @@ Next.js API routes (port 3000)
   ├── /api/permissions         saved rules (GET / POST / DELETE)
   ├── /api/workspace           file tree + file content
   ├── /api/providers           catalog, BYOK credentials, OAuth, connection tests
+  ├── /api/settings            persisted app defaults (provider, model, mode, last project)
+  ├── /api/projects            project folders (CRUD, unregister, folder browsing)
   └── /api/config, /api/health
                                │
                                ▼
@@ -179,7 +184,7 @@ The system prompt lists every valid agent; the model delegates with `subagent({ 
 
 ### Rewind and steering
 
-Every user message has a hover **rewind** menu: restore workspace files only (the transcript stays), drop later messages (the selected message stays), or both. Snapshots capture the workspace state before each mutating tool call and keep the newest 100 per session.
+Every user message has a hover **rewind** menu: restore workspace files only (the transcript stays), drop later messages (the selected message stays), or both. Snapshots capture the workspace state before each mutating tool call and keep the newest 100 per session. File rewind refuses while another session is running in the same, parent, or child workspace folder, and snapshots captured in a different folder refuse to restore into the current one.
 
 While a run is active the composer stays available. Press **Steer** (or Enter) to queue a message; the agent receives it at the next turn boundary. `subagent` calls with `"background": true` return immediately (up to 3 concurrent) and deliver their results as messages.
 
@@ -272,7 +277,7 @@ Playwright expects Chromium. If the bundled browser revision is unavailable, poi
 ```
 app/                 Next.js routes, API handlers and global styles
 proxy.ts             Request gate. With FORGE_ACCESS_TOKEN set it requires sign-in or Bearer auth; without it only loopback hosts pass
-components/          Chat UI, tool cards, approvals, providers modal, workspace panel
+components/          Chat UI, tool cards, approvals, settings window, workspace panel
 lib/agent/           Agent loop, tool execution, permissions, compaction, LLM adapters
 lib/providers/       Provider registry, BYOK credentials, OAuth, encryption
 lib/tools/           Tool definitions and implementations

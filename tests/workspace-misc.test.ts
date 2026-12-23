@@ -4,10 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildWorkspaceTree,
+  canonicalPathKey,
   ensureWorkspace,
   getWorkspacePath,
   isBinaryFile,
   listWorkspaceEntries,
+  managedWorkspacePath,
   relativeToWorkspace,
   resolveInsideWorkspace,
   resolveWorkspacesRoot,
@@ -16,6 +18,7 @@ import {
 import { execFileSync } from 'node:child_process';
 import { EMPTY_STATS } from '@/lib/types';
 import { getStore } from '@/lib/db';
+import { isDeletableScratchWorkspace, snapshotBoundWorkspace } from '@/lib/session-workspace';
 import { GET as getWorkspaceFile } from '@/app/api/workspace/file/route';
 import { ProviderError } from '@/lib/providers/types';
 import { cx } from '@/lib/utils';
@@ -441,5 +444,56 @@ describe('workspace file preview (opened-descriptor containment)', () => {
     execFileSync('mkfifo', [path.join(dir, 'pipe')]);
     const response = await getWorkspaceFile(previewRequest(session.id, 'pipe'));
     expect(response.status).toBe(400);
+  });
+});
+
+describe('session workspace ownership helpers', () => {
+  it('derives canonical scratch origins and refuses unbound project snapshots', () => {
+    const managed = canonicalPathKey(managedWorkspacePath('session-x'));
+    expect(
+      snapshotBoundWorkspace('/bound/path', { id: 'session-x', workspaceKind: 'project' }),
+    ).toBe('/bound/path');
+    expect(
+      snapshotBoundWorkspace(null, { id: 'session-x', projectId: 'p1', workspaceKind: 'project' }),
+    ).toBeNull();
+    expect(
+      snapshotBoundWorkspace(null, { id: 'session-x', projectId: null, workspaceKind: 'project' }),
+    ).toBeNull();
+    expect(snapshotBoundWorkspace(null, { id: 'session-x', workspaceKind: 'scratch' })).toBe(
+      managed,
+    );
+    expect(
+      snapshotBoundWorkspace(null, {
+        id: 'session-x',
+        workspaceKind: 'scratch',
+        workspacePath: managedWorkspacePath('session-x'),
+      }),
+    ).toBe(managed);
+    const other = ensureWorkspace(path.join(root, 'elsewhere'));
+    expect(
+      snapshotBoundWorkspace(null, {
+        id: 'session-x',
+        workspaceKind: 'scratch',
+        workspacePath: other,
+      }),
+    ).toBe(canonicalPathKey(other));
+  });
+
+  it('scopes managed-folder deletion to scratch-owned sessions', () => {
+    const managed = managedWorkspacePath('session-x');
+    expect(isDeletableScratchWorkspace({ workspaceKind: 'scratch' }, managed)).toBe(true);
+    expect(
+      isDeletableScratchWorkspace({ workspaceKind: 'scratch', workspacePath: managed }, managed),
+    ).toBe(true);
+    expect(
+      isDeletableScratchWorkspace(
+        { workspaceKind: 'scratch', workspacePath: path.join(root, 'elsewhere') },
+        managed,
+      ),
+    ).toBe(false);
+    expect(isDeletableScratchWorkspace({ workspaceKind: 'project' }, managed)).toBe(false);
+    expect(
+      isDeletableScratchWorkspace({ workspaceKind: 'scratch', projectId: 'p1' }, managed),
+    ).toBe(false);
   });
 });

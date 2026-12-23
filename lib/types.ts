@@ -117,10 +117,45 @@ export interface SessionSummary {
   model: string;
   providerId: string;
   permissionMode: PermissionMode;
+  /** Owning project id, or null for a scratch session in the managed workspaces root. */
+  projectId?: string | null;
+  /**
+   * Workspace folder snapshot: the project folder at creation (updated when
+   * the project folder changes, kept when the project is unregistered so the
+   * session stays usable), or null for scratch sessions resolved under the
+   * managed root by session id.
+   */
+  workspacePath?: string | null;
+  /**
+   * Persistent ownership: `scratch` is a Forge-managed workspaces/<id>
+   * directory; `project` is a user folder snapshot that stays protected even
+   * after unregistering the project detaches the session.
+   */
+  workspaceKind?: 'scratch' | 'project';
   createdAt: string;
   updatedAt: string;
   messageCount: number;
   stats: RunStats;
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  /** Canonical real path of the project folder. */
+  path: string;
+  pinned: boolean;
+  archived: boolean;
+  sessionCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Server-side app defaults persisted by Settings. Null means unset (env/code fallback). */
+export interface AppSettings {
+  defaultProviderId: string | null;
+  defaultModel: string | null;
+  defaultPermissionMode: PermissionMode | null;
+  lastProjectId: string | null;
 }
 
 export interface SessionDetail extends SessionSummary {

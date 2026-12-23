@@ -1,39 +1,169 @@
 'use client';
 
-import { useState } from 'react';
-import { Circle, Plus, Search, Settings2, Trash2 } from 'lucide-react';
-import type { SessionSummary } from '@/lib/types';
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, Circle, Plus, Search, Settings, Trash2 } from 'lucide-react';
+import type { ProjectRecord, SessionSummary } from '@/lib/types';
 import { cx, relativeTime } from '@/lib/utils';
 import { useRelativeTick } from '@/lib/client/hooks';
+import {
+  deleteSessionConfirmMessage,
+  isSessionWorkspaceProtected,
+} from '@/lib/client/workspace-delete';
 import { Button } from './ui';
+
+export const ALL_PROJECTS_FILTER = 'all';
+export const SCRATCH_FILTER = 'scratch';
 
 export interface SidebarProps {
   sessions: SessionSummary[];
+  projects: ProjectRecord[];
+  projectFilter: string;
+  onProjectFilterChange: (value: string) => void;
   activeId: string | null;
   running: boolean;
   llmConfigured: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
   onDelete: (id: string) => void;
-  onOpenProviders: () => void;
+  onOpenSettings: (trigger: HTMLElement) => void;
+  workspaceRoot: string;
+}
+
+function SessionRow({
+  session,
+  active,
+  running,
+  onSelect,
+  onDelete,
+  workspaceProtected,
+}: {
+  session: SessionSummary;
+  active: boolean;
+  running: boolean;
+  onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
+  workspaceProtected: boolean;
+}) {
+  return (
+    <li className="group relative">
+      <button
+        type="button"
+        onClick={() => onSelect(session.id)}
+        className={cx(
+          'w-full rounded-lg px-2.5 py-2 pr-7 text-left transition-colors',
+          active
+            ? 'border-lime/25 bg-lime/[0.07] border'
+            : 'hover:bg-surface-3 border border-transparent',
+        )}
+      >
+        <p className="truncate text-xs font-medium text-[#dbe4ec]">{session.title}</p>
+        <p className="text-muted-2 mt-1 flex items-center gap-1.5 font-mono text-[9.5px]">
+          <Circle
+            className={cx(
+              'h-1.5 w-1.5',
+              session.status === 'running'
+                ? 'fill-blue text-blue'
+                : session.status === 'error'
+                  ? 'fill-danger text-danger'
+                  : 'fill-muted-2 text-muted-2',
+            )}
+          />
+          <span className="truncate">{session.model}</span>
+          <span>·</span>
+          <span>{relativeTime(session.updatedAt)}</span>
+          <span>·</span>
+          <span>{session.messageCount} msg</span>
+        </p>
+      </button>
+      <button
+        type="button"
+        aria-label={`Delete ${session.title}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (window.confirm(deleteSessionConfirmMessage(session.title, workspaceProtected))) {
+            onDelete(session.id);
+          }
+        }}
+        disabled={running}
+        className="text-muted-2 hover:bg-danger/10 hover:text-danger focus-visible:text-danger absolute top-1/2 right-1.5 flex -translate-y-1/2 rounded p-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40 max-lg:opacity-100"
+      >
+        <Trash2 className="h-3 w-3" />
+      </button>
+    </li>
+  );
 }
 
 export function Sidebar({
   sessions,
+  projects,
+  projectFilter,
+  onProjectFilterChange,
   activeId,
   running,
   llmConfigured,
   onSelect,
   onNew,
   onDelete,
-  onOpenProviders,
+  onOpenSettings,
+  workspaceRoot,
 }: SidebarProps) {
   const [query, setQuery] = useState('');
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // Keeps the "2m ago" column honest as time passes.
   useRelativeTick();
-  const filtered = sessions.filter((session) =>
-    session.title.toLowerCase().includes(query.trim().toLowerCase()),
+
+  const projectById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project])),
+    [projects],
   );
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return sessions.filter((session) => {
+      if (projectFilter === SCRATCH_FILTER) {
+        if (session.projectId) return false;
+      } else if (projectFilter !== ALL_PROJECTS_FILTER) {
+        if (session.projectId !== projectFilter) return false;
+      }
+      if (!needle) return true;
+      const projectName = session.projectId ? (projectById.get(session.projectId)?.name ?? '') : '';
+      return (
+        session.title.toLowerCase().includes(needle) ||
+        session.model.toLowerCase().includes(needle) ||
+        projectName.toLowerCase().includes(needle)
+      );
+    });
+  }, [sessions, query, projectFilter, projectById]);
+
+  const groups = useMemo(() => {
+    const byKey = new Map<string, { key: string; label: string; sessions: SessionSummary[] }>();
+    for (const session of filtered) {
+      const key = session.projectId ?? SCRATCH_FILTER;
+      const label =
+        (session.projectId ? projectById.get(session.projectId)?.name : undefined) ??
+        'Scratch / no project';
+      const group = byKey.get(key) ?? { key, label, sessions: [] };
+      group.sessions.push(session);
+      byKey.set(key, group);
+    }
+    const ordered = [...byKey.values()];
+    const projectRank = (key: string) => {
+      if (key === SCRATCH_FILTER) return Number.MAX_SAFE_INTEGER;
+      const index = projects.findIndex((project) => project.id === key);
+      return index === -1 ? Number.MAX_SAFE_INTEGER - 1 : index;
+    };
+    return ordered.sort((a, b) => projectRank(a.key) - projectRank(b.key));
+  }, [filtered, projectById, projects]);
+
+  const searching = query.trim() !== '';
+  const toggleGroup = (key: string) => {
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   return (
     <aside
@@ -86,6 +216,26 @@ export function Sidebar({
             className="text-fg placeholder:text-muted-2 w-full bg-transparent text-xs focus:outline-none"
           />
         </label>
+        <label className="sr-only" htmlFor="sidebar-project-filter">
+          Filter by project
+        </label>
+        <select
+          id="sidebar-project-filter"
+          aria-label="Filter by project"
+          value={projectFilter}
+          onChange={(event) => onProjectFilterChange(event.target.value)}
+          className="border-line text-muted focus-visible:ring-lime/60 focus:border-lime/50 mt-2 h-8 w-full rounded-lg border bg-[#0b0f14] px-2 font-mono text-[10px] focus-visible:ring-2 focus-visible:outline-none"
+        >
+          <option value={ALL_PROJECTS_FILTER}>All projects</option>
+          <option value={SCRATCH_FILTER}>Scratch / no project</option>
+          {projects
+            .filter((project) => !project.archived)
+            .map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+        </select>
       </div>
 
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto px-2 pb-2">
@@ -94,72 +244,63 @@ export function Sidebar({
             {sessions.length === 0 ? 'No sessions yet.' : 'No matching sessions.'}
           </p>
         ) : (
-          <ul className="space-y-0.5">
-            {filtered.map((session) => {
-              const active = session.id === activeId;
+          <div className="space-y-3">
+            {groups.map((group) => {
+              const isCollapsed = !searching && collapsed.has(group.key);
               return (
-                <li key={session.id} className="group relative">
+                <section key={group.key} aria-label={group.label}>
                   <button
                     type="button"
-                    onClick={() => onSelect(session.id)}
-                    className={cx(
-                      'w-full rounded-lg px-2.5 py-2 pr-7 text-left transition-colors',
-                      active
-                        ? 'border-lime/25 bg-lime/[0.07] border'
-                        : 'hover:bg-surface-3 border border-transparent',
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggleGroup(group.key)}
+                    className="text-muted-2 hover:text-fg flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left font-mono text-[9.5px] tracking-widest uppercase"
+                  >
+                    {isCollapsed ? (
+                      <ChevronRight className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
                     )}
-                  >
-                    <p className="truncate text-xs font-medium text-[#dbe4ec]">{session.title}</p>
-                    <p className="text-muted-2 mt-1 flex items-center gap-1.5 font-mono text-[9.5px]">
-                      <Circle
-                        className={cx(
-                          'h-1.5 w-1.5',
-                          session.status === 'running'
-                            ? 'fill-blue text-blue'
-                            : session.status === 'error'
-                              ? 'fill-danger text-danger'
-                              : 'fill-muted-2 text-muted-2',
-                        )}
-                      />
-                      <span className="truncate">{session.model}</span>
-                      <span>·</span>
-                      <span>{relativeTime(session.updatedAt)}</span>
-                      <span>·</span>
-                      <span>{session.messageCount} msg</span>
-                    </p>
+                    <span className="min-w-0 flex-1 truncate">{group.label}</span>
+                    <span>{group.sessions.length}</span>
                   </button>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${session.title}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (window.confirm(`Delete session "${session.title}" and its workspace?`)) {
-                        onDelete(session.id);
-                      }
-                    }}
-                    disabled={running}
-                    className="text-muted-2 hover:bg-danger/10 hover:text-danger focus-visible:text-danger absolute top-1/2 right-1.5 flex -translate-y-1/2 rounded p-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40 max-lg:opacity-100"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </li>
+                  {isCollapsed ? null : (
+                    <ul className="mt-1 space-y-0.5">
+                      {group.sessions.map((session) => (
+                        <SessionRow
+                          key={session.id}
+                          session={session}
+                          active={session.id === activeId}
+                          running={running}
+                          onSelect={onSelect}
+                          onDelete={onDelete}
+                          workspaceProtected={isSessionWorkspaceProtected(
+                            session,
+                            sessions,
+                            projects,
+                            workspaceRoot,
+                          )}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                </section>
               );
             })}
-          </ul>
+          </div>
         )}
       </div>
 
       <div className="border-line border-t px-4 py-3">
         <button
           type="button"
-          onClick={onOpenProviders}
+          onClick={(event) => onOpenSettings(event.currentTarget)}
           className="border-line bg-surface-2 hover:border-lime/40 hover:text-lime mb-2.5 flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] text-[#cfdae4] transition-colors"
-          title="Manage model providers, API keys and OAuth"
+          title="Open Settings: providers, models, projects, and runtime"
         >
           <span className="flex items-center gap-1.5">
-            <Settings2 className="h-3 w-3" /> Providers
+            <Settings className="h-3 w-3" /> Settings
           </span>
-          <span className="text-muted-2 font-mono text-[9px]">BYOK / OAuth</span>
+          <span className="text-muted-2 font-mono text-[9px]">providers · models · projects</span>
         </button>
         <div className="text-muted-2 flex items-center justify-between font-mono text-[9px] tracking-widest uppercase">
           <span>local runtime</span>

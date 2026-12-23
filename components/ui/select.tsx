@@ -291,7 +291,7 @@ export function Select({
         ref={triggerRef}
         type="button"
         disabled={disabled}
-        aria-label={ariaLabel ? `${selectedOption?.label ?? value} — ${ariaLabel}` : undefined}
+        aria-label={ariaLabel ? `${selectedOption?.label ?? value}: ${ariaLabel}` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         title={title}

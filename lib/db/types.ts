@@ -11,6 +11,8 @@ export interface SnapshotRecord {
   sessionId: string;
   messageId: string;
   files: SnapshotFileRecord[];
+  /** Workspace the snapshot was captured in; null for legacy scratch rows. */
+  workspacePath: string | null;
   createdAt: string;
 }
 
@@ -18,6 +20,8 @@ export interface AddSnapshotInput {
   sessionId: string;
   messageId: string;
   files: SnapshotFileRecord[];
+  /** Workspace the files were captured in; rewind refuses cross-workspace restores. */
+  workspacePath?: string | null;
 }
 
 export interface CreateSessionInput {
@@ -26,6 +30,20 @@ export interface CreateSessionInput {
   providerId?: string;
   permissionMode?: PermissionMode;
   systemPrompt?: string | null;
+  projectId?: string | null;
+  workspacePath?: string | null;
+}
+
+export interface CreateProjectInput {
+  name: string;
+  path: string;
+}
+
+export interface UpdateProjectInput {
+  name?: string;
+  path?: string;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface UpdateSessionInput {

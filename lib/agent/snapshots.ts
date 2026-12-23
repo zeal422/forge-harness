@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isRealWorkspaceRoot } from '../workspace';
+import { isPathInsideOrEqual, isRealWorkspaceRoot } from '../workspace';
 
 const NOISE_DIRECTORIES = new Set(['node_modules', '.git', '.next', '.cache']);
 
@@ -148,7 +148,7 @@ export interface RestoreReport {
 }
 
 function isInsideRoot(root: string, candidate: string): boolean {
-  return candidate === root || candidate.startsWith(`${root}${path.sep}`);
+  return isPathInsideOrEqual(root, candidate);
 }
 
 let restoreTempCounter = 0;

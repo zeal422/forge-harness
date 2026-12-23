@@ -1,6 +1,6 @@
 import { loadForgeConfig } from '../config';
 import { getStore, type HarnessStore } from '../db';
-import { getWorkspacePath } from '../workspace';
+import { resolveWorkspaceForSession } from '../session-workspace';
 import { getRunRegistry } from './run-registry';
 import {
   contextSummaryContent,
@@ -173,8 +173,29 @@ export async function compactSessionHistory(options: {
     };
   }
 
-  const workspace = options.workspace ?? getWorkspacePath(sessionId);
-  const { config: forgeConfig } = loadForgeConfig(workspace);
+  let workspace: string;
+  let forgeConfig: ReturnType<typeof loadForgeConfig>['config'];
+  try {
+    workspace = options.workspace ?? resolveWorkspaceForSession(store, session);
+    forgeConfig = loadForgeConfig(workspace).config;
+  } catch (error) {
+    const refreshed = refreshedCounts();
+    return {
+      ok: false,
+      reason: 'error',
+      droppedMessages: 0,
+      droppedToolCalls: 0,
+      charsBefore,
+      charsAfter: refreshed.charsAfter,
+      overBudget: refreshed.overBudget,
+      maxChars: DEFAULT_MAX_HISTORY_CHARS,
+      summary: null,
+      summarySource: null,
+      error: redactText(error instanceof Error ? error.message : String(error), {
+        secrets: collectGuardedSecrets(store),
+      }),
+    };
+  }
   const summarizer = createSummarizer(llm, forgeConfig.smallModel ?? session.model);
 
   let summaryText = '';

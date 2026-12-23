@@ -20,6 +20,7 @@ This project pins Next.js 16.5.1 in `package.json`. Some Next.js conventions cha
 - Never assert an unstated requirement. Ask before acting when a requirement is ambiguous, missing, or a product decision. Do not present an assumption as a fact or as the user's requirement.
 - Do not assume. Verify against current code and, where behavior is in question, with a probe or test. Check the assumptions that bite: that a file present is actually wired and loaded, that a cap, truncation, or pattern keeps the end that matters, that docs wording matches the code it describes, and that a failing test means broken code rather than a wrong expectation in the test itself.
 - Do not use subagents or delegate repo work unless the user explicitly asks for it in the current request. This rule governs agents working on this repo. It does not change the harness product's own subagent tool.
+- Do not message other threads or agents without explicit go-ahead in the current request.
 - Grep and search results are leads, not proof. Open the cited code before making factual claims in code, docs, or commit messages. In reviews, list verified pre-existing findings separately and keep them report-only unless the current task includes fixes.
 - Verify every finding in a fix list against current code before fixing it. Skip invalid findings with a reason. Ask before product decisions.
 - Use invariant fixes for validated bug classes. When a verified review finding is an instance of a broader class (redaction or parser boundaries, state or evidence handoffs, queue and ordering races, runtime compatibility), add a deterministic seeded property, model, or invariant test on the shared helper or state machine in addition to the example regression. Keep fixed seeds, bounded iterations, and no new dependency. Skip this for a one-off local fix that a focused regression covers.
@@ -28,16 +29,20 @@ This project pins Next.js 16.5.1 in `package.json`. Some Next.js conventions cha
 - Make surgical changes. Do not add drive-by refactors, new dependencies when the existing stack suffices, or configuration changes that hide errors. Do not lower coverage thresholds, raise file budgets, widen ignores, loosen validators, or skip tests to make a gate pass. Any narrow exception needs a why comment and a test.
 - Validate both directions at trust boundaries. Values constrained by the UI or a schema must be revalidated when they arrive from files, imports, command payloads, provider responses, or MCP results. Regression tests should include hostile input, not only values the controls emit.
 - Own every server and browser session you start. Check the port first with a health or root request. Never start a duplicate server on an occupied port. Stop only the process you started and verify the port is free. Leave a user-started server running. Close browser sessions you open. Never kill processes with broad patterns such as `pkill chrome` or `pkill next`.
+- Clean up temp probes, mutation copies, and scratch files you create, leave ports 3000 and 3100 free when they are not occupied by user-owned servers, leave user-owned servers running, and keep `PLAN.md` absent.
 - In agent-written replies, docs, commit messages, and code comments, do not use em dashes. Use a period or comma instead. Use straight quotes, sentence-case headings, and plain words over AI vocabulary.
 
 ## Verification claims
 
 - Inspection is not verification. Do not call a review, pass, or fix "verified", "complete", "clean", "safe to merge", or "high confidence" unless you list the commands actually run and their results. Reading files is static inspection and must be labeled as not executed.
 - A review report states its scope, commands executed with exact outcomes (test counts or exit codes), verified findings with a reproduction or exact trace, unverified suspicions, and what was not run. Without executed checks, attach no merge verdict.
+- State what each executed result does and does not prove.
 - An interrupted or unfinished pass is incomplete, not zero findings. Do not combine a partial pass into a clean result.
 - Do not relay another agent's review verdict unless its transcript shows the executed commands and results. Without that evidence, report it as static inspection only.
+- Passing gates or another agent's test results are not independent verification. Verify fixes yourself with diff review, probes, and mutation checks.
 - Security, parser, state-machine, race, and boundary reviews require executed targeted tests plus at least one concrete probe or invariant test. Reading call sites alone is not verification.
 - A fix is not verified until its regression test fails without the fix or a documented probe proves the guarded behavior; validated bug classes also need the seeded invariant test.
+- Violating these rules invalidates the work and can end the assignment.
 
 ## Architecture
 
@@ -127,4 +132,4 @@ The codebase uses comments to explain why code must stay the way it is. Follow t
 - Add dependencies only when the standard library and existing dependencies cannot do the job. Update `bun.lock` in the same change.
 - Notable behavior, security, configuration, provider, and tool changes get a `CHANGELOG.md` entry in the same change. Add work to `## [Unreleased]` first. A release cut moves those entries under a new `## [x.y.z] - yyyy-mm-dd` heading and updates the `version` field in `package.json` in the same change. Do not edit released entries except to correct a factual error.
 - Append a short entry to `LESSONS.md` when a fix reveals a recurring or non-obvious failure mode. Record the symptom, cause, guard, and proof test. Keep it factual and brief.
-- Do not commit or push unless the user explicitly asks. When asked to commit, use Conventional Commits with a bullet body listing notable changes and the verification actually performed. Use an area scope for ordinary work and a version scope only for a release commit.
+- Do not commit, push, tag, or release unless the user explicitly asks. When asked to commit, use Conventional Commits with a bullet body listing notable changes and the verification actually performed. Use an area scope for ordinary work and a version scope only for a release commit.

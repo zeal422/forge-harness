@@ -3,8 +3,9 @@
 import { useState } from 'react';
 import { Activity, FolderTree, ListChecks, X } from 'lucide-react';
 import type { AppConfig } from '@/lib/client/types';
-import type { SessionDetail, TodoItem } from '@/lib/types';
+import type { ProjectRecord, SessionDetail, SessionSummary, TodoItem } from '@/lib/types';
 import { cx } from '@/lib/utils';
+import { isSessionWorkspaceProtected } from '@/lib/client/workspace-delete';
 import { RunPanel } from '../run-panel';
 import type { useRunPanelEditor } from '../run-panel-state';
 import { TodoPanel } from '../todo-panel';
@@ -32,6 +33,10 @@ export function RightPanel({
   running,
   onDelete,
   onCloseMobile,
+  workspacePath,
+  projectName,
+  sessions,
+  projects,
 }: {
   rightTab: RightTab;
   onTabChange: (tab: RightTab) => void;
@@ -46,6 +51,10 @@ export function RightPanel({
   running: boolean;
   onDelete: (id: string) => void;
   onCloseMobile: () => void;
+  workspacePath?: string;
+  projectName?: string | null;
+  sessions: SessionSummary[];
+  projects: ProjectRecord[];
 }) {
   // Lazy-mount the run panel on first open, then keep it mounted (hidden)
   // so its form does not render at all for users who never open the tab.
@@ -125,6 +134,14 @@ export function RightPanel({
               editor={editor}
               running={running}
               onDelete={onDelete}
+              workspacePath={workspacePath}
+              projectName={projectName}
+              workspaceProtected={isSessionWorkspaceProtected(
+                session,
+                sessions,
+                projects,
+                config.workspaceRoot,
+              )}
             />
           </div>
         ) : null}

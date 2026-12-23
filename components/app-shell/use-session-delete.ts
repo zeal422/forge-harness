@@ -29,6 +29,7 @@ export interface SessionDeleteDeps {
   setUi: Dispatch<SetStateAction<RunUiState>>;
   showToast: (message: string) => void;
   deletingRef: MutableRefObject<boolean>;
+  resetNoSessionComposer: () => void;
 }
 
 /**
@@ -53,6 +54,7 @@ export function useSessionDelete({
   setUi,
   showToast,
   deletingRef,
+  resetNoSessionComposer,
 }: SessionDeleteDeps) {
   const [deleteInFlight, setDeleteInFlight] = useState(false);
   // True only on confirmed server delete; callers purge local state then.
@@ -101,7 +103,14 @@ export function useSessionDelete({
                   ? loadError.message
                   : 'Failed to load the replacement session.',
               );
+              // The replacement never landed, so no session is active:
+              // restore saved defaults like the no-replacement branch.
+              resetNoSessionComposer();
             }
+          } else {
+            // No session left: the no-session composer must not keep the
+            // deleted session's provider/model/mode; restore saved defaults.
+            resetNoSessionComposer();
           }
         }
       } catch (error) {
@@ -121,6 +130,7 @@ export function useSessionDelete({
       deletedIdsRef,
       failedSessionIdRef,
       loadSession,
+      resetNoSessionComposer,
       running,
       sessionsRef,
       setFailedSessionId,

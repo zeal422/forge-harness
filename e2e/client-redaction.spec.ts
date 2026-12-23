@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 type SSEEvent = Record<string, unknown>;
 
@@ -26,7 +27,7 @@ async function createSessionViaUi(page: Page): Promise<CreatedSession> {
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   const body = (await (await createdResponse).json()) as { session: CreatedSession };
   createdSessionIds.push(body.session.id);
   return body.session;

@@ -41,7 +41,7 @@ Z.AI is a regular BYOK preset like the others: paste a key into its Providers ca
 
 For every run, `resolveProviderAuth` picks the first available credential:
 
-1. **Stored credential**: an encrypted row in SQLite, saved through the Providers modal (BYOK) or an OAuth login.
+1. **Stored credential**: an encrypted row in SQLite, saved through Settings > Providers (BYOK) or an OAuth login.
 2. **Environment variable**: the provider's key env var, read at run time, never persisted.
 3. **Nothing**: for providers that require auth the run fails fast with a message telling you exactly which env var or UI action unblocks it. Credential-less providers (Ollama) run directly.
 
@@ -49,9 +49,9 @@ If a stored OAuth token is expired, a refresh token exists, and OAuth is configu
 
 ## BYOK: storing a key in the UI
 
-1. Open the **Providers** modal (sidebar button).
-2. Find the provider card, paste the API key into the input, press **Save**.
-3. The card flips to a masked preview (`gsk_…cdef`), the badge shows **stored**, and **Test** performs a live models request against the provider with your key.
+1. Open **Settings** (sidebar button), then the **Providers** section.
+2. Search the provider list, select the provider, paste the API key into the detail pane, press **Save**.
+3. The detail flips to a masked preview (`gsk_…cdef`), the badge shows **stored**, and **Test** performs a live models request against the provider with your key.
 
 Storage details:
 
@@ -86,6 +86,6 @@ The composer has two dropdowns: **Provider** and **Model**. Changing either appl
 
 ## Adding a provider
 
-Every provider that speaks the OpenAI Chat Completions API is a data-only change: add one object to `PROVIDER_PRESETS` in `lib/providers/presets.ts` with a unique `id`, `label`, `baseUrl`, `docsUrl`, `envKeys`, `models`, `defaultModel`, `authMethods` and `requiresAuth`. The adapter, the Providers modal, the connection test and the credential chain pick it up automatically. Add the matching row to the table above and the environment variable to `.env.example`.
+Every provider that speaks the OpenAI Chat Completions API is a data-only change: add one object to `PROVIDER_PRESETS` in `lib/providers/presets.ts` with a unique `id`, `label`, `baseUrl`, `docsUrl`, `envKeys`, `models`, `defaultModel`, `authMethods` and `requiresAuth`. The adapter, Settings > Providers, the connection test and the credential chain pick it up automatically. Add the matching row to the table above and the environment variable to `.env.example`.
 
 Only two cases need code: a provider with a non-OpenAI wire protocol (add a `ProviderKind` and an `LLMClient` implementation under `lib/agent/llm/`, re-exported from `@/lib/agent/llm`), or an OAuth flow (add an `oauth` preset; the existing PKCE machinery handles the rest).

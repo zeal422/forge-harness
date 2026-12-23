@@ -27,6 +27,20 @@ test.describe('visual and accessibility coverage', () => {
       // session instead of screenshotting whatever transcript happens to be
       // on screen.
       const newSession = page.getByRole('button', { name: 'New session', exact: true });
+      // Register both waiters before clicking so a fast create dispatch is
+      // never missed; the picker races the POST request itself.
+      const start = page.getByRole('button', { name: 'Start session' });
+      const pickerPromise = start
+        .waitFor({ state: 'visible', timeout: 20000 })
+        .then(() => true)
+        .catch(() => false);
+      const createdPromise = page
+        .waitForRequest(
+          (request) => request.url().endsWith('/api/sessions') && request.method() === 'POST',
+          { timeout: 20000 },
+        )
+        .then(() => 'created' as const)
+        .catch(() => 'timeout' as const);
       if (await newSession.isVisible()) {
         await newSession.click();
       } else {
@@ -35,11 +49,22 @@ test.describe('visual and accessibility coverage', () => {
         await newSession.click();
       }
       await page.getByPlaceholder('Describe a coding task').waitFor();
+      // Other workers may have registered a project in the shared database;
+      // the picker then opens first, and scratch keeps this shot deterministic.
+      const pickerShown = await Promise.race([pickerPromise, createdPromise]);
+      if (pickerShown === true) {
+        await page.getByRole('radio', { name: /No project/ }).click();
+        await start.click();
+      } else if ((pickerShown === 'created' ? pickerShown : await createdPromise) !== 'created') {
+        throw new Error(
+          'New session neither showed the project picker nor dispatched a create request.',
+        );
+      }
       // The drawer closes only after creation is accepted; wait for it so
       // the single-aside assertion below does not race the close.
       await expect(page.locator('div.fixed.inset-0')).toHaveCount(0);
       // The Sessions sidebar must render real content: a blank or solid-fill
-      // aside (the "pink bar" incident — a Playwright mask leaking into an
+      // aside (the "pink bar" incident, where a Playwright mask leaking into an
       // evidence screenshot looked exactly like broken app chrome) has to
       // fail here, not in front of a user.
       await expect(page.locator('aside[aria-label="Sessions"]')).toContainText('New session');
@@ -63,7 +88,7 @@ test.describe('visual and accessibility coverage', () => {
       // session list and the right-hand workspace panel reflect whatever the
       // shared e2e database happens to contain, while the chat column with
       // its composer and context meter is deterministic per fresh session.
-      // Region screenshots also mean no element masks are ever needed — a
+      // Region screenshots also mean no element masks are ever needed. A
       // default Playwright mask paints solid magenta, which reads as a broken
       // UI when the shot is shared as evidence.
       await expect(page.locator('main')).toHaveScreenshot(`home-${viewport.name}.png`, {

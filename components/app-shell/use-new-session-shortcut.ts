@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 
-/** Cmd/Ctrl+K creates a new session unless typing or the providers modal is open. */
+/** Cmd/Ctrl+K creates a new session unless typing or Settings is open. */
 export function useNewSessionShortcut({
   handleNewSession,
   showProviders,
@@ -10,6 +10,8 @@ export function useNewSessionShortcut({
   handleNewSession: () => void;
   showProviders: boolean;
 }) {
+  // showProviders now means any blocking overlay (Settings window or the
+  // project picker) is open; the name stays short for the shell call site.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {

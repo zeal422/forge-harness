@@ -19,7 +19,7 @@ function listRouteFiles(dir: string): string[] {
 describe('api route durations', () => {
   it('pins maxDuration 300 on every api route', async () => {
     const files = listRouteFiles(appApiDir);
-    expect(files.length).toBe(21);
+    expect(files.length).toBe(25);
     const rootDir = path.resolve(appApiDir, '..', '..');
     for (const file of files) {
       const specifier = `@/${path.relative(rootDir, file).replace(/\\/g, '/').replace(/\.ts$/, '')}`;

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
+
 import path from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 /** Sessions this suite created on the server, deleted again in afterAll. */
 const createdSessionIds: string[] = [];
@@ -19,12 +21,10 @@ async function createViaApi(
 async function selectSessionByTitle(page: Page, title: string): Promise<void> {
   await page.locator(`button:has-text("${title}")`).first().click();
 }
-
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText('FORGE').first()).toBeVisible();
 });
-
 test.afterAll(async ({ request }) => {
   for (const id of createdSessionIds) {
     await request.delete(`/api/sessions/${id}`).catch(() => undefined);
@@ -348,8 +348,8 @@ test('a failed session switch keeps the loaded session selected', async ({ page,
   await expect(composer).toHaveValue('keep me in A');
 });
 
-test('providers modal traps focus from the initial panel focus', async ({ page }) => {
-  await page.locator('button:has-text("Providers")').first().click();
+test('settings window traps focus from the initial panel focus', async ({ page }) => {
+  await page.locator('button:has-text("Settings")').first().click();
   await expect(page.getByText('byok api keys · oauth · local runtimes')).toBeVisible();
   await expect(page.getByRole('button', { name: /^Test .+ connection$/ }).first()).toBeVisible();
   await expect
@@ -365,7 +365,7 @@ test('providers modal traps focus from the initial panel focus', async ({ page }
   await expect(page.getByText('byok api keys · oauth · local runtimes')).toBeHidden();
   await expect
     .poll(() =>
-      page.evaluate(() => document.activeElement?.textContent?.includes('Providers') ?? false),
+      page.evaluate(() => document.activeElement?.textContent?.includes('Settings') ?? false),
     )
     .toBe(true);
 });
@@ -401,7 +401,7 @@ test('switching sessions during creation keeps the current session until creatio
     return route.fallback();
   });
 
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   await createInFlight;
   await selectSessionByTitle(page, a.title);
   // The click target must not win while creation is in flight: the header
@@ -440,7 +440,7 @@ test('sending during session creation is blocked and restores the draft', async 
     return route.fallback();
   });
 
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   await createInFlight;
 
   const composer = page.locator('[data-testid="composer-input"]');

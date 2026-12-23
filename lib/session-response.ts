@@ -126,6 +126,8 @@ function enforceSchemaMaxima(detail: SessionDetail): void {
   detail.title = sliceString(detail.title, 200);
   detail.model = sliceString(detail.model, 120);
   detail.providerId = sliceString(detail.providerId, 60);
+  if (detail.projectId) detail.projectId = sliceString(detail.projectId, 128);
+  if (detail.workspacePath) detail.workspacePath = sliceString(detail.workspacePath, 4096);
   if (detail.systemPrompt !== null) {
     detail.systemPrompt = sliceString(detail.systemPrompt, 20_000);
   }
@@ -408,6 +410,8 @@ export function fitSessionList(
     summary.title = sliceString(summary.title, 200);
     summary.model = sliceString(summary.model, 120);
     summary.providerId = sliceString(summary.providerId, 60);
+    if (summary.projectId) summary.projectId = sliceString(summary.projectId, 128);
+    if (summary.workspacePath) summary.workspacePath = sliceString(summary.workspacePath, 4096);
     summary.stats = projectStats(summary.stats);
     if (summary.stats.model !== undefined)
       summary.stats.model = sliceString(summary.stats.model, 120);

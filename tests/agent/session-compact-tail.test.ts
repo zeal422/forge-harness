@@ -53,4 +53,25 @@ describe('manual compaction summary tail', () => {
     expect(summaryRow.content).toContain('note [redacted]');
     expect(summaryRow.content).not.toContain('https://user:1234');
   });
+  it('returns an error result when the project workspace folder is missing', async () => {
+    const projectDir = fs.mkdtempSync(path.join(dir, 'missing-project-'));
+    const project = store.createProject({ name: 'Gone', path: projectDir });
+    const session = store.createSession({
+      permissionMode: 'auto',
+      projectId: project.id,
+      workspacePath: projectDir,
+    });
+    store.appendMessage(session.id, 'user', 'prompt');
+    for (let index = 0; index < 16; index += 1) {
+      store.appendMessage(session.id, 'user', `m${index} ${'x'.repeat(2_000)}`);
+    }
+    fs.rmSync(projectDir, { recursive: true, force: true });
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      llmFactory: async () => ({ stream: scripted('summary') }) as never,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'error', droppedMessages: 0 });
+    expect(result.error).toMatch(/does not exist/);
+  });
 });

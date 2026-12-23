@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page, type Route } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 type SSEEvent = Record<string, unknown>;
 
@@ -32,7 +33,7 @@ async function createSessionViaUi(page: Page): Promise<{ id: string; title: stri
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   const body = (await (await createdResponse).json()) as {
     session: { id: string; title: string };
   };
@@ -337,7 +338,7 @@ test('an identical attachment added during creation adopts into the new session'
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   await creation.inFlight;
   await fileInput.setInputFiles(dupPng);
   await expect(page.locator('img[alt="dup.png"]')).toHaveCount(2);
@@ -372,7 +373,7 @@ test('an attachment removed and reattached during creation adopts into the new s
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   await creation.inFlight;
   await page.getByRole('button', { name: 'Remove dup.png' }).click();
   await expect(page.locator('img[alt="dup.png"]')).toHaveCount(0);

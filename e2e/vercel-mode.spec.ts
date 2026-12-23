@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 /** Sessions this suite created on the server, deleted again in afterAll. */
 const createdSessionIds: string[] = [];
@@ -8,7 +9,7 @@ async function createSessionViaUi(page: Page): Promise<string> {
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   const body = (await (await createdResponse).json()) as { session?: { id: string } };
   expect(body.session, `session creation failed: ${JSON.stringify(body)}`).toBeDefined();
   createdSessionIds.push(body.session!.id);
@@ -162,7 +163,7 @@ test('new-session then send carries the adopted auto mode', async ({ page, reque
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   await createdResponse;
   await expect(page.getByText('Auto', { exact: true }).first()).toBeVisible();
   expect(captured.creations).toBe(1);

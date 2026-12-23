@@ -26,7 +26,7 @@ export function useSessionHandlers({
 }: {
   selectSession: (id: string) => boolean;
   deleteSession: (id: string) => Promise<boolean>;
-  newSession: () => Promise<string | null>;
+  newSession: (projectId?: string | null) => Promise<string | null>;
   purgeScope: (id: string) => void;
   purgeRestoreRef: MutableRefObject<((sessionId: string) => void) | null>;
   purgeDeferredVerdicts: (id: string) => void;
@@ -71,33 +71,36 @@ export function useSessionHandlers({
     [deleteSession, purgeDeferredVerdicts, purgeRestoreRef, purgeScope, setDrafts],
   );
 
-  const handleNewSession = useCallback(async () => {
-    if (creatingSessionRef.current) return;
-    creatingSessionRef.current = true;
-    // Snapshot entry references, not name+data keys: an identical file
-    // added during the window is a new entry and must adopt even though
-    // its key was already present, and a removed-then-reattached file is
-    // likewise a new entry net of the old one's removal.
-    const imagesBefore = [...scopedImages];
-    try {
-      const createdId = await newSession();
-      if (createdId) {
-        setMobilePanel('none');
-        if (draftKey !== 'new')
-          adoptCreatedScope(draftKey, createdId, drafts[draftKey] ?? '', imagesBefore);
+  const handleNewSession = useCallback(
+    async (projectId?: string | null) => {
+      if (creatingSessionRef.current) return;
+      creatingSessionRef.current = true;
+      // Snapshot entry references, not name+data keys: an identical file
+      // added during the window is a new entry and must adopt even though
+      // its key was already present, and a removed-then-reattached file is
+      // likewise a new entry net of the old one's removal.
+      const imagesBefore = [...scopedImages];
+      try {
+        const createdId = await newSession(projectId);
+        if (createdId) {
+          setMobilePanel('none');
+          if (draftKey !== 'new')
+            adoptCreatedScope(draftKey, createdId, drafts[draftKey] ?? '', imagesBefore);
+        }
+      } finally {
+        creatingSessionRef.current = false;
       }
-    } finally {
-      creatingSessionRef.current = false;
-    }
-  }, [
-    adoptCreatedScope,
-    creatingSessionRef,
-    draftKey,
-    drafts,
-    newSession,
-    scopedImages,
-    setMobilePanel,
-  ]);
+    },
+    [
+      adoptCreatedScope,
+      creatingSessionRef,
+      draftKey,
+      drafts,
+      newSession,
+      scopedImages,
+      setMobilePanel,
+    ],
+  );
 
   return { handleSelectSession, handleDeleteSession, handleNewSession };
 }

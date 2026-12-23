@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 type SSEEvent = Record<string, unknown>;
 
@@ -344,7 +345,7 @@ test('switching away and back during a run rehydrates the pending question witho
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   const createdBody = (await (await createdResponse).json()) as { session: CreatedSession };
   createdSessionIds.push(createdBody.session.id);
   await expect(page.locator('header')).toContainText('New session', { timeout: 15_000 });

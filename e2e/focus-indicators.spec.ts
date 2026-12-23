@@ -76,7 +76,7 @@ test('sidebar search wrapper shows a visible focus ring', async ({ page }) => {
 });
 
 test('providers API key wrapper shows a visible focus ring', async ({ page }) => {
-  await page.locator('button:has-text("Providers")').first().click();
+  await page.locator('button:has-text("Settings")').first().click();
   const input = page.locator('input[aria-label$="API key"]').first();
   await expect(input).toBeVisible({ timeout: 15_000 });
   const wrapper = input.locator('..');
@@ -86,6 +86,18 @@ test('providers API key wrapper shows a visible focus ring', async ({ page }) =>
   const after = await wrapper.evaluate((el) => getComputedStyle(el).boxShadow);
   expect(after).not.toBe('none');
   expect(after).not.toBe(before);
+  expect(after).toContain('2px');
+  expect(hasVisibleShadowColor(after)).toBe(true);
+});
+
+test('sidebar project filter shows a visible focus ring', async ({ page }) => {
+  const filter = page.getByLabel('Filter by project');
+  await expect(filter).toBeVisible();
+  await page.getByLabel('Search sessions').focus();
+  await page.keyboard.press('Tab');
+  await expect(filter).toBeFocused();
+  const after = await filter.evaluate((el) => getComputedStyle(el).boxShadow);
+  expect(after).not.toBe('none');
   expect(after).toContain('2px');
   expect(hasVisibleShadowColor(after)).toBe(true);
 });

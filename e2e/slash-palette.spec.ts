@@ -1,12 +1,19 @@
 import { expect, test, type Page } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 async function createSessionViaUi(page: Page): Promise<void> {
   const createdResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   await createdResponse;
+  // clickNewSession now returns at request dispatch, so wait until the shell
+  // has actually adopted the created session before driving the composer,
+  // and park the mouse away from the palette area so hover cannot move the
+  // active option before keyboard navigation starts.
+  await expect(page.locator('header p').first()).toHaveText('New session');
+  await page.mouse.move(8, 8);
 }
 
 test.beforeEach(async ({ page }) => {

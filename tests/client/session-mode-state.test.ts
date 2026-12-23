@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PermissionMode, SessionDetail, SessionSummary } from '@/lib/types';
 import {
+  applyDefaultMode,
   changeMode,
   changeModeNoSession,
   clampToAllowedModes,
@@ -273,6 +274,16 @@ describe('overlay, seeding, and presentation', () => {
     expect(presentMode(state, 'plan')).toBe('auto');
     const display = seedFromSession(state, detail({ permissionMode: 'plan', updatedAt: T1 }));
     expect(display).toBe('auto');
+  });
+
+  it('applies the saved default to the no-session mode without touching entries', () => {
+    const state = createModeState();
+    seedFromSession(state, detail({ permissionMode: 'auto', updatedAt: T1 }));
+    expect(applyDefaultMode(state, 'plan')).toBe('plan');
+    expect(state.noSessionMode).toBe('plan');
+    expect(getEntry(state, 's1').confirmedMode).toBe('auto');
+    clampToAllowedModes(state, ['auto']);
+    expect(applyDefaultMode(state, 'plan')).toBe('auto');
   });
 
   it('clamps no-session changes without queueing', async () => {

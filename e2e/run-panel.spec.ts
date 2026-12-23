@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 /** Sessions this suite created on the server, deleted again in afterAll. */
 const createdSessionIds: string[] = [];
@@ -8,7 +9,7 @@ async function createSessionViaUi(page: Page): Promise<{ id: string; title: stri
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   const body = (await (await createdResponse).json()) as { session: { id: string; title: string } };
   createdSessionIds.push(body.session.id);
   return body.session;
@@ -303,10 +304,16 @@ test('run panel save disables again when edits are reverted to saved values', as
 });
 
 test('run panel resets the model when the provider changes', async ({ page, request }) => {
-  const session = await createSessionViaUi(page);
+  await createSessionViaUi(page);
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
-  await page.locator(`button:has-text("${session.title}")`).first().click();
+  // Scoped to the session list: the sidebar create button has the same
+  // "New session" text and would open the project picker instead.
+  await page
+    .locator('aside[aria-label="Sessions"] ul')
+    .getByRole('button', { name: /New session/ })
+    .first()
+    .click();
   await openRunPanel(page);
 
   const config = (await (await request.get('/api/config')).json()) as {

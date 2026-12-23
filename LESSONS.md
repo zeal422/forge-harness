@@ -393,3 +393,35 @@ Symptom: with one PATCH in flight and a second queued, the first promise resolve
 ## 2026-12-21: Review passes must show executed evidence, not confidence labels
 
 Symptom: three review passes reported no verified findings and one declared itself safe to merge, while two passes executed no tests and the fourth pass never completed; the orchestrator repeated the clean framing. Cause: static inspection was treated as verification and report adjectives were accepted without command evidence. Guard: `AGENTS.md` requires review reports to list executed commands and results, labels unexecuted reading as static inspection only, treats unfinished passes as incomplete, forbids relaying a verdict without transcript evidence, and requires a failing regression test or probe proof for fixes; `docs/development.md` carries the report fields. Proof: process incident from the reviewer activity log; no runtime test applies, so acceptance depends on checking transcript commands before repeating a verdict.
+
+## 2026-12-23: Prefix containment breaks for the filesystem root
+
+Symptom: a workspace rooted at `/` rejected nested existing paths such as `etc/hosts` and `tmp` as outside the workspace. Cause: containment compared `candidate.startsWith(root + path.sep)`, which builds `//` when the root already ends with a separator. Guard: use `path.relative` based containment (`isPathInsideOrEqual` in `lib/workspace.ts`) across workspace resolution, search, snapshot restore, and descriptor-file previews, keeping symlink realpath checks separate. Proof: `tests/workspace-root-containment.test.ts` resolves and lists root paths and still rejects relative and symlink escapes (removing the helper reintroduces the root failure).
+
+## 2026-12-23: Refresh races need pre-fetch snapshots and monotonic guards
+
+Symptom: a session created while a project-mutation refresh was in flight was dropped, a deleted session could be resurrected by a stale list response, and a held boot project fetch could collapse a newer project list. Cause: session ids defaulted to the list at reconcile time, tombstones were not filtered, and shell project refreshes had no sequence guard. Guard: `refreshReconciledSessions` snapshots mode versions and session ids before awaiting and filters tombstones after reconcile; project-list refreshes use a monotonic sequence ref; filters reset when their project disappears. Proof: `tests/client/settings-refresh.test.ts`, `tests/client/settings-projects-state.test.ts`, and the race e2e tests in `e2e/settings.spec.ts` fail when the guards are removed.
+
+## 2026-12-23: No-session defaults need dirty tracking and explicit reset
+
+Symptom: saving Settings defaults overwrote explicit provider, model, and mode choices in an empty composer, while deleting the last session left the deleted session's provider/model/mode in the composer for the next POST. Cause: config refresh always re-applied defaults to the no-session composer and delete had no reset path. Guard: `useNoSessionComposer` tracks per-field explicit edits and preserves them across refresh, and session delete calls a reset that clears edits and restores saved defaults when no session remains. Proof: `tests/client/no-session-composer.test.ts` plus the delete-reset and explicit-choice e2e tests in `e2e/settings.spec.ts`.
+
+## 2026-12-23: Invalidate at request start, not response arrival
+
+Symptom: a file preview opened while a workspace tree refresh was in flight disappeared when the tree response landed, and a failed tree request cleared a valid current preview. Cause: the response handler bumped the read counter and cleared selection on arrival, confusing response time with request-start time. Guard: invalidate earlier reads when the refresh starts, stamp reads with the workspace version and session they belong to, render only current-version previews, and never clear on response or failure. Proof: `e2e/projects.spec.ts` holds the tree GET, opens a preview, releases the response, and asserts the preview survives; restoring response-time clearing fails it.
+
+## 2026-12-23: Held mock responses must hold every matching request
+
+Symptom: a race test that held the first `GET /api/settings` still saw the restored value land early and the untouched-picker assertion failed. Cause: dev StrictMode double-invokes effects, so a second identical GET slipped past a hold armed for exactly one request and completed with current mock state. Guard: held-response fixtures intercept every matching request until release and fulfill a fixed body, independent of later PATCH timing. Proof: `e2e/settings-races.spec.ts` late-restore tests hold all settings GETs and pass deterministically.
+
+## 2026-12-23: A committed ALTER without its backfill is a half-migrated column
+
+Symptom: after an interrupted v4 migration, project-backed sessions reported `workspaceKind` scratch across complete migrate reruns. Cause: the `workspace_kind` ALTER had committed on its own before its backfill `UPDATE`, and the column-exists guard skipped the backfill forever after. Guard: run the `workspace_kind` addition and its backfill in one transaction with rollback on error, and rerun the idempotent backfill whenever rows still need it so already-interrupted databases heal. Proof: `tests/db-projects.test.ts` simulates the interruption and the partial state and asserts the rerun leaves ownership correct.
+
+## 2026-12-23: A migration rerun must never assign current pointers as historical origins
+
+Symptom: an unbound legacy project snapshot correctly refused rewind after a folder move, but reopening the store (which reruns migrate) backfilled it to the moved-to folder and the next rewind wrote pre-move files into the new folder with a 200. Cause: the snapshot backfill copied the session's current `workspace_path` (a mutable pointer updated by the move) as if it were the capture origin. Guard: leave legacy project snapshots unbound so the rewind guard refuses them, and bind only at capture time from the resolved canonical workspace. Proof: `tests/db-projects.test.ts` move-then-rerun cases and `tests/rewind-workspace.test.ts` moved-folder rerun case fail when the backfill returns.
+
+## 2026-12-23: Compare draft state at completion, not at submission
+
+Symptom: text typed into a project-name, project-path, or API-key draft while its save was in flight was deleted when the save succeeded. Cause: completion handlers cleared the draft unconditionally, assuming the submitted text was still current. Guard: capture the submitted draft, and on success clear it only when the current draft still equals the submitted value; keep request-ownership sequence guards on overlapping refreshes so stale responses cannot overwrite newer state either. Proof: `e2e/settings-races.spec.ts` holds each save in flight, edits during the window, and asserts the newer text survives; it fails when the clear is unconditional.

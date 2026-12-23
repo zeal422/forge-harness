@@ -4,6 +4,7 @@ import { getRunRegistry } from '@/lib/agent/run-registry';
 import { proposeRule, type PermissionRule } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
 import { getWorkspacePath } from '@/lib/workspace';
+import { resolveWorkspaceForSession } from '@/lib/session-workspace';
 import { isVercelDeployment } from '@/lib/deploy-target';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 import { redactText } from '@/lib/security/redact';
@@ -35,12 +36,22 @@ export async function POST(req: Request) {
   // The scoped rule is applied to the current run (and persisted for future
   // ones below), so "always allow" never widens to the bare tool mid-run.
   let proposal: PermissionRule | null = null;
+  const workspaceFor = (targetSessionId: string): string => {
+    // Rules scope to the workspace the active run captured, not the current
+    // project path: a pending approval requested under folder A must still
+    // resolve under A even if the project row moved afterward.
+    const activeWorkspace = registry.get(targetSessionId)?.workspace;
+    if (activeWorkspace) return activeWorkspace;
+    const store = getStore();
+    const target = store.getSession(targetSessionId);
+    return target ? resolveWorkspaceForSession(store, target) : getWorkspacePath(targetSessionId);
+  };
   if (parsed.data.always && parsed.data.decision === 'allow' && pending) {
     try {
       proposal = proposeRule(
         pending.tool,
         pending.ruleArgs ?? pending.args,
-        getWorkspacePath(pending.sessionId),
+        workspaceFor(pending.sessionId),
       );
     } catch {
       proposal = null;
@@ -93,7 +104,7 @@ export async function POST(req: Request) {
         // masked entire), there is no safe display value, so the
         // response stays null even though the rule persisted.
         const displayProposal = pending
-          ? proposeRule(pending.tool, pending.args, getWorkspacePath(pending.sessionId))
+          ? proposeRule(pending.tool, pending.args, workspaceFor(pending.sessionId))
           : null;
         savedRule = displayProposal
           ? redactText(displayProposal.raw, { secrets: collectGuardedSecrets() })

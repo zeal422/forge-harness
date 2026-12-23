@@ -21,6 +21,9 @@ interface FileContent {
   path: string;
   content: string;
   language: string;
+  /** Workspace version (and session) the read belongs to. */
+  version: number;
+  sessionId: string;
 }
 
 function TreeRow({
@@ -125,7 +128,12 @@ export function WorkspacePanel({
   const [instructionsFile, setInstructionsFile] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['.']));
   const [selected, setSelected] = useState<FileContent | null>(null);
-  const [previewError, setPreviewError] = useState<{ path: string; message: string } | null>(null);
+  const [previewError, setPreviewError] = useState<{
+    path: string;
+    message: string;
+    version: number;
+    sessionId: string;
+  } | null>(null);
   const [loading, setLoading] = useState(!!sessionId);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -135,6 +143,10 @@ export function WorkspacePanel({
   useEffect(() => {
     if (!sessionId || !enabled) return;
     let cancelled = false;
+    // Invalidate reads opened for earlier versions at fetch start. Reads
+    // opened after this point carry the current version stamp and stay valid
+    // when the tree response lands; previous-version previews hide by stamp.
+    openRequestRef.current += 1;
     apiFetch<{ tree: WorkspaceTreeNode; instructionsFile: string | null }>(
       `/api/workspace?sessionId=${encodeURIComponent(sessionId)}`,
     )
@@ -146,7 +158,8 @@ export function WorkspacePanel({
         setExpanded((previous) => new Set(['.', ...previous]));
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load workspace');
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : 'Failed to load workspace');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -186,7 +199,7 @@ export function WorkspacePanel({
         `/api/workspace/file?sessionId=${encodeURIComponent(sessionId)}&path=${encodeURIComponent(path)}`,
       );
       if (openRequestRef.current !== requestId) return;
-      setSelected({ path, content: result.content, language: result.language });
+      setSelected({ path, content: result.content, language: result.language, version, sessionId });
     } catch (err) {
       if (openRequestRef.current !== requestId) return;
       // Keep failures out of the preview content so Copy and Download can
@@ -195,14 +208,23 @@ export function WorkspacePanel({
       setPreviewError({
         path,
         message: err instanceof Error ? err.message : 'Failed to open file',
+        version,
+        sessionId,
       });
     }
   };
 
+  const visibleSelected =
+    selected && selected.sessionId === sessionId && selected.version === version ? selected : null;
+  const visiblePreviewError =
+    previewError && previewError.sessionId === sessionId && previewError.version === version
+      ? previewError
+      : null;
+
   const copy = async () => {
-    if (!selected) return;
+    if (!visibleSelected) return;
     try {
-      await navigator.clipboard.writeText(selected.content);
+      await navigator.clipboard.writeText(visibleSelected.content);
       setCopied(true);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
@@ -212,12 +234,12 @@ export function WorkspacePanel({
   };
 
   const download = () => {
-    if (!selected) return;
-    const blob = new Blob([selected.content], { type: 'text/plain;charset=utf-8' });
+    if (!visibleSelected) return;
+    const blob = new Blob([visibleSelected.content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = selected.path.split('/').pop() || 'file';
+    anchor.download = visibleSelected.path.split('/').pop() || 'file';
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
@@ -291,7 +313,7 @@ export function WorkspacePanel({
             expanded={expanded}
             onToggle={toggle}
             onSelectFile={(path) => void openFile(path)}
-            selectedPath={selected?.path ?? null}
+            selectedPath={visibleSelected?.path ?? null}
           />
         ) : null}
         {tree && tree.children?.length === 0 ? (
@@ -301,14 +323,14 @@ export function WorkspacePanel({
         ) : null}
       </div>
 
-      {selected ? (
+      {visibleSelected ? (
         <div className="border-line flex min-h-0 flex-1 flex-col border-t bg-[#0a0e13]">
           <div className="border-line flex items-center gap-2 border-b px-2.5 py-1.5">
             <FileText className="text-muted h-3 w-3 shrink-0" />
             <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#cfdae4]">
-              {selected.path}
+              {visibleSelected.path}
             </span>
-            <Badge>{languageForPath(selected.path)}</Badge>
+            <Badge>{languageForPath(visibleSelected.path)}</Badge>
             <button
               type="button"
               onClick={() => void copy()}
@@ -342,17 +364,17 @@ export function WorkspacePanel({
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto">
-            <CodeView content={selected.content} />
+            <CodeView content={visibleSelected.content} />
           </div>
         </div>
       ) : null}
 
-      {previewError ? (
+      {visiblePreviewError ? (
         <div className="border-line flex min-h-0 flex-col border-t bg-[#0a0e13]">
           <div className="border-line flex items-center gap-2 border-b px-2.5 py-1.5">
             <FileText className="text-danger h-3 w-3 shrink-0" />
             <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-[#cfdae4]">
-              {previewError.path}
+              {visiblePreviewError.path}
             </span>
             <button
               type="button"
@@ -365,7 +387,7 @@ export function WorkspacePanel({
             </button>
           </div>
           <p role="alert" className="text-danger px-3 py-3 text-[11px] leading-relaxed">
-            {previewError.message}
+            {visiblePreviewError.message}
           </p>
         </div>
       ) : null}

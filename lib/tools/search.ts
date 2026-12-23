@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import fg from 'fast-glob';
 import { z } from 'zod';
-import { relativeToWorkspace, resolveInsideWorkspace } from '../workspace';
+import { isPathInsideOrEqual, relativeToWorkspace, resolveInsideWorkspace } from '../workspace';
 import { truncate } from '../utils';
 import {
   ToolInputError,
@@ -126,7 +126,7 @@ function realWorkspaceRoot(workspace: string): string {
 function isEffectivelyInsideWorkspace(workspaceReal: string, absolute: string): boolean {
   try {
     const real = fs.realpathSync(absolute);
-    return real === workspaceReal || real.startsWith(`${workspaceReal}${path.sep}`);
+    return isPathInsideOrEqual(workspaceReal, real);
   } catch {
     return false;
   }
@@ -157,7 +157,7 @@ function readContainedFile(workspaceReal: string, file: string): string | null {
   let pathStat: fs.Stats;
   try {
     resolved = fs.realpathSync(file);
-    if (resolved !== workspaceReal && !resolved.startsWith(`${workspaceReal}${path.sep}`)) {
+    if (!isPathInsideOrEqual(workspaceReal, resolved)) {
       return null;
     }
     pathStat = fs.statSync(resolved);
@@ -177,7 +177,7 @@ function readContainedFile(workspaceReal: string, file: string): string | null {
     try {
       const link = fs.readlinkSync(`/proc/self/fd/${fd}`).replace(/ \(deleted\)$/, '');
       const real = link.startsWith('/') ? link : path.resolve(path.dirname(file), link);
-      if (real !== workspaceReal && !real.startsWith(`${workspaceReal}${path.sep}`)) return null;
+      if (!isPathInsideOrEqual(workspaceReal, real)) return null;
     } catch {
       // No readable procfs entry: independently re-establish containment
       // by requiring the path to still resolve to the statted target.

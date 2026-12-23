@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { clickNewSession } from './new-session';
 
 type SSEEvent = Record<string, unknown>;
 
@@ -23,32 +24,27 @@ const RUN_STATS = {
   turns: 1,
   durationMs: 12,
 };
-
 interface CreatedSession {
   id: string;
   title: string;
 }
-
 /** Sessions this suite created on the server, deleted again in afterAll. */
 const createdSessionIds: string[] = [];
-
 async function createSessionViaUi(page: Page): Promise<CreatedSession> {
   const createdResponse = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   const body = (await (await createdResponse).json()) as { session: CreatedSession };
   createdSessionIds.push(body.session.id);
   return body.session;
 }
-
 function mockSessionDetail(page: Page, sessionId: string, detail: Record<string, unknown>): void {
   void page.route(`**/api/sessions/${sessionId}`, (route: Route) =>
     route.fulfill({ status: 200, json: { session: detail } }),
   );
 }
-
 function mockMessagesStream(page: Page, sessionId: string, events: SSEEvent[]): void {
   void page.route(`**/api/sessions/${sessionId}/messages`, (route: Route) =>
     route.fulfill({
@@ -540,7 +536,7 @@ test('switches sessions from the sidebar', async ({ page }) => {
     (response) =>
       response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
   );
-  await page.locator('button:has-text("New session")').first().click();
+  await clickNewSession(page);
   const second = ((await (await secondResponse).json()) as { session: CreatedSession }).session;
   createdSessionIds.push(second.id);
   mockSessionDetail(page, first.id, {
@@ -652,7 +648,7 @@ test('exports the transcript', async ({ page }) => {
   const href = await exportLink.getAttribute('href');
   expect(href).toBe(`/api/sessions/${session.id}/export`);
 });
-test('opens the providers modal with the preset catalog', async ({ page }) => {
+test('opens Settings providers with the preset catalog', async ({ page }) => {
   await page.route('**/api/providers', (route: Route) =>
     route.fulfill({
       status: 200,
@@ -702,16 +698,20 @@ test('opens the providers modal with the preset catalog', async ({ page }) => {
       },
     }),
   );
-  await page.locator('button:has-text("Providers")').first().click();
+  await page.locator('button:has-text("Settings")').first().click();
   await expect(page.getByText('byok api keys · oauth · local runtimes')).toBeVisible({
     timeout: 15_000,
   });
   const modal = page.locator('div.fixed').filter({ hasText: 'byok api keys' });
-  await expect(modal.locator('p', { hasText: 'Z.AI' }).first()).toBeVisible();
+  await expect(modal.getByRole('button', { name: /Z\.AI/ }).first()).toBeVisible();
+  await modal
+    .getByRole('button', { name: /DeepSeek/ })
+    .first()
+    .click();
   // The docs URL "api-docs.deepseek.com/" also contains "deepseek"; anchor on
   // the provider name paragraph which starts with the label.
   await expect(modal.locator('p', { hasText: /^DeepSeek/ })).toBeVisible();
-  await expect(page.getByText('not connected')).toBeVisible();
+  await expect(modal.locator('span:text-is("not connected")').first()).toBeVisible();
   // The full-screen overlay close button is covered by the centered panel at
   // its middle; the header icon button is the reliably clickable affordance.
   await page.getByRole('button', { name: 'Close', exact: true }).click();

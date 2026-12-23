@@ -5,6 +5,7 @@ import { Download, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type { AppConfig } from '@/lib/client/types';
 import type { PermissionMode, SessionDetail } from '@/lib/types';
 import { cx, formatCost, formatDuration, formatTokens, pluralize } from '@/lib/utils';
+import { deleteSessionConfirmMessage } from '@/lib/client/workspace-delete';
 import { Badge, Button } from './ui';
 import { Select } from './ui/select';
 import { MODE_LABELS, MODE_TOOLTIPS } from './permission-modes';
@@ -16,6 +17,9 @@ function RunPanelInner({
   editor,
   running,
   onDelete,
+  workspacePath,
+  projectName,
+  workspaceProtected = false,
 }: {
   session: SessionDetail;
   config: AppConfig;
@@ -23,6 +27,9 @@ function RunPanelInner({
   /** UI run state: the optimistic send is running before the detail says so. */
   running: boolean;
   onDelete: (id: string) => void;
+  workspacePath?: string;
+  projectName?: string | null;
+  workspaceProtected?: boolean;
 }) {
   const {
     title,
@@ -46,7 +53,7 @@ function RunPanelInner({
   const cards = [
     {
       label: 'tokens',
-      // Zero means the provider never reported usage for this session — show
+      // Zero means the provider never reported usage for this session. Show
       // that honestly instead of inventing a number.
       value: stats.totalTokens === 0 ? 'not reported' : formatTokens(stats.totalTokens),
     },
@@ -56,7 +63,7 @@ function RunPanelInner({
     {
       label: 'est. cost',
       // 0 with no cost data at all (no reported usage, unknown pricing, or a
-      // free local model) is not a measured $0.00 — show '-' instead of a
+      // free local model) is not a measured $0.00. Show '-' instead of a
       // confident invented number.
       value: stats.costUsd === 0 ? '-' : formatCost(stats.costUsd),
     },
@@ -259,6 +266,16 @@ function RunPanelInner({
             </dd>
           </div>
           <div className="flex justify-between gap-2">
+            <dt className="text-muted-2">project</dt>
+            <dd className="truncate text-[#b9c6d2]">{projectName ?? 'scratch'}</dd>
+          </div>
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted-2">folder</dt>
+            <dd className="truncate text-[#b9c6d2]" title={workspacePath ?? config.workspaceRoot}>
+              {workspacePath ?? config.workspaceRoot}
+            </dd>
+          </div>
+          <div className="flex justify-between gap-2">
             <dt className="text-muted-2">messages</dt>
             <dd className="text-[#b9c6d2]">{pluralize(session.messageCount, 'message')}</dd>
           </div>
@@ -295,7 +312,7 @@ function RunPanelInner({
             size="sm"
             variant="danger"
             onClick={() => {
-              if (window.confirm(`Delete session "${session.title}" and its workspace?`)) {
+              if (window.confirm(deleteSessionConfirmMessage(session.title, workspaceProtected))) {
                 onDelete(session.id);
               }
             }}
@@ -317,7 +334,7 @@ function RunPanelInner({
           <Badge variant="neutral">v{config.version}</Badge>
         </div>
         <p className="text-muted-2 mt-2 font-mono text-[9px] leading-relaxed">
-          Workspace: {config.workspaceRoot}
+          Workspace: {workspacePath ?? config.workspaceRoot}
         </p>
       </div>
     </div>

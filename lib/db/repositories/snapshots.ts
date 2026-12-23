@@ -17,8 +17,15 @@ export function addSnapshot(db: DatabaseSync, input: AddSnapshotInput): Snapshot
   if (ownTransaction) db.exec('BEGIN IMMEDIATE');
   try {
     db.prepare(
-      'INSERT INTO snapshots (id, session_id, message_id, files_json, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).run(id, input.sessionId, input.messageId, JSON.stringify(input.files), timestamp);
+      'INSERT INTO snapshots (id, session_id, message_id, files_json, workspace_path, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(
+      id,
+      input.sessionId,
+      input.messageId,
+      JSON.stringify(input.files),
+      input.workspacePath ?? null,
+      timestamp,
+    );
 
     const stale = db
       .prepare(
@@ -45,6 +52,7 @@ export function addSnapshot(db: DatabaseSync, input: AddSnapshotInput): Snapshot
     sessionId: input.sessionId,
     messageId: input.messageId,
     files: input.files,
+    workspacePath: input.workspacePath ?? null,
     createdAt: timestamp,
   };
 }

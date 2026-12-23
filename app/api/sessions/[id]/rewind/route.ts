@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
-import { isSessionRunning } from '@/lib/agent/session-runner';
+import { isSessionRunning, isWorkspaceRunning } from '@/lib/agent/session-runner';
 import { restoreSnapshotFiles } from '@/lib/agent/snapshots';
 import { getStore } from '@/lib/db';
-import { getWorkspacePath } from '@/lib/workspace';
+import { resolveWorkspaceForSession, snapshotBoundWorkspace } from '@/lib/session-workspace';
 import { fitSessionResponse, sessionWrapperOverheadBytes } from '@/lib/session-response';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
+import { sameWorkspacePath } from '@/lib/workspace';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -23,7 +24,12 @@ const schema = z.object({
  * message boundary. File restore replays every snapshot recorded after the
  * anchor message in reverse order, so the workspace lands exactly in its
  * pre-anchor state (capped files are reported as skipped, never guessed).
+ * Both guards run before any write: a sibling run in the same workspace
+ * blocks the restore, and every snapshot must have been captured in the
+ * folder the session resolves to today (a project folder move must not
+ * replay the old folder's files into the new one).
  */
+
 export async function POST(req: Request, context: RouteContext) {
   const guard = assertSameOrigin(req);
   if (guard) return guard;
@@ -52,10 +58,31 @@ export async function POST(req: Request, context: RouteContext) {
   const skipped: string[] = [];
 
   if (wantsCode) {
+    let workspacePath: string;
+    try {
+      workspacePath = resolveWorkspaceForSession(store, session);
+    } catch (error) {
+      return apiError(error instanceof Error ? error.message : 'Workspace unavailable.', 400);
+    }
+    if (isWorkspaceRunning(workspacePath, id)) {
+      return apiError(
+        'Another session is running in this workspace. Stop that run before rewinding files.',
+        409,
+      );
+    }
     const snapshots = store.listSnapshotsAfter(id, parsed.data.messageId);
+    for (const snapshot of snapshots) {
+      const bound = snapshotBoundWorkspace(snapshot.workspacePath, session);
+      if (bound === null || !sameWorkspacePath(bound, workspacePath)) {
+        return apiError(
+          'These snapshots were captured in a different workspace folder. Rewinding files would restore them into the wrong folder, so nothing was changed.',
+          409,
+        );
+      }
+    }
     // Replay in reverse so the oldest before-state wins.
     for (const snapshot of snapshots.reverse()) {
-      const report = restoreSnapshotFiles(getWorkspacePath(id), snapshot.files);
+      const report = restoreSnapshotFiles(workspacePath, snapshot.files);
       restored += report.restored;
       removedFiles += report.removed;
       skipped.push(...report.skipped);

@@ -29,7 +29,25 @@ describe('snapshots', () => {
         { path: 'created.ts', existed: false, content: null },
       ],
     });
+    expect(record.workspacePath).toBeNull();
+    expect(store.listSnapshots(session.id)[0]!.workspacePath).toBeNull();
     void user;
+    store.close();
+  });
+
+  it('round-trips the workspace a snapshot was captured in', () => {
+    const store = createStore();
+    const session = store.createSession();
+    const message = store.appendMessage(session.id, 'assistant', 'done');
+    const record = store.addSnapshot({
+      sessionId: session.id,
+      messageId: message.id,
+      files: [{ path: 'a.txt', existed: true, content: 'before' }],
+      workspacePath: '/tmp/some-project',
+    });
+    expect(record.workspacePath).toBe('/tmp/some-project');
+    expect(store.listSnapshots(session.id)[0]!.workspacePath).toBe('/tmp/some-project');
+    expect(store.listSnapshotsAfter(session.id, message.id)).toEqual([]);
     store.close();
   });
 

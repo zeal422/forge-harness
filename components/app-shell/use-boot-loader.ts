@@ -14,6 +14,7 @@ export function useBootLoader({
   bootAttempt,
   loadSession,
   syncModeToConfig,
+  applyDefaultMode,
   reconcileServerSessions,
   setConfig,
   setProviderId,
@@ -26,6 +27,7 @@ export function useBootLoader({
   bootAttempt: number;
   loadSession: (id: string) => Promise<void>;
   syncModeToConfig: (modes: PermissionMode[]) => void;
+  applyDefaultMode: (mode: PermissionMode) => void;
   reconcileServerSessions: (
     serverSessions: SessionSummary[],
     capturedVersions: ReadonlyMap<string, number>,
@@ -49,6 +51,7 @@ export function useBootLoader({
         if (cancelled) return;
         setConfig(appConfig);
         syncModeToConfig(appConfig.permissionModes);
+        if (appConfig.defaultPermissionMode) applyDefaultMode(appConfig.defaultPermissionMode);
         setProviderId(appConfig.defaultProvider);
         setModel(appConfig.defaultModel);
         setSessions(reconcileServerSessions(sessionList.sessions, new Map()));
@@ -79,5 +82,6 @@ export function useBootLoader({
     setSessions,
     reconcileServerSessions,
     syncModeToConfig,
+    applyDefaultMode,
   ]);
 }

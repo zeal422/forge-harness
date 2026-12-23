@@ -9,7 +9,8 @@ import {
   reconcileStaleSessionRun,
 } from '@/lib/agent/session-runner';
 import { getProviderPreset } from '@/lib/providers/registry';
-import { resolveWorkspacesRoot } from '@/lib/workspace';
+import { managedWorkspacePath } from '@/lib/workspace';
+import { isDeletableScratchWorkspace, isManagedWorkspaceReferenced } from '@/lib/session-workspace';
 import { fitSessionResponse } from '@/lib/session-response';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 import { isVercelDeployment } from '@/lib/deploy-target';
@@ -94,7 +95,24 @@ export async function DELETE(req: Request, context: RouteContext) {
   }
   const deleted = getStore().deleteSession(id);
   if (!deleted) return apiError('Session not found', 404);
-  const workspace = `${resolveWorkspacesRoot()}/${id}`;
-  fs.rmSync(workspace, { recursive: true, force: true });
+  // Only a Forge-managed scratch directory is removed, and only when no
+  // project or other session still references that folder. Project sessions
+  // (attached, or detached by unregistering with a folder snapshot) keep
+  // every file on disk: the folder is the user's, never the session's. A
+  // registered project whose folder is this scratch directory keeps it too.
+  const managed = managedWorkspacePath(id);
+  if (
+    isDeletableScratchWorkspace(observed, managed) &&
+    !isManagedWorkspaceReferenced(getStore(), managed, id)
+  ) {
+    try {
+      const stat = fs.lstatSync(managed);
+      if (stat.isDirectory() && !stat.isSymbolicLink()) {
+        fs.rmSync(managed, { recursive: true, force: true });
+      }
+    } catch {
+      // The scratch directory is already gone; deleting the session stands.
+    }
+  }
   return json({ ok: true });
 }

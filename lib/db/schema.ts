@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /** Bump when SCHEMA_SQL or a migration step changes shape; drives pre-migration backups. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -11,6 +11,9 @@ export const SCHEMA_SQL = `
     model TEXT NOT NULL DEFAULT 'glm-4-plus',
     provider_id TEXT NOT NULL DEFAULT 'zai',
     permission_mode TEXT NOT NULL DEFAULT 'default',
+    project_id TEXT,
+    workspace_path TEXT,
+    workspace_kind TEXT NOT NULL DEFAULT 'scratch',
     system_prompt TEXT,
     todos_json TEXT NOT NULL DEFAULT '[]',
     stats_json TEXT NOT NULL DEFAULT '{}',
@@ -60,7 +63,25 @@ export const SCHEMA_SQL = `
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     files_json TEXT NOT NULL DEFAULT '[]',
+    workspace_path TEXT,
     created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL UNIQUE,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS app_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    default_provider_id TEXT,
+    default_model TEXT,
+    default_permission_mode TEXT,
+    last_project_id TEXT,
+    updated_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS oauth_pending (
     state TEXT PRIMARY KEY,
@@ -132,6 +153,33 @@ function rebuildPermissionRulesWithSessionFk(db: DatabaseSync): void {
   }
 }
 
+const SESSION_WORKSPACE_KIND_BACKFILL =
+  "UPDATE sessions SET workspace_kind = 'project' WHERE workspace_kind = 'scratch' " +
+  'AND (project_id IS NOT NULL OR workspace_path IS NOT NULL)';
+
+/**
+ * Runs the `workspace_kind` column addition and its backfill in a single
+ * transaction so an interruption cannot leave the column committed without
+ * its backfill. That backfill is idempotent and also reruns outside the
+ * transaction, which heals databases already interrupted in that state.
+ */
+function execMigrationTransaction(db: DatabaseSync, statements: string[]): void {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const statement of statements) db.exec(statement);
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Preserve the original migration error below.
+      }
+    }
+    throw error;
+  }
+}
+
 /** Creates missing tables and brings pre-provider databases up to date. */
 export function migrate(db: DatabaseSync): void {
   db.exec(SCHEMA_SQL);
@@ -145,6 +193,43 @@ export function migrate(db: DatabaseSync): void {
   if (!columns.some((column) => column.name === 'run_owner')) {
     db.exec('ALTER TABLE sessions ADD COLUMN run_owner TEXT');
   }
+  // Existing sessions stay scratch (both columns stay NULL); only sessions
+  // created against a project carry a project id and a folder snapshot.
+  if (!columns.some((column) => column.name === 'project_id')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN project_id TEXT');
+  }
+  if (!columns.some((column) => column.name === 'workspace_path')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN workspace_path TEXT');
+  }
+  // Workspace ownership must survive unregistering the project: a detached
+  // session whose folder happens to equal workspaces/<id> is still a
+  // project folder and must never be deleted as managed scratch. Existing
+  // rows with a project link or folder snapshot backfill as project rows;
+  // scratch rows keep the default.
+  if (!columns.some((column) => column.name === 'workspace_kind')) {
+    execMigrationTransaction(db, [
+      "ALTER TABLE sessions ADD COLUMN workspace_kind TEXT NOT NULL DEFAULT 'scratch'",
+      SESSION_WORKSPACE_KIND_BACKFILL,
+    ]);
+  } else {
+    db.exec(SESSION_WORKSPACE_KIND_BACKFILL);
+  }
+  // Snapshots bind to the workspace they were captured in so a rewind can
+  // refuse restoring folder A's files after the project moved to folder B.
+  // Legacy rows stay NULL on purpose: the capture folder is unknown, and
+  // assigning the session's current folder would silently turn an unknown
+  // origin into the moved-to folder after a later rerun. Project-owned
+  // unbound snapshots are refused by the rewind guard; scratch rows stay
+  // NULL and derive the managed path at rewind time.
+  const snapshotColumns = db.prepare('PRAGMA table_info(snapshots)').all() as unknown as Array<{
+    name: string;
+  }>;
+  if (!snapshotColumns.some((column) => column.name === 'workspace_path')) {
+    db.exec('ALTER TABLE snapshots ADD COLUMN workspace_path TEXT');
+  }
+  // After the column guards above: the index cannot be created by
+  // SCHEMA_SQL on a pre-v4 table that lacks project_id yet.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);');
   rebuildPermissionRulesWithSessionFk(db);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 }

@@ -7,6 +7,9 @@ export interface SessionRow {
   model: string;
   provider_id: string;
   permission_mode: string;
+  project_id: string | null;
+  workspace_path: string | null;
+  workspace_kind: string | null;
   system_prompt: string | null;
   todos_json: string;
   stats_json: string;
@@ -57,10 +60,31 @@ export interface PermissionRuleRow {
   created_at: string;
 }
 
+export interface ProjectRow {
+  id: string;
+  name: string;
+  path: string;
+  pinned: number;
+  archived: number;
+  session_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AppSettingsRow {
+  id: number;
+  default_provider_id: string | null;
+  default_model: string | null;
+  default_permission_mode: string | null;
+  last_project_id: string | null;
+  updated_at: string;
+}
+
 export interface SnapshotRow {
   id: string;
   session_id: string;
   message_id: string;
   files_json: string;
+  workspace_path: string | null;
   created_at: string;
 }

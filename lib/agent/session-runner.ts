@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { loadForgeConfig } from '../config';
 import { getStore, resolveDataDir, type HarnessStore } from '../db';
 import type { PermissionMode } from '../types';
-import { getWorkspacePath } from '../workspace';
+import { resolveWorkspaceForSession } from '../session-workspace';
 import { errorMessage } from '../utils';
 import { collectPermissionRules } from './permissions';
 import type { LLMClient } from './types';
@@ -67,12 +67,12 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
 
   // Resolve workspace and data directories before taking any reservation
   // or claim, so a failure here leaves nothing to release.
-  const workspace = options.workspace ?? getWorkspacePath(options.sessionId);
+  const workspace = options.workspace ?? resolveWorkspaceForSession(store, session);
   const dataDir = options.dataDir ?? resolveDataDir();
 
   const registry = getRunRegistry();
   const runId = randomUUID();
-  const run = registry.start(options.sessionId, runId);
+  const run = registry.start(options.sessionId, runId, workspace);
   // Atomic persisted claim before any run effect beyond the local registry
   // reservation (one process per database file, see docs/development.md).
   let claimed: boolean;
@@ -386,6 +386,14 @@ export function abortSessionRun(sessionId: string, runId?: string): boolean {
 
 export function isSessionRunning(sessionId: string): boolean {
   return getRunRegistry().isRunning(sessionId);
+}
+
+/**
+ * True when a run of another session is writing to the same workspace, so a
+ * rewind of this session cannot restore files underneath a live sibling run.
+ */
+export function isWorkspaceRunning(workspace: string, excludeSessionId?: string): boolean {
+  return getRunRegistry().isWorkspaceInUse(workspace, excludeSessionId);
 }
 
 export function queueSessionMessage(sessionId: string, content: string): boolean {

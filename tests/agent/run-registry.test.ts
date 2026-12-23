@@ -41,12 +41,23 @@ describe('RunRegistry', () => {
 
     const second = registry.requestApproval(
       's1',
-      approval('c2', 'edit_file'),
+      approval('c2', 'web_search'),
       new AbortController().signal,
     );
     registry.resolveApproval('s1', 'c2', 'int-c2', 'allow', true);
     await expect(second).resolves.toEqual({ decision: 'allow' });
-    expect(run.allowedTools.has('edit_file')).toBe(true);
+    // Tools with no scoped specifier still remember the bare tool.
+    expect(run.allowedTools.has('web_search')).toBe(true);
+
+    // A scoped tool whose proposal failed must not widen to the bare tool.
+    const third = registry.requestApproval(
+      's1',
+      approval('c3', 'edit_file'),
+      new AbortController().signal,
+    );
+    registry.resolveApproval('s1', 'c3', 'int-c3', 'allow', true);
+    await expect(third).resolves.toEqual({ decision: 'allow' });
+    expect(run.allowedTools.has('edit_file')).toBe(false);
   });
 
   it('resolves deny decisions and unknown calls', async () => {

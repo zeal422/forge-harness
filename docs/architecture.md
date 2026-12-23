@@ -6,7 +6,7 @@
 Browser (Next.js App Router, React 19)
   ├── chat timeline + composer + tool cards + approvals + questions
   ├── workspace file tree / code preview / todo tracker / run stats
-  ├── providers modal (BYOK keys, OAuth, connection tests)
+  ├── settings window (providers, model and mode defaults, projects, runtime)
   └── fetch SSE ───────────────┐
                                ▼
 Next.js proxy (FORGE_ACCESS_TOKEN gate when configured; loopback-only when unset)
@@ -25,6 +25,10 @@ Next.js API routes (port 3000)
   ├── /api/providers/:id/credentials store / delete a BYOK key
   ├── /api/providers/:id/test        live connection test
   ├── /api/providers/:id/oauth/*     OAuth start + callback (PKCE)
+  ├── /api/settings                  persisted defaults (GET/PATCH, strict validation)
+  ├── /api/projects                  project folders: list, add, rename, pin, archive,
+  │                                  change folder, unregister (metadata only)
+  ├── /api/projects/browse           server-side subdirectory listing for the picker
   └── /api/config, /api/health
                                │
                                ▼
@@ -123,25 +127,27 @@ The shell re-syncs from `GET /api/sessions/:id` after the stream ends (normal co
 
 `lib/db/` (SQLite via `node:sqlite`, one file at `HARNESS_DB`). `store.ts` is a thin facade; domain SQL lives in `repositories/`, schema and migrations in `schema.ts`, and credential payload rotation SQL in `lib/providers/rotation.ts`:
 
-| Table                  | Contents                                                                        |
-| ---------------------- | ------------------------------------------------------------------------------- |
-| `sessions`             | title, status, model, provider id, permission mode, system prompt, todos, stats |
-| `messages`             | role, content, meta (usage, model), linked tool calls                           |
-| `tool_calls`           | tool name, args, status, result, diff data, duration, message linkage           |
-| `provider_credentials` | provider credentials, encrypted (AES-256-GCM), one row per provider             |
-| `permission_rules`     | allow/deny rules with session or project scope                                  |
-| `snapshots`            | before-state of files changed while producing a message                         |
-| `oauth_pending`        | in-flight PKCE flows, so a restart does not strand a login                      |
+| Table                  | Contents                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `sessions`             | title, status, model, provider id, permission mode, project id and workspace folder snapshot, system prompt, todos, stats |
+| `projects`             | registered project folders (canonical path unique, pinned/archived flags)                                                 |
+| `app_settings`         | single-row persisted defaults: provider, model, permission mode, last project                                             |
+| `messages`             | role, content, meta (usage, model), linked tool calls                                                                     |
+| `tool_calls`           | tool name, args, status, result, diff data, duration, message linkage                                                     |
+| `provider_credentials` | provider credentials, encrypted (AES-256-GCM), one row per provider                                                       |
+| `permission_rules`     | allow/deny rules with session or project scope                                                                            |
+| `snapshots`            | before-state of files changed while producing a message                                                                   |
+| `oauth_pending`        | in-flight PKCE flows, so a restart does not strand a login                                                                |
 
 Sessions get an `updated_at` bump on every write; the sidebar sorts on it. On boot, `cleanupStale()` marks runs and tool calls that were left `running` by a previous process as `interrupted`, so a crash never leaves phantom active runs.
 
 The schema lives in `schema.ts`, row mapping in `mappers.ts`, and cross-table transactions in `repositories/compaction.ts` and `repositories/rewind.ts`.
 
-Workspaces live under `HARNESS_WORKSPACES/<sessionId>/`. Every file tool resolves paths inside the session workspace and rejects `..` and symlink escapes (see [permissions](./permissions.md)).
+Scratch sessions keep workspaces under `HARNESS_WORKSPACES/<sessionId>/`. Sessions attached to a project run directly in the project folder: `resolveWorkspaceForSession` (`lib/session-workspace.ts`) wraps `resolveSessionWorkspace` (`lib/workspace.ts`), the one resolution path for the runner, compaction, workspace routes, rewind, and approvals, and it prefers the project's current folder, then the session's detached folder snapshot (kept when a project is unregistered), then the managed scratch directory, returned in canonical realpath form for scratch sessions so snapshot binding compares real folders across symlinked ancestors. Every file tool resolves paths inside the resolved workspace and rejects `..` and symlink escapes (see [permissions](./permissions.md) and [projects](./projects.md)). Session delete removes only a managed scratch directory; project folders are never deleted by Forge.
 
 ## Run transparency
 
-Run statistics live in `sessions.stats_json` (`RunStats`, `lib/types.ts`): token counters, tool-call count, turns, total runtime and accumulated cost accumulate across runs; `providerId` and `model` describe the most recent run and are replaced on each new run. The loop only merges usage the provider actually reported — a provider without usage reporting leaves the counters at zero, and the run panel shows "not reported" instead of inventing a number. Per-tool timing comes from the `tool_calls` rows (`duration_ms`, `status`); the run panel rolls them up per tool name and the transcript shows the same duration and status on each tool card. All of it is read from the store on render, so a page reload shows the same numbers.
+Run statistics live in `sessions.stats_json` (`RunStats`, `lib/types.ts`): token counters, tool-call count, turns, total runtime and accumulated cost accumulate across runs; `providerId` and `model` describe the most recent run and are replaced on each new run. The loop only merges usage the provider actually reported. A provider without usage reporting leaves the counters at zero, and the run panel shows "not reported" instead of inventing a number. Per-tool timing comes from the `tool_calls` rows (`duration_ms`, `status`); the run panel rolls them up per tool name and the transcript shows the same duration and status on each tool card. All of it is read from the store on render, so a page reload shows the same numbers.
 
 The composer shows a context meter: a rough estimate of the next run's context (persisted transcript + system prompt, ~4 characters per token via `estimateCharsToTokens`) against the model's documented window (`contextWindow` in the provider presets; absent for models without a published limit, and the meter then says "limit unknown"). When compaction has run, its persisted summary message renders as an expandable "Compacted context" card in the transcript.
 

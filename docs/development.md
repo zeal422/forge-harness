@@ -38,6 +38,10 @@ Reading code is inspection, not verification. A review report is not complete un
 
 If no tests or probes were run, say "static inspection only, not executed" and attach no merge verdict. An interrupted pass is incomplete, not zero findings. A reviewer or orchestrator must not present an agent report as verified unless the transcript shows the executed commands and their results.
 
+## Repo-local workflow skills
+
+`AGENTS.md` points to plain Markdown workflow files under `skills/` (`team-workflow` and `release-prep`). An agent that reads `AGENTS.md` reads the matching file directly when the user explicitly asks for that workflow. Both files require user confirmation of the proposed workflow before any repository inspection, delegation, or edits. They need no provider-specific config or loader.
+
 ## Platform notes
 
 Workspace file preview proves containment from the opened file descriptor via `/proc/self/fd`, which exists on Linux. On macOS and Windows the preview route refuses every read with a 400 by design (fail closed); chat, tools and the rest of the UI are unaffected.

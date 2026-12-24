@@ -32,6 +32,13 @@ This project pins Next.js 16.5.1 in `package.json`. Some Next.js conventions cha
 - Clean up temp probes, mutation copies, and scratch files you create, leave ports 3000 and 3100 free when they are not occupied by user-owned servers, leave user-owned servers running, and keep `PLAN.md` absent.
 - In agent-written replies, docs, commit messages, and code comments, do not use em dashes. Use a period or comma instead. Use straight quotes, sentence-case headings, and plain words over AI vocabulary.
 
+## Repo-local workflow skills
+
+- Use `skills/team-workflow/SKILL.md` when the user explicitly asks for the team workflow, orchestrated review or verification, or implementer and reviewer roles.
+- Use `skills/release-prep/SKILL.md` for explicit release, version bump, changelog, commit-message, or release-notes work.
+- Both skills require the user to confirm the proposed workflow before repository inspection, delegation, or edits. Never auto-start the workflow or spawn agents without explicit permission.
+- Follow each skill's approval gates and reporting contract. This file remains authoritative when rules overlap.
+
 ## Verification claims
 
 - Inspection is not verification. Do not call a review, pass, or fix "verified", "complete", "clean", "safe to merge", or "high confidence" unless you list the commands actually run and their results. Reading files is static inspection and must be labeled as not executed.

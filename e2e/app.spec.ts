@@ -213,7 +213,7 @@ test('shows workspace and run panels', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Run', exact: true })).toBeVisible();
   // The run tab needs a session; create one so this test does not depend on
   // whichever test happened to run before it.
-  await page.getByRole('button', { name: 'New session' }).first().click();
+  await clickNewSession(page);
   await page.getByRole('button', { name: 'Run', exact: true }).click();
   await expect(page.getByText('session settings')).toBeVisible({ timeout: 15_000 });
 });

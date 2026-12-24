@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { MOCK_PROVIDERS, mockSettingsServer } from './settings-mock';
+import { selectSidebarProjectFilter } from './new-session';
 
 async function openSettings(page: Page): Promise<Page> {
   await page.goto('/');
@@ -247,11 +248,11 @@ test.describe.serial('settings window races', () => {
       await page.goto('/');
       await expect(page.getByText('FORGE').first()).toBeVisible();
       await settingsStarted;
-      await page.getByLabel('Filter by project').selectOption('p-beta');
+      await selectSidebarProjectFilter(page, 'Beta');
       releaseSettings();
       await settingsFulfilled;
       await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
-      await page.getByLabel('Filter by project').selectOption('all');
+      await selectSidebarProjectFilter(page, 'All projects');
       await page.locator('button:has-text("New session")').first().click();
       const picker = page.getByRole('dialog', { name: /choose a project/i });
       await expect(picker).toBeVisible();
@@ -329,7 +330,9 @@ test.describe.serial('settings window races', () => {
       await expect(page.getByText('FORGE').first()).toBeVisible();
       await settingsStarted;
       const filter = page.getByLabel('Filter by project');
-      await expect(filter.locator('option', { hasText: 'Alpha' })).toHaveCount(1);
+      await filter.click();
+      await expect(page.getByRole('option', { name: 'Alpha', exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
       await page.locator('button:has-text("New session")').first().click();
       const picker = page.getByRole('dialog', { name: /choose a project/i });
       await expect(picker).toBeVisible();
@@ -364,7 +367,7 @@ test.describe.serial('settings window races', () => {
     });
     await page.goto('/');
     await expect(page.getByText('FORGE').first()).toBeVisible();
-    await page.getByLabel('Filter by project').selectOption('p-alpha');
+    await selectSidebarProjectFilter(page, 'Alpha');
     const composer = page.locator('[data-testid="composer-input"]');
     await composer.fill('hello project');
     await composer.press('Enter');
@@ -696,5 +699,50 @@ test.describe.serial('settings window races', () => {
     await input.fill('/second');
     await expect(picker.locator('p[title="/first"]')).toBeVisible();
     expect(requestedPaths.filter((requested) => requested === '/second')).toEqual([]);
+  });
+
+  test('a Scratch sidebar filter preselects scratch in the picker over the last used project', async ({
+    page,
+  }) => {
+    await mockSettingsServer(page, {
+      initialProjects: [
+        {
+          id: 'p-alpha',
+          name: 'Alpha',
+          path: '/tmp/alpha',
+          pinned: false,
+          archived: false,
+          sessionCount: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          id: 'p-beta',
+          name: 'Beta',
+          path: '/tmp/beta',
+          pinned: false,
+          archived: false,
+          sessionCount: 0,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      lastProjectId: 'p-beta',
+      includeSourceSession: false,
+    });
+    await page.goto('/');
+    await expect(page.getByText('FORGE').first()).toBeVisible();
+    await selectSidebarProjectFilter(page, 'Scratch / no project');
+    await page.locator('button:has-text("New session")').first().click();
+    const picker = page.getByRole('dialog', { name: /choose a project/i });
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('radio', { name: /No project \(scratch\)/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect(picker.getByRole('radio', { name: /Beta/ })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
   });
 });

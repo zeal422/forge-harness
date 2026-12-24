@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.7] - 2026-12-24
+
+### Fixed
+
+- The sidebar project filter now uses the shared Select component, so its dark menu, lime selected row, checkmark, keyboard and Escape behavior, focus ring, and viewport placement match the composer and run panel controls instead of the browser native dropdown. New session now always opens the project chooser when project folders are enabled, including with zero registered projects and under a project or Scratch sidebar filter (hosted deployments without project folders keep direct scratch creation). The sidebar filter preselects the matching project or scratch; under All projects the last used project is preselected when it is still an active project, otherwise the first active project, or scratch when no active projects exist. A late last-project restore and a late-arriving project list both update an untouched picker to that selection, while explicit picks and filter preselections always win.
+
 ## [0.2.6] - 2026-12-23
 
 ### Added

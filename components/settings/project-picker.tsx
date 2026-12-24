@@ -12,19 +12,26 @@ const inputClass =
   'border-line-strong text-fg focus:border-lime/50 h-8 w-full rounded-md border bg-[#0a0e13] px-2.5 text-xs focus:outline-none';
 
 /**
- * New-session project picker shown when projects exist and the sidebar is
- * not filtered to one. Picking a project creates the session in its folder;
- * the scratch option keeps the managed-workspace behavior from before. Adding a
- * folder registers the project first, then starts the session inside it.
+ * New-session project chooser, opened on every New session when project
+ * folders are enabled (including with zero registered projects). Picking a
+ * project creates the session in its folder; the scratch option keeps the
+ * managed-workspace behavior from before. Adding a folder registers the
+ * project first, then starts the session inside it. An optional
+ * preferredProjectId preselects from the sidebar filter (a project id, or
+ * null for scratch); without it the last used project, then the first
+ * active project, then scratch is selected.
  */
 export function ProjectPicker({
   projects,
+  preferredProjectId,
   lastProjectId,
   projectsEnabled,
   onConfirm,
   onCancel,
 }: {
   projects: ProjectRecord[];
+  /** Sidebar-filter preselection: a project id, null for scratch, or undefined for the last-used default. */
+  preferredProjectId?: string | null;
   lastProjectId: string | null;
   projectsEnabled: boolean;
   onConfirm: (projectId: string | null, created?: ProjectRecord) => void;
@@ -33,8 +40,13 @@ export function ProjectPicker({
   const active = projects.filter((project) => !project.archived);
   const initial =
     active.find((project) => project.id === lastProjectId)?.id ?? active[0]?.id ?? null;
-  const [selected, setSelected] = useState<string | null>(initial);
-  const [userPicked, setUserPicked] = useState(false);
+  const hasPreferred = preferredProjectId !== undefined;
+  const [selected, setSelected] = useState<string | null>(
+    hasPreferred ? preferredProjectId : initial,
+  );
+  // A filter preselection counts as explicit for the late-restore rule:
+  // only an untouched All-projects picker accepts a restored last project.
+  const [userPicked, setUserPicked] = useState(hasPreferred);
   const [prevLastProjectId, setPrevLastProjectId] = useState<string | null>(lastProjectId);
   // A late-restored lastProjectId applies only while the user has not picked
   // anything yet; an explicit project or scratch choice always wins.
@@ -43,6 +55,20 @@ export function ProjectPicker({
     if (!userPicked && lastProjectId) {
       const restored = active.find((project) => project.id === lastProjectId);
       if (restored) setSelected(restored.id);
+    }
+  }
+  // The picker can open before the boot project list lands (it mounts with
+  // zero projects and scratch selected). When the list arrives, an
+  // untouched picker without a filter preselection re-derives its selection
+  // in the usual order; an explicit pick or preselection always wins.
+  const activeKey = active.map((project) => project.id).join('\u0000');
+  const [prevActiveKey, setPrevActiveKey] = useState(activeKey);
+  if (activeKey !== prevActiveKey) {
+    setPrevActiveKey(activeKey);
+    if (!hasPreferred && !userPicked) {
+      setSelected(
+        active.find((project) => project.id === lastProjectId)?.id ?? active[0]?.id ?? null,
+      );
     }
   }
   const pickProject = (id: string | null) => {

@@ -2,6 +2,8 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { selectSidebarProjectFilter } from './new-session';
+import { mockSettingsServer } from './settings-mock';
 interface ProjectBody {
   id: string;
   name: string;
@@ -60,7 +62,9 @@ test.describe.serial('projects', () => {
       await expect(dialog).toBeHidden();
 
       // The sidebar filter lists the project, and New session offers the picker.
-      await expect(page.getByLabel('Filter by project')).toContainText(project.name);
+      await page.getByLabel(/Filter by project/).click();
+      await expect(page.getByRole('option', { name: project.name, exact: true })).toBeVisible();
+      await page.keyboard.press('Escape');
       const createdResponse = page.waitForResponse(
         (response) =>
           response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
@@ -117,7 +121,7 @@ test.describe.serial('projects', () => {
     }
   });
 
-  test('browses folders, adds by walking the tree, and filtered New session skips the picker', async ({
+  test('browses folders, adds by walking the tree, and filtered New session preselects the project in the picker', async ({
     page,
     request,
   }) => {
@@ -156,12 +160,19 @@ test.describe.serial('projects', () => {
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
 
-      await page.getByLabel('Filter by project').selectOption(projectId);
+      await selectSidebarProjectFilter(page, 'Browsed project');
       const createdResponse = page.waitForResponse(
         (response) =>
           response.url().endsWith('/api/sessions') && response.request().method() === 'POST',
       );
       await page.locator('button:has-text("New session")').first().click();
+      const picker = page.getByRole('dialog', { name: /choose a project/i });
+      await expect(picker).toBeVisible();
+      await expect(picker.getByRole('radio', { name: /Browsed project/ })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+      await picker.getByRole('button', { name: 'Start session' }).click();
       const created = (await (await createdResponse).json()) as {
         session: { id: string; projectId: string | null };
       };
@@ -271,12 +282,12 @@ test.describe.serial('projects', () => {
     }
   });
 
-  test('with no projects, New session creates a scratch session directly', async ({
+  test('with no projects, New session opens the picker with scratch preselected', async ({
     page,
     request,
   }) => {
-    // Mock an empty project list: the shared database may hold projects
-    // from parallel specs, which would open the picker instead. The app
+    // Mock an empty project list so the chooser shows only scratch: the
+    // shared database may hold projects from parallel specs. The app
     // requests /api/projects?archived=1, and Playwright globs are anchored
     // including the query string, so match with a regex instead.
     let projectGets = 0;
@@ -296,6 +307,13 @@ test.describe.serial('projects', () => {
     await expect(page.getByText('FORGE').first()).toBeVisible();
     await expect.poll(() => projectGets).toBeGreaterThan(0);
     await page.locator('button:has-text("New session")').first().click();
+    const picker = page.getByRole('dialog', { name: /choose a project/i });
+    await expect(picker).toBeVisible();
+    await expect(picker.getByRole('radio', { name: /No project \(scratch\)/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await picker.getByRole('button', { name: 'Start session' }).click();
     const response = await created;
     expect(response.status()).toBe(201);
     const body = (await response.json()) as {
@@ -382,7 +400,7 @@ test.describe.serial('projects', () => {
       await page.goto('/');
       await expect(page.getByText('FORGE').first()).toBeVisible();
       const filter = page.getByLabel('Filter by project');
-      await filter.selectOption(projectA.id);
+      await selectSidebarProjectFilter(page, projectA.name);
       await openSettings(page);
       let dialog = page.getByRole('dialog', { name: /Settings/ });
       await dialog.getByRole('button', { name: 'Projects', exact: true }).click();
@@ -395,11 +413,11 @@ test.describe.serial('projects', () => {
       projectA = null;
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
-      await expect(filter).toHaveValue('all');
+      await expect(filter).toContainText('All projects');
       const sidebar = page.locator('aside[aria-label="Sessions"]');
       await expect(sidebar.getByText(titleA)).toBeVisible();
 
-      await filter.selectOption(projectB.id);
+      await selectSidebarProjectFilter(page, projectB.name);
       await openSettings(page);
       dialog = page.getByRole('dialog', { name: /Settings/ });
       await dialog.getByRole('button', { name: 'Projects', exact: true }).click();
@@ -410,7 +428,7 @@ test.describe.serial('projects', () => {
       await expect(dialog.getByText(/Project archived/)).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
-      await expect(filter).toHaveValue('all');
+      await expect(filter).toContainText('All projects');
       await expect(sidebar.getByText(titleB)).toBeVisible();
     } finally {
       if (sessionA) await request.delete(`/api/sessions/${sessionA}`).catch(() => undefined);
@@ -454,7 +472,7 @@ test.describe.serial('projects', () => {
       });
       await page.goto('/');
       await expect(page.getByText('FORGE').first()).toBeVisible();
-      await page.getByLabel('Filter by project').selectOption('all');
+      await selectSidebarProjectFilter(page, 'All projects');
       await page.locator('button:has-text("New session")').first().click();
       const picker = page.getByRole('dialog', { name: /choose a project/i });
       await expect(picker).toBeVisible();
@@ -624,6 +642,131 @@ test.describe.serial('projects', () => {
       if (projectB) await removeProject(request, projectB.id);
       fs.rmSync(a.dir, { recursive: true, force: true });
       fs.rmSync(b.dir, { recursive: true, force: true });
+    }
+  });
+  test('a late-arriving project list selects the last used project in an untouched picker', async ({
+    page,
+  }) => {
+    let releaseProjects!: () => void;
+    const projectsGate = new Promise<void>((resolve) => {
+      releaseProjects = resolve;
+    });
+    let markProjectsFulfilled!: () => void;
+    const projectsFulfilled = new Promise<void>((resolve) => {
+      markProjectsFulfilled = resolve;
+    });
+    const alpha = {
+      id: 'p-alpha',
+      name: 'Alpha',
+      path: '/tmp/alpha',
+      pinned: false,
+      archived: false,
+      sessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const beta = { ...alpha, id: 'p-beta', name: 'Beta', path: '/tmp/beta' };
+    await page.addInitScript(() => {
+      window.localStorage.setItem('forge-last-project-id', 'p-beta');
+    });
+    await mockSettingsServer(page, {
+      initialProjects: [alpha, beta],
+      includeSourceSession: false,
+      handle: async ({ route, pathname, method }) => {
+        if (pathname === '/api/projects' && method === 'GET') {
+          await projectsGate;
+          await route.fulfill({ status: 200, json: { projects: [alpha, beta] } });
+          markProjectsFulfilled();
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      await page.goto('/');
+      await expect(page.getByText('FORGE').first()).toBeVisible();
+      await page.locator('button:has-text("New session")').first().click();
+      const picker = page.getByRole('dialog', { name: /choose a project/i });
+      await expect(picker).toBeVisible();
+      // The project list has not landed yet, so scratch starts selected.
+      await expect(picker.getByRole('radio', { name: /No project \(scratch\)/ })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+      releaseProjects();
+      await projectsFulfilled;
+      await expect(picker.getByRole('radio', { name: /Beta/ })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+      await expect(picker.getByRole('radio', { name: /No project \(scratch\)/ })).toHaveAttribute(
+        'aria-checked',
+        'false',
+      );
+    } finally {
+      releaseProjects();
+    }
+  });
+
+  test('a late-arriving project list does not overwrite an explicit scratch pick', async ({
+    page,
+  }) => {
+    let releaseProjects!: () => void;
+    const projectsGate = new Promise<void>((resolve) => {
+      releaseProjects = resolve;
+    });
+    let markProjectsFulfilled!: () => void;
+    const projectsFulfilled = new Promise<void>((resolve) => {
+      markProjectsFulfilled = resolve;
+    });
+    const alpha = {
+      id: 'p-alpha',
+      name: 'Alpha',
+      path: '/tmp/alpha',
+      pinned: false,
+      archived: false,
+      sessionCount: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const beta = { ...alpha, id: 'p-beta', name: 'Beta', path: '/tmp/beta' };
+    await page.addInitScript(() => {
+      window.localStorage.setItem('forge-last-project-id', 'p-beta');
+    });
+    await mockSettingsServer(page, {
+      initialProjects: [alpha, beta],
+      includeSourceSession: false,
+      handle: async ({ route, pathname, method }) => {
+        if (pathname === '/api/projects' && method === 'GET') {
+          await projectsGate;
+          await route.fulfill({ status: 200, json: { projects: [alpha, beta] } });
+          markProjectsFulfilled();
+          return true;
+        }
+        return false;
+      },
+    });
+    try {
+      await page.goto('/');
+      await expect(page.getByText('FORGE').first()).toBeVisible();
+      await page.locator('button:has-text("New session")').first().click();
+      const picker = page.getByRole('dialog', { name: /choose a project/i });
+      await expect(picker).toBeVisible();
+      // Explicitly pick scratch before the project list lands.
+      await picker.getByRole('radio', { name: /No project \(scratch\)/ }).click();
+      releaseProjects();
+      await projectsFulfilled;
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      await expect(picker.getByRole('radio', { name: /Beta/ })).toHaveAttribute(
+        'aria-checked',
+        'false',
+      );
+      await expect(picker.getByRole('radio', { name: /No project \(scratch\)/ })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+    } finally {
+      releaseProjects();
     }
   });
 });

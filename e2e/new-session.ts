@@ -36,3 +36,14 @@ export async function clickNewSession(page: Page): Promise<void> {
     );
   }
 }
+
+/**
+ * Chooses an option in the sidebar project filter, a shared Select whose
+ * trigger is a button and whose options render as listbox rows only while
+ * open. Labels are the visible option text ("All projects", a project
+ * name, or "Scratch / no project").
+ */
+export async function selectSidebarProjectFilter(page: Page, label: string): Promise<void> {
+  await page.getByLabel(/Filter by project/).click();
+  await page.getByRole('option', { name: label, exact: true }).click();
+}

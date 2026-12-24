@@ -10,6 +10,7 @@ import {
   isSessionWorkspaceProtected,
 } from '@/lib/client/workspace-delete';
 import { Button } from './ui';
+import { Select, type SelectOption } from './ui/select';
 
 export const ALL_PROJECTS_FILTER = 'all';
 export const SCRATCH_FILTER = 'scratch';
@@ -155,6 +156,14 @@ export function Sidebar({
     return ordered.sort((a, b) => projectRank(a.key) - projectRank(b.key));
   }, [filtered, projectById, projects]);
 
+  const filterOptions: SelectOption[] = [
+    { value: ALL_PROJECTS_FILTER, label: 'All projects' },
+    { value: SCRATCH_FILTER, label: 'Scratch / no project' },
+    ...projects
+      .filter((project) => !project.archived)
+      .map((project) => ({ value: project.id, label: project.name })),
+  ];
+
   const searching = query.trim() !== '';
   const toggleGroup = (key: string) => {
     setCollapsed((previous) => {
@@ -216,26 +225,14 @@ export function Sidebar({
             className="text-fg placeholder:text-muted-2 w-full bg-transparent text-xs focus:outline-none"
           />
         </label>
-        <label className="sr-only" htmlFor="sidebar-project-filter">
-          Filter by project
-        </label>
-        <select
-          id="sidebar-project-filter"
-          aria-label="Filter by project"
+        <Select
+          ariaLabel="Filter by project"
           value={projectFilter}
-          onChange={(event) => onProjectFilterChange(event.target.value)}
-          className="border-line text-muted focus-visible:ring-lime/60 focus:border-lime/50 mt-2 h-8 w-full rounded-lg border bg-[#0b0f14] px-2 font-mono text-[10px] focus-visible:ring-2 focus-visible:outline-none"
-        >
-          <option value={ALL_PROJECTS_FILTER}>All projects</option>
-          <option value={SCRATCH_FILTER}>Scratch / no project</option>
-          {projects
-            .filter((project) => !project.archived)
-            .map((project) => (
-              <option key={project.id} value={project.id}>
-                {project.name}
-              </option>
-            ))}
-        </select>
+          onChange={onProjectFilterChange}
+          options={filterOptions}
+          className="mt-2"
+          size="md"
+        />
       </div>
 
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto px-2 pb-2">

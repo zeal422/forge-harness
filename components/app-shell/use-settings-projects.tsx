@@ -307,20 +307,28 @@ export function useSettingsProjects({
     void refreshConfig().catch(() => undefined);
   }, [refreshConfig]);
 
+  // New session always opens the chooser (when project folders exist on
+  // this deployment) so the user picks a project, adds one, or takes
+  // scratch; hosted deployments without project folders create directly.
   const requestNewSession = useCallback(() => {
-    const active = projects.filter((project) => !project.archived);
-    if (active.length === 0 || projectFilter === SCRATCH_FILTER) {
+    if (config?.projectsEnabled === false) {
       void handleNewSession(null);
       return;
     }
-    if (projectFilter !== ALL_PROJECTS_FILTER) {
-      void handleNewSession(
-        active.some((project) => project.id === projectFilter) ? projectFilter : null,
-      );
-      return;
-    }
     setPickerOpen(true);
-  }, [projects, projectFilter, handleNewSession]);
+  }, [config?.projectsEnabled, handleNewSession]);
+
+  // A sidebar filter preselects the picker: a specific active project or
+  // scratch. The All-projects filter leaves the picker to its last-used
+  // default, and a defined preselection is explicit enough that a late
+  // last-project restore must not overwrite it.
+  const pickerPreferredProjectId: string | null | undefined =
+    projectFilter === SCRATCH_FILTER
+      ? null
+      : projectFilter !== ALL_PROJECTS_FILTER &&
+          projects.some((project) => project.id === projectFilter && !project.archived)
+        ? projectFilter
+        : undefined;
 
   const confirmNewSession = useCallback(
     async (projectId: string | null, created?: ProjectRecord) => {
@@ -365,6 +373,7 @@ export function useSettingsProjects({
       {pickerOpen && config ? (
         <ProjectPicker
           projects={projects}
+          preferredProjectId={pickerPreferredProjectId}
           lastProjectId={lastProjectId}
           projectsEnabled={config.projectsEnabled !== false}
           onConfirm={confirmNewSession}

@@ -657,11 +657,21 @@ test.describe.serial('settings window', () => {
       await dialog.getByRole('button', { name: 'Projects', exact: true }).click();
       await page.getByLabel('New project folder path').fill('/tmp/mock-shell-race');
       await page.getByRole('button', { name: 'Add project' }).click();
-      await expect(filter.locator('option', { hasText: 'mock-shell-race' })).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await filter.click();
+      await expect(
+        page.getByRole('option', { name: 'mock-shell-race', exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press('Escape');
       releaseFirst();
       await heldFulfilled;
       await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
-      await expect(filter.locator('option', { hasText: 'mock-shell-race' })).toHaveCount(1);
+      await filter.click();
+      await expect(
+        page.getByRole('option', { name: 'mock-shell-race', exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press('Escape');
     } finally {
       releaseFirst();
     }
@@ -721,6 +731,9 @@ test.describe.serial('settings window', () => {
       .poll(() => page.locator('button[aria-label="Delete Source session"]').count())
       .toBe(0);
     await page.locator('button:has-text("New session")').first().click();
+    const picker = page.getByRole('dialog', { name: /choose a project/i });
+    await expect(picker).toBeVisible();
+    await picker.getByRole('button', { name: 'Start session' }).click();
     await expect.poll(() => state.posts.length).toBe(1);
     expect(state.posts[0]).toMatchObject({
       providerId: 'zai',

@@ -179,6 +179,10 @@ test('slash palette filters, navigates, completes, and opens the styled help pan
   await expect(palette).toBeHidden();
   await composer.press('Enter');
   await expect(modeTrigger).toContainText('Plan');
+  // The button label is optimistic; wait for the settled mode toast, which
+  // only fires after the session PATCH and command callback complete, so a
+  // late mode toast cannot replace the unknown-command toast below.
+  await expect(page.getByText('Permission mode: plan')).toBeVisible();
 
   await composer.fill('/foo');
   await page.keyboard.press('Enter');

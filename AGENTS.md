@@ -36,7 +36,7 @@ This project pins Next.js 16.5.1 in `package.json`. Some Next.js conventions cha
 
 - Use `skills/team-workflow/SKILL.md` when the user explicitly asks for the team workflow, orchestrated review or verification, or implementer and reviewer roles.
 - Use `skills/release-prep/SKILL.md` for explicit release, version bump, changelog, commit-message, or release-notes work.
-- Both skills require the user to confirm the proposed workflow before repository inspection, delegation, or edits. Never auto-start the workflow or spawn agents without explicit permission.
+- Reading the matching skill file is the only allowed action before user confirmation. Then stop and ask for confirmation before any command, other file read, edit, message, or delegation. Never auto-start the workflow or spawn agents without explicit permission.
 - Follow each skill's approval gates and reporting contract. This file remains authoritative when rules overlap.
 
 ## Verification claims

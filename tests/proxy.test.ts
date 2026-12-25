@@ -21,6 +21,45 @@ describe('access token proxy', () => {
     }
   });
 
+  it('refuses malformed or empty host headers when no token is configured', () => {
+    delete process.env.FORGE_ACCESS_TOKEN;
+    for (const host of [
+      '[',
+      '[attacker',
+      ':',
+      '',
+      '[::1]x',
+      'localhost/path',
+      'localhost:3000/path',
+      'localhost?x=1',
+      'localhost:3000?x=1',
+      'localhost#frag',
+      'localhost:3000#frag',
+      '[::1]/path',
+      '[::1]?x',
+      '[::1]#frag',
+      'user@localhost:3000',
+      'localhost/',
+      'localhost?',
+      'localhost#',
+      'localhost:3000/',
+      'localhost:3000?',
+      'localhost:3000#',
+      '[::1]/',
+      '[::1]?',
+      '[::1]#',
+      '@localhost',
+      '@localhost:3000',
+      'localhost\\',
+      'localhost:3000\\',
+      '[::1]\\',
+      'local\thost',
+    ]) {
+      const response = proxy(new NextRequest('http://localhost/', { headers: { host } }));
+      expect(response.status, host).toBe(403);
+    }
+  });
+
   it('allows loopback hosts when no token is configured', () => {
     delete process.env.FORGE_ACCESS_TOKEN;
     for (const url of [

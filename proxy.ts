@@ -13,15 +13,34 @@ let warnedNoGate = false;
 export function proxy(req: NextRequest) {
   const expected = process.env.FORGE_ACCESS_TOKEN;
   if (!expected) {
-    const host = req.headers.get('host') ?? '';
-    const hostname = (
-      host
-        ? host.startsWith('[')
-          ? host.slice(0, host.indexOf(']') + 1)
-          : (host.split(':')[0] ?? '')
-        : req.nextUrl.hostname
-    ).toLowerCase();
-    if (hostname && !['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname)) {
+    const host = req.headers.get('host');
+    let hostname: string;
+    if (host !== null) {
+      // Parse the whole header as one host with an optional port. Slicing
+      // at a missing bracket used to yield an empty hostname, which then
+      // skipped the loopback check entirely. URL normalization strips
+      // empty trailing delimiters, so reject them in the raw header first.
+      try {
+        if (/[/?#@\\\u0000-\u001F\u007F]/.test(host)) {
+          throw new Error('delimiters in host header');
+        }
+        const parsed = new URL(`http://${host}`);
+        hostname =
+          !parsed.hostname ||
+          parsed.username ||
+          parsed.password ||
+          parsed.pathname !== '/' ||
+          parsed.search ||
+          parsed.hash
+            ? ''
+            : parsed.hostname.toLowerCase();
+      } catch {
+        hostname = '';
+      }
+    } else {
+      hostname = req.nextUrl.hostname.toLowerCase();
+    }
+    if (!hostname || !['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostname)) {
       return NextResponse.json(
         {
           error:

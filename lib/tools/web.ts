@@ -258,7 +258,16 @@ async function fetchPublicPage(
       throw new Error(`HTTP ${response.status}`);
     }
     const contentType = response.headers.get('content-type') ?? '';
-    if (contentType && !/(text\/|application\/(xhtml\+xml|json|xml))/.test(contentType)) {
+    const mediaType = (contentType.split(';')[0] as string).trim().toLowerCase();
+    const supportedMediaType =
+      (mediaType.startsWith('text/') && mediaType.length > 'text/'.length) ||
+      mediaType === 'application/xhtml+xml' ||
+      mediaType === 'application/json' ||
+      mediaType === 'application/json-patch+json' ||
+      mediaType === 'application/xml' ||
+      mediaType === 'application/xml-dtd';
+    if (contentType && !supportedMediaType) {
+      response.cancel();
       throw new ToolInputError(`Unsupported content type: ${contentType}`);
     }
     return { html: await readBodyCapped(response.body, MAX_FETCH_BYTES), finalUrl: current };

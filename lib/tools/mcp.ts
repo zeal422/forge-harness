@@ -61,6 +61,7 @@ export class McpClient {
     { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
   >();
   private closed = false;
+  private readonly requestTimeoutMs: number;
   readonly serverError: () => string;
 
   constructor(
@@ -71,7 +72,7 @@ export class McpClient {
       cwd: process.cwd(),
     },
   ) {
-    const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.process = spawn(command, args, {
       cwd: options.cwd,
       env: { ...buildEnvironment(), ...env },
@@ -107,8 +108,6 @@ export class McpClient {
       if (options.signal.aborted) this.dispose();
       else options.signal.addEventListener('abort', onAbort, { once: true });
     }
-
-    void timeoutMs;
   }
 
   private onData(chunk: string): void {
@@ -187,7 +186,7 @@ export class McpClient {
     });
   }
 
-  async initialize(requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<void> {
+  async initialize(requestTimeoutMs = this.requestTimeoutMs): Promise<void> {
     const result = (await this.request(
       'initialize',
       { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO },
@@ -199,7 +198,7 @@ export class McpClient {
     }
   }
 
-  async listTools(requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<McpToolInfo[]> {
+  async listTools(requestTimeoutMs = this.requestTimeoutMs): Promise<McpToolInfo[]> {
     const result = (await this.request('tools/list', {}, requestTimeoutMs)) as {
       tools?: McpToolInfo[];
     } | null;
@@ -214,7 +213,7 @@ export class McpClient {
   async callTool(
     name: string,
     args: Record<string, unknown>,
-    requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    requestTimeoutMs = this.requestTimeoutMs,
   ): Promise<{ text: string; isError: boolean }> {
     const result = (await this.request(
       'tools/call',
@@ -284,7 +283,6 @@ export async function createMcpToolset(
       client = new McpClient(config.command, config.args ?? [], config.env ?? {}, {
         cwd: options.workspace,
         signal: options.signal,
-        requestTimeoutMs: MCP_CONNECT_TIMEOUT_MS,
       });
       await client.initialize(MCP_CONNECT_TIMEOUT_MS);
       const listed = await client.listTools(MCP_CONNECT_TIMEOUT_MS);

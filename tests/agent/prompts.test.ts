@@ -1,5 +1,5 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,8 +44,8 @@ describe('collectGitInfo', () => {
     const info = collectGitInfo(repo);
     expect(info.isRepo).toBe(true);
     expect(info.branch).toBeTruthy();
-    expect(info.status.some((line) => line.includes('dirty.txt'))).toBe(true);
-    expect(info.recentCommits[0]).toContain('first commit');
+    expect(info.status?.some((line) => line.includes('dirty.txt'))).toBe(true);
+    expect(info.recentCommits?.[0]).toContain('first commit');
   });
 
   it('renders empty status and commit lists for a clean repo', () => {
@@ -68,7 +68,7 @@ describe('collectGitInfo', () => {
 
     const info = collectGitInfo(clean);
     expect(info.status).toEqual([]);
-    expect(info.recentCommits[0]).toContain('init');
+    expect(info.recentCommits?.[0]).toContain('init');
 
     const prompt = buildSystemPrompt({
       workspace: clean,
@@ -117,6 +117,82 @@ describe('collectGitInfo', () => {
       expect(recorded).toContain('GIT_TERMINAL_PROMPT=0');
       expect(recorded).not.toContain('SECRET_TOKEN');
       expect(recorded).not.toContain('git-host-secret-value');
+    } finally {
+      fs.rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
+  it('marks status unavailable when git status fails but log succeeds', () => {
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge git shim-'));
+    const script = [
+      '#!/bin/sh',
+      'case "$1" in',
+      "  rev-parse) printf 'main\\n' ;;",
+      '  status) exit 3 ;;',
+      "  log) printf 'abc123 first commit\\n' ;;",
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(shimDir, 'git'), script);
+    fs.chmodSync(path.join(shimDir, 'git'), 0o755);
+    try {
+      const info = collectGitInfo(shimDir, {
+        PATH: `${shimDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        HOME: os.homedir(),
+      });
+      expect(info.isRepo).toBe(true);
+      expect(info.branch).toBe('main');
+      expect(info.status).toBeNull();
+      expect(info.recentCommits).toEqual(['abc123 first commit']);
+      const prompt = buildSystemPrompt({
+        workspace: shimDir,
+        mode: 'auto',
+        todos: [],
+        model: 'm',
+        toolIndex: '',
+        git: info,
+      });
+      expect(prompt).toContain('(unavailable)');
+      expect(prompt).not.toContain('(clean)');
+    } finally {
+      fs.rmSync(shimDir, { recursive: true, force: true });
+    }
+  });
+
+  it('marks commits unavailable when git log fails but status succeeds', () => {
+    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge git shim-'));
+    const script = [
+      '#!/bin/sh',
+      'case "$1" in',
+      "  rev-parse) printf 'main\\n' ;;",
+      "  status) printf ' M dirty.txt\\n' ;;",
+      '  log) exit 4 ;;',
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(shimDir, 'git'), script);
+    fs.chmodSync(path.join(shimDir, 'git'), 0o755);
+    try {
+      const info = collectGitInfo(shimDir, {
+        PATH: `${shimDir}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        HOME: os.homedir(),
+      });
+      expect(info.isRepo).toBe(true);
+      expect(info.branch).toBe('main');
+      expect(info.status).toEqual(['M dirty.txt']);
+      expect(info.recentCommits).toBeNull();
+      const prompt = buildSystemPrompt({
+        workspace: shimDir,
+        mode: 'auto',
+        todos: [],
+        model: 'm',
+        toolIndex: '',
+        git: info,
+      });
+      expect(prompt).toContain('(unavailable)');
+      expect(prompt).not.toContain('(none)');
     } finally {
       fs.rmSync(shimDir, { recursive: true, force: true });
     }
@@ -338,6 +414,233 @@ describe('collectProjectInstructions', () => {
     const instructions = collectProjectInstructions(workspace)!;
     expect(instructions.lessons?.truncated).toBe(true);
     expect(instructions.lessons?.content).toContain('boundary-line');
+  });
+
+  it('never requests reads above the cap or whole-file reads across the size matrix', () => {
+    const readSpy = vi.spyOn(fs, 'readSync');
+    const wholeFileSpy = vi.spyOn(fs, 'readFileSync');
+    try {
+      for (const size of [
+        MAX_INSTRUCTION_BYTES - 1,
+        MAX_INSTRUCTION_BYTES,
+        MAX_INSTRUCTION_BYTES + 1,
+        40_000,
+      ]) {
+        fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'a'.repeat(size));
+        readSpy.mockClear();
+        wholeFileSpy.mockClear();
+        const instructions = collectProjectInstructions(workspace)!;
+        expect(instructions.truncated, `size ${size}`).toBe(size > MAX_INSTRUCTION_BYTES);
+        for (const call of readSpy.mock.calls as unknown as Array<unknown[]>) {
+          expect(call[3] as number, `size ${size}`).toBeLessThanOrEqual(MAX_INSTRUCTION_BYTES);
+        }
+        expect(wholeFileSpy).not.toHaveBeenCalled();
+      }
+      for (const size of [
+        MAX_LESSONS_BYTES - 1,
+        MAX_LESSONS_BYTES,
+        MAX_LESSONS_BYTES + 1,
+        40_000,
+      ]) {
+        fs.rmSync(path.join(workspace, 'AGENTS.md'), { force: true });
+        const body = `head\n${'b'.repeat(size)}\n## tail-end`;
+        fs.writeFileSync(path.join(workspace, 'LESSONS.md'), body);
+        readSpy.mockClear();
+        wholeFileSpy.mockClear();
+        const instructions = collectProjectInstructions(workspace)!;
+        expect(instructions.lessons?.truncated, `size ${size}`).toBe(
+          Buffer.byteLength(body, 'utf8') > MAX_LESSONS_BYTES,
+        );
+        for (const call of readSpy.mock.calls as unknown as Array<unknown[]>) {
+          expect(call[3] as number, `size ${size}`).toBeLessThanOrEqual(MAX_LESSONS_BYTES);
+        }
+        expect(wholeFileSpy).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('takes the truncation path when the file grows after the size check', () => {
+    const file = path.join(workspace, 'AGENTS.md');
+    fs.writeFileSync(file, 'a'.repeat(100));
+    const realFstat = fs.fstatSync;
+    const fstatSpy = vi.spyOn(fs, 'fstatSync').mockImplementationOnce(((fd: number) => {
+      const stat = realFstat.call(fs, fd);
+      fs.appendFileSync(file, 'b'.repeat(MAX_INSTRUCTION_BYTES));
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.truncated).toBe(true);
+      expect(Buffer.byteLength(instructions.content, 'utf8')).toBeLessThanOrEqual(
+        MAX_INSTRUCTION_BYTES,
+      );
+      const readSpy = vi.mocked(fs.readSync);
+      void readSpy;
+      void fstatSpy;
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('includes appends after the size check in the lessons tail', () => {
+    const file = path.join(workspace, 'LESSONS.md');
+    fs.writeFileSync(file, `start\n${'c'.repeat(9_000)}`);
+    const realFstat = fs.fstatSync;
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce(((fd: number) => {
+      const stat = realFstat.call(fs, fd);
+      fs.appendFileSync(file, '\n## appended-tail-marker');
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.lessons?.content).toContain('appended-tail-marker');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('returns the shrunk content when the lessons file shrinks after the size check', () => {
+    const file = path.join(workspace, 'LESSONS.md');
+    fs.writeFileSync(file, `start\n${'d'.repeat(9_000)}`);
+    const realFstat = fs.fstatSync;
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce(((fd: number) => {
+      const stat = realFstat.call(fs, fd);
+      fs.writeFileSync(file, 'small tail content');
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.lessons?.truncated).toBe(false);
+      expect(instructions.lessons?.content).toBe('small tail content');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('returns null without blocking when the instruction file is a FIFO', (ctx) => {
+    try {
+      execFileSync('mkfifo', [path.join(workspace, 'AGENTS.md')]);
+    } catch {
+      ctx.skip('mkfifo is not available on this platform.');
+    }
+    expect(collectProjectInstructions(workspace)).toBeNull();
+  });
+
+  it('reads from the opened descriptor after the path is replaced', () => {
+    const file = path.join(workspace, 'AGENTS.md');
+    fs.writeFileSync(file, 'original descriptor content');
+    const replacement = path.join(workspace, 'replacement.txt');
+    fs.writeFileSync(replacement, 'replaced path content');
+    const realFstat = fs.fstatSync;
+    const readSpy = vi.spyOn(fs, 'readSync');
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce(((fd: number) => {
+      const stat = realFstat.call(fs, fd);
+      // Swap the path to a different inode after the descriptor is open:
+      // bounded reads must still come from the original descriptor.
+      fs.renameSync(replacement, file);
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.content).toBe('original descriptor content');
+      expect(instructions.truncated).toBe(false);
+      for (const call of readSpy.mock.calls as unknown as Array<unknown[]>) {
+        expect(call[3] as number).toBeLessThanOrEqual(MAX_INSTRUCTION_BYTES);
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('returns the shrunk head content untruncated when AGENTS.md shrinks after the size check', () => {
+    const file = path.join(workspace, 'AGENTS.md');
+    fs.writeFileSync(file, 'a'.repeat(MAX_INSTRUCTION_BYTES + 100));
+    const realFstat = fs.fstatSync;
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce(((fd: number) => {
+      const stat = realFstat.call(fs, fd);
+      fs.writeFileSync(file, 'small head content');
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.content).toBe('small head content');
+      expect(instructions.truncated).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('retries the tail read when LESSONS.md shrinks after the second size check', () => {
+    const file = path.join(workspace, 'LESSONS.md');
+    fs.writeFileSync(file, `start\n${'e'.repeat(9_000)}`);
+    const realFstat = fs.fstatSync;
+    let fstatCalls = 0;
+    vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number) => {
+      fstatCalls += 1;
+      const stat = realFstat.call(fs, fd);
+      if (fstatCalls === 2) {
+        // The refreshed size is computed from the pre-shrink stat, then
+        // the shrink lands before the positional reads at the tail.
+        fs.writeFileSync(file, 'new smaller tail content');
+      }
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.lessons?.content).toBe('new smaller tail content');
+      expect(instructions.lessons?.truncated).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('returns an exact-cap head file untruncated when it shrinks to the cap', () => {
+    const file = path.join(workspace, 'AGENTS.md');
+    fs.writeFileSync(file, 'a'.repeat(MAX_INSTRUCTION_BYTES + 100));
+    const realFstat = fs.fstatSync;
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce(((fd: number) => {
+      const stat = realFstat.call(fs, fd);
+      fs.writeFileSync(file, 'b'.repeat(MAX_INSTRUCTION_BYTES));
+      return stat;
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.truncated).toBe(false);
+      expect(Buffer.byteLength(instructions.content, 'utf8')).toBe(MAX_INSTRUCTION_BYTES);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('retries the tail when the file regrows past the cap after shrinking', () => {
+    const file = path.join(workspace, 'LESSONS.md');
+    fs.writeFileSync(file, `start\n${'e'.repeat(9_000)}`);
+    const realFstat = fs.fstatSync;
+    let fstatCalls = 0;
+    vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number) => {
+      fstatCalls += 1;
+      if (fstatCalls === 2) {
+        // Shrink below the cap, stat the shrunk file, then regrow past
+        // the cap before the read: the retry must compute a bounded tail.
+        fs.writeFileSync(file, 'small');
+        const stat = realFstat.call(fs, fd);
+        fs.writeFileSync(file, `grown-start\n${'g'.repeat(9_000)}\n## grown-tail-marker`);
+        return stat;
+      }
+      return realFstat.call(fs, fd);
+    }) as typeof fs.fstatSync);
+    try {
+      const instructions = collectProjectInstructions(workspace)!;
+      expect(instructions.lessons?.truncated).toBe(true);
+      expect(instructions.lessons?.content).toContain('grown-tail-marker');
+      expect(Buffer.byteLength(instructions.lessons?.content ?? '', 'utf8')).toBeLessThanOrEqual(
+        MAX_LESSONS_BYTES,
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('keeps the whole tail when it contains no newline to discard to', () => {

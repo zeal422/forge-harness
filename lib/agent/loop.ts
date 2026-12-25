@@ -25,6 +25,7 @@ import { executeToolCall } from './tool-execution';
 import { redactDeep, redactIncompleteCredentialTail, redactText } from '../security/redact';
 import { redactArgumentsString, resolveRunSecrets } from './loop-redaction';
 import type { RunDeps, RunResult } from './run-types';
+import type { HarnessStore } from '../db';
 
 export type { RunDeps, RunResult } from './run-types';
 export { historyFromMessages } from './history';
@@ -38,6 +39,11 @@ function addUsage(total: TokenUsage, usage: TokenUsage | undefined): void {
   total.promptTokens += usage.promptTokens;
   total.completionTokens += usage.completionTokens;
   total.totalTokens = total.promptTokens + total.completionTokens;
+}
+
+function requireStore(deps: RunDeps): HarnessStore {
+  if (!deps.store) throw new Error('persist requires store');
+  return deps.store;
 }
 
 export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
@@ -91,6 +97,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   refreshSystemSlot(history, promptContext);
 
   try {
+    if (persist) requireStore(deps);
     // An early abort must not persist an orphan prompt or emit run_started.
     if (persist && deps.store && !deps.signal.aborted) {
       const session = deps.store.getSession(deps.sessionId);
@@ -164,7 +171,8 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
 
       const turnStartedAt = performance.now();
       const messageId = persist
-        ? deps.store!.appendMessage(deps.sessionId, 'assistant', '', { model: deps.model }).id
+        ? requireStore(deps).appendMessage(deps.sessionId, 'assistant', '', { model: deps.model })
+            .id
         : randomUUID();
       currentMessageId = messageId;
       safeEmit(deps.emit, { type: 'turn_started', turn, maxTurns });
@@ -206,7 +214,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
             safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedPartial });
           }
           if (persist) {
-            deps.store!.updateMessage(messageId, {
+            requireStore(deps).updateMessage(messageId, {
               content: redactedPartial,
               meta: {
                 model: deps.model,
@@ -243,7 +251,7 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
         safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedText });
       }
       if (persist) {
-        deps.store!.updateMessage(messageId, {
+        requireStore(deps).updateMessage(messageId, {
           content: redactedText,
           meta: {
             model: deps.model,

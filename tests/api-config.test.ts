@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { GET } from '@/app/api/config/route';
+import packageJson from '@/package.json';
 
-const KEYS = ['VERCEL', 'VERCEL_ENV'] as const;
+const KEYS = ['VERCEL', 'VERCEL_ENV', 'npm_package_version'] as const;
 let saved: Array<{ key: (typeof KEYS)[number]; value: string | undefined; present: boolean }> = [];
 
 function setEnv(overrides: Partial<Record<(typeof KEYS)[number], string | undefined>>): void {
@@ -53,5 +54,19 @@ describe('GET /api/config deployment limits', () => {
     expect(body.permissionModes).toEqual(['auto', 'default', 'plan']);
     expect(body.messageBodyLimitBytes).toBe(12_000_000);
     expect(body.importBodyLimitBytes).toBe(32 * 1024 * 1024);
+  });
+
+  it('reports the package version when npm_package_version is unset', async () => {
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined, npm_package_version: undefined });
+    const res = await GET();
+    const body = (await res.json()) as { version?: string };
+    expect(body.version).toBe(packageJson.version);
+  });
+
+  it('prefers npm_package_version when it is set', async () => {
+    setEnv({ VERCEL: undefined, VERCEL_ENV: undefined, npm_package_version: '9.9.9-test' });
+    const res = await GET();
+    const body = (await res.json()) as { version?: string };
+    expect(body.version).toBe('9.9.9-test');
   });
 });

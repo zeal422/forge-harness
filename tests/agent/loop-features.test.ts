@@ -708,3 +708,23 @@ describe('loop edge branches', () => {
     expect(hookCalls[0]).toHaveProperty('sessionId');
   });
 });
+
+describe('persist without a store', () => {
+  it('returns an error result and one run_completed when persist is true without a store', async () => {
+    const result = await runAgentLoop(deps({ store: undefined, persist: true }));
+    expect(result.status).toBe('error');
+    expect(result.error).toContain('persist requires store');
+    expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'run_completed')).toHaveLength(1);
+    expect(store.getSession(sessionId)!.messages).toHaveLength(0);
+  });
+
+  it('leaves the terminal event to the caller when emitRunCompleted is false', async () => {
+    const result = await runAgentLoop(
+      deps({ store: undefined, persist: true, emitRunCompleted: false }),
+    );
+    expect(result.status).toBe('error');
+    expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'run_completed')).toHaveLength(0);
+  });
+});

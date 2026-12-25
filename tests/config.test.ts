@@ -40,6 +40,15 @@ describe('loadForgeConfig', () => {
     });
   });
 
+  it('surfaces non-ENOENT read errors instead of treating them as absent', () => {
+    fs.mkdirSync(path.join(workspace, FORGE_CONFIG_FILENAME));
+    const loaded = loadForgeConfig(workspace);
+    expect(loaded.file).toBe(path.join(workspace, FORGE_CONFIG_FILENAME));
+    expect(loaded.errors.join('\n')).toContain('forge.json could not be read:');
+    expect(loaded.config.sandbox.mode).toBe('off');
+    expect(loaded.config.permissions).toEqual({ allow: [], deny: [] });
+  });
+
   it('loads allow and deny rules from a valid file', () => {
     writeConfig(
       JSON.stringify({

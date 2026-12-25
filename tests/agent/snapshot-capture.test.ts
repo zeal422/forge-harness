@@ -36,12 +36,21 @@ describe('captureSnapshotState', () => {
 });
 
 describe('snapshot capture resilience', () => {
-  it('skips directories that cannot be read during the walk', () => {
+  it('skips directories that cannot be read during the walk', (ctx) => {
     const locked = path.join(workspace, 'locked');
     fs.mkdirSync(locked);
     fs.writeFileSync(path.join(locked, 'x.txt'), 'x');
     fs.chmodSync(locked, 0o000);
     try {
+      // Permission bits are advisory for root: where the locked directory
+      // is still readable, the premise of this test does not hold.
+      let readable = true;
+      try {
+        fs.readdirSync(locked);
+      } catch {
+        readable = false;
+      }
+      if (readable) ctx.skip('Directory permissions are bypassed for this UID.');
       const capture = captureSnapshotState(workspace);
       expect(capture.hashes.has('locked/x.txt')).toBe(false);
       expect(capture.hashes.get('a.txt')).not.toBeNull();

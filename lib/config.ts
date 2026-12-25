@@ -77,7 +77,11 @@ export interface LoadedForgeConfig {
   config: ForgeConfig;
   /** Human-readable problems found while loading; the run continues with defaults. */
   errors: string[];
-  /** Absolute path of the loaded file, or null when no forge.json exists. */
+  /**
+   * Absolute path of the loaded file, or of the attempted file when a read
+   * error other than a missing file kept the run on defaults. Null only when
+   * no forge.json exists.
+   */
   file: string | null;
 }
 
@@ -100,8 +104,18 @@ export function loadForgeConfig(
   let raw: string;
   try {
     raw = fs.readFileSync(file, 'utf8');
-  } catch {
-    return { config: emptyConfig(), errors: [], file: null };
+  } catch (error) {
+    // A missing forge.json is the normal no-config case. Any other read
+    // error (permissions, a directory in its place) must surface through
+    // the warning path instead of silently disabling project settings.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { config: emptyConfig(), errors: [], file: null };
+    }
+    return {
+      config: emptyConfig(),
+      errors: [`forge.json could not be read: ${(error as Error).message}`],
+      file,
+    };
   }
 
   if (Buffer.byteLength(raw, 'utf8') > MAX_CONFIG_BYTES) {

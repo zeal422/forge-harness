@@ -144,20 +144,29 @@ describe('RunRegistry', () => {
     );
   });
 
-  it('lists pending interactions without exposing resolvers', () => {
+  it('lists pending interactions without exposing resolvers', async () => {
     const registry = new RunRegistry();
     registry.start('s1', 'r1');
-    void registry.requestApproval('s1', approval('c1'), new AbortController().signal);
-    void registry.requestQuestion('s1', question('q1'), new AbortController().signal);
-    void registry.requestApproval('s1', approval('c2', 'edit_file'), new AbortController().signal);
-    void registry.requestQuestion('s1', question('q2'), new AbortController().signal);
-    const pending = registry.listPending('s1');
-    expect(pending.approvals.map((item) => item.callId)).toEqual(['c1', 'c2']);
-    expect(pending.approvals[1]).toMatchObject({ tool: 'edit_file' });
-    expect(pending.questions.map((item) => item.callId)).toEqual(['q1', 'q2']);
-    expect(JSON.stringify(pending)).not.toContain('resolve');
-    registry.finish('s1', 'completed');
-    expect(registry.listPending('s1').approvals).toHaveLength(0);
+    const pending: Promise<unknown>[] = [
+      registry.requestApproval('s1', approval('c1'), new AbortController().signal),
+      registry.requestQuestion('s1', question('q1'), new AbortController().signal),
+      registry.requestApproval('s1', approval('c2', 'edit_file'), new AbortController().signal),
+      registry.requestQuestion('s1', question('q2'), new AbortController().signal),
+    ];
+    try {
+      const listed = registry.listPending('s1');
+      expect(listed.approvals.map((item) => item.callId)).toEqual(['c1', 'c2']);
+      expect(listed.approvals[1]).toMatchObject({ tool: 'edit_file' });
+      expect(listed.questions.map((item) => item.callId)).toEqual(['q1', 'q2']);
+      expect(JSON.stringify(listed)).not.toContain('resolve');
+      registry.finish('s1', 'completed');
+      expect(registry.listPending('s1').approvals).toHaveLength(0);
+    } finally {
+      // finish() settles the pending interactions; settle every promise so
+      // no request or timer leaks even when an assertion above throws.
+      registry.finish('s1', 'completed');
+      await Promise.allSettled(pending);
+    }
   });
 
   it('keeps ruleArgs server-only: pending lists strip it, peeks return it', () => {

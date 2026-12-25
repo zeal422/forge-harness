@@ -20,8 +20,10 @@ interface SystemPromptInput {
 
 export interface GitInfo {
   branch: string | null;
-  status: string[];
-  recentCommits: string[];
+  // Null means the underlying git command failed and the value is
+  // unavailable, which is distinct from an empty (clean / none) result.
+  status: string[] | null;
+  recentCommits: string[] | null;
   isRepo: boolean;
 }
 
@@ -47,18 +49,26 @@ export function collectGitInfo(
   }
   const statusResult = run(['status', '--short']);
   const logResult = run(['log', '--oneline', '-5']);
+  // A failed status or log command is unavailable data, not empty data:
+  // conflating the two would render a false "(clean)" or "(none)".
   return {
     branch: branchResult.stdout.trim(),
-    status: statusResult.stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .slice(0, 40),
-    recentCommits: logResult.stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .slice(0, 5),
+    status:
+      statusResult.status === 0
+        ? statusResult.stdout
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .slice(0, 40)
+        : null,
+    recentCommits:
+      logResult.status === 0
+        ? logResult.stdout
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .slice(0, 5)
+        : null,
     isRepo: true,
   };
 }
@@ -110,45 +120,111 @@ function readCappedTextFile(
   maxBytes: number,
   keep: 'head' | 'tail' = 'head',
 ): { content: string; truncated: boolean } | null {
-  let raw: string;
+  let fd: number;
   try {
     // Containment first: a symlinked instruction file must not smuggle
     // outside content into the prompt. Escapes read as missing files.
     const full = resolveInsideWorkspace(workspace, name);
-    const stat = fs.statSync(/*turbopackIgnore: true*/ full);
-    if (!stat.isFile()) return null;
-    raw = fs.readFileSync(/*turbopackIgnore: true*/ full, 'utf8');
+    // O_NONBLOCK keeps a FIFO instruction file from blocking the open
+    // forever when nobody writes to it; the fstat check below still
+    // rejects anything that is not a regular file.
+    fd = fs.openSync(
+      /*turbopackIgnore: true*/ full,
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK,
+    );
   } catch {
     return null;
   }
-
-  const buffer = Buffer.from(raw, 'utf8');
-  if (buffer.byteLength > maxBytes) {
-    if (keep === 'tail') {
-      // A cut landing mid line leaves a partial first line to drop through
-      // the first line break. A cut landing exactly on a boundary (the byte
-      // before it is a newline) starts at a complete line, which stays.
-      const start = buffer.byteLength - maxBytes;
-      let cut = buffer
-        .subarray(start)
-        .toString('utf8')
-        .replace(/^\uFFFD+/, '');
-      if (buffer[start - 1] !== 0x0a) {
-        const firstBreak = cut.indexOf('\n');
-        if (firstBreak >= 0) cut = cut.slice(firstBreak + 1);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    // Every read request stays within the cap: a huge workspace file is
+    // never loaded whole just to be cut down afterwards.
+    const readRange = (start: number, length: number): Buffer => {
+      const buffer = Buffer.alloc(length);
+      let offset = 0;
+      while (offset < length) {
+        const read = fs.readSync(fd, buffer, offset, length - offset, start + offset);
+        if (read === 0) break;
+        offset += read;
       }
-      cut = cut.trim();
+      return buffer.subarray(0, offset);
+    };
+
+    let truncated = stat.size > maxBytes;
+    let buffer: Buffer;
+    if (!truncated) {
+      buffer = readRange(0, maxBytes);
+      // A file that grew past the cap after fstatSync must take the
+      // truncation path instead of returning a partial read as whole.
+      if (buffer.length === maxBytes && readRange(maxBytes, 1).length === 1) {
+        truncated = true;
+      }
+    } else if (keep === 'head') {
+      buffer = readRange(0, maxBytes);
+      // A short read means the file shrank under the cap after the size
+      // check, so the bytes just read are the whole current file. A full
+      // buffer still needs the one-byte probe: an exact-cap file dropped
+      // nothing, a still-oversized file has more past the cap.
+      if (buffer.length < maxBytes) truncated = false;
+      else if (readRange(maxBytes, 1).length === 0) truncated = false;
+    } else {
+      buffer = Buffer.alloc(0);
+    }
+
+    if (truncated) {
+      if (keep === 'tail') {
+        // Refresh the size so appends since the first check are included
+        // in the selected tail. A shrink between this check and the reads
+        // shows up as a short positional read; retry from a fresh size a
+        // bounded number of times instead of returning nothing.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const refreshedSize = fs.fstatSync(fd).size;
+          if (refreshedSize <= maxBytes) {
+            // The file shrank back under the cap: its current contents are
+            // whole again, so this is not a truncation. A full buffer
+            // means it regrew past the cap before the read, so probe one
+            // byte past the cap and retry from a fresh size instead of
+            // silently dropping the rest.
+            const whole = readRange(0, maxBytes);
+            if (whole.length === maxBytes && readRange(maxBytes, 1).length === 1) {
+              continue;
+            }
+            const content = whole.toString('utf8').trim();
+            return content ? { content, truncated: false } : null;
+          }
+          const start = refreshedSize - maxBytes;
+          // A cut landing mid line leaves a partial first line to drop through
+          // the first line break. A cut landing exactly on a boundary (the byte
+          // before it is a newline) starts at a complete line, which stays.
+          const preceding = readRange(start - 1, 1);
+          const tailBuffer = readRange(start, maxBytes);
+          if (preceding.length !== 1 || tailBuffer.length !== maxBytes) {
+            continue;
+          }
+          let cut = tailBuffer.toString('utf8').replace(/^\uFFFD+/, '');
+          if (preceding[0] !== 0x0a) {
+            const firstBreak = cut.indexOf('\n');
+            if (firstBreak >= 0) cut = cut.slice(firstBreak + 1);
+          }
+          cut = cut.trim();
+          return cut ? { content: cut, truncated: true } : null;
+        }
+        return null;
+      }
+      const cut = buffer
+        .toString('utf8')
+        .replace(/\uFFFD+$/, '')
+        .trim();
       return cut ? { content: cut, truncated: true } : null;
     }
-    const cut = buffer
-      .subarray(0, maxBytes)
-      .toString('utf8')
-      .replace(/\uFFFD+$/, '')
-      .trim();
-    return cut ? { content: cut, truncated: true } : null;
+    const content = buffer.toString('utf8').trim();
+    return content ? { content, truncated: false } : null;
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
   }
-  const content = raw.trim();
-  return content ? { content, truncated: false } : null;
 }
 
 /**
@@ -209,9 +285,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
   const gitBlock = git.isRepo
     ? `Repository: ${git.branch ?? 'detached HEAD'}
 $ git status --short
-${git.status.length > 0 ? git.status.join('\n') : '(clean)'}
+${git.status === null ? '(unavailable)' : git.status.length > 0 ? git.status.join('\n') : '(clean)'}
 Recent commits:
-${git.recentCommits.length > 0 ? git.recentCommits.join('\n') : '(none)'}`.trim()
+${git.recentCommits === null ? '(unavailable)' : git.recentCommits.length > 0 ? git.recentCommits.join('\n') : '(none)'}`.trim()
     : 'Repository: not a git repository';
 
   const instructionsBlock = input.instructions ? renderProjectInstructions(input.instructions) : '';

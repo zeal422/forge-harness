@@ -39,8 +39,15 @@ rl.on('line', (line) => {
         { name: 'flood1', description: 'Writes one stderr chunk', inputSchema: { type: 'object' } },
         { name: 'flood2', description: 'Writes one stderr chunk', inputSchema: { type: 'object' } },
         { name: 'flood3', description: 'Writes one stderr chunk', inputSchema: { type: 'object' } },
+        {
+          name: 'slow',
+          description: 'Answers after a long delay',
+          inputSchema: { type: 'object' },
+        },
       ],
     });
+  } else if (message.method === 'tools/call' && message.params?.name === 'slow') {
+    setTimeout(() => reply({ content: [{ type: 'text', text: 'slow ok' }] }), 5_000);
   } else if (message.method === 'tools/call') {
     if (message.params?.name === 'mixed') {
       reply({

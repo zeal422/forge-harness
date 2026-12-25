@@ -193,6 +193,17 @@ describe('edit_file', () => {
     ).rejects.toThrow(/oldString exceeds/);
   });
 
+  it('rejects an empty oldString with or without replaceAll', async () => {
+    fs.writeFileSync(path.join(workspace, 'a.txt'), 'alpha beta');
+    await expect(
+      editFileTool.execute({ path: 'a.txt', oldString: '', newString: 'x' }, ctx),
+    ).rejects.toThrow(/oldString must not be empty/);
+    await expect(
+      editFileTool.execute({ path: 'a.txt', oldString: '', newString: 'x', replaceAll: true }, ctx),
+    ).rejects.toThrow(/oldString must not be empty/);
+    expect(fs.readFileSync(path.join(workspace, 'a.txt'), 'utf8')).toBe('alpha beta');
+  });
+
   it('rejects an edit whose result would exceed the size limit', async () => {
     fs.writeFileSync(path.join(workspace, 'wide.txt'), 'a'.repeat(1_500_000));
     await expect(

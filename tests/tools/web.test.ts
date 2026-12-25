@@ -311,6 +311,46 @@ describe('fetch_url', () => {
     );
   });
 
+  it('accepts mixed-case and parameterized supported content types', async () => {
+    for (const contentType of [
+      'TEXT/HTML',
+      'Application/JSON',
+      'Text/Plain; charset=utf-8',
+      'Application/JSON-Patch+JSON',
+      'application/json-patch+json',
+      'application/xml-dtd',
+      'text/event-stream',
+    ]) {
+      queuePage('<html><body><p>typed</p></body></html>', 200, { 'content-type': contentType });
+      const result = await fetchUrlTool.execute({ url: 'https://example.com/typed' }, ctx);
+      expect(result.output, contentType).toContain('typed');
+    }
+  });
+
+  it('rejects content types that only mention a supported type mid-string', async () => {
+    for (const contentType of [
+      'x-text/html',
+      'application/octet-stream; note=text/html',
+      'application/jsonp',
+      'application/xmlfoo',
+      'application/xhtml+xmlbad',
+    ]) {
+      queuePage('<html><body><p>typed</p></body></html>', 200, { 'content-type': contentType });
+      await expect(
+        fetchUrlTool.execute({ url: 'https://example.com/typed' }, ctx),
+        contentType,
+      ).rejects.toThrow(/Unsupported content type/);
+    }
+  });
+
+  it('cancels the response when rejecting an unsupported content type', async () => {
+    queuePage('binary', 200, { 'content-type': 'application/octet-stream' });
+    await expect(fetchUrlTool.execute({ url: 'https://example.com/file' }, ctx)).rejects.toThrow(
+      /Unsupported content type/,
+    );
+    expect(fakeResponses[0]!.destroyed).toBe(true);
+  });
+
   it('refuses when DNS lookup fails because no validated address exists', async () => {
     lookupMock.mockRejectedValue(new Error('ENOTFOUND'));
     await expect(fetchUrlTool.execute({ url: 'https://no-dns.example/' }, ctx)).rejects.toThrow(

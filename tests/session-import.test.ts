@@ -94,6 +94,54 @@ describe('session export and import round-trip', () => {
     ]);
   });
 
+  it('normalizes in-flight tool statuses to interrupted on import', async () => {
+    const statuses = [
+      'running',
+      'awaiting_approval',
+      'waiting',
+      'success',
+      'error',
+      'denied',
+      'interrupted',
+    ] as const;
+    const imported = await importSession(
+      importRequest({
+        format: 'forge-session',
+        version: 1,
+        session: { title: 'In-flight import', model: 'glm-4.6', providerId: 'zai' },
+        messages: [
+          { role: 'user', content: 'run the tools' },
+          {
+            role: 'assistant',
+            content: 'running tools',
+            toolCalls: statuses.map((status) => ({
+              tool: 'bash',
+              args: { command: 'echo x' },
+              status,
+              result: 'done',
+            })),
+          },
+        ],
+        todos: [],
+      }),
+    );
+    expect(imported.status).toBe(201);
+    const body = (await imported.json()) as {
+      session: ReturnType<ReturnType<typeof getStore>['getSession']>;
+    };
+    const restored = body.session!;
+    expect(restored.status).toBe('idle');
+    expect(restored.messages[1]!.toolCalls.map((call) => call.status)).toEqual([
+      'interrupted',
+      'interrupted',
+      'interrupted',
+      'success',
+      'error',
+      'denied',
+      'interrupted',
+    ]);
+  });
+
   it('imports a v0.2.2 payload lacking identity fields with fresh instance ids', async () => {
     const imported = await importSession(
       importRequest({

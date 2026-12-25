@@ -105,7 +105,13 @@ describe('forge.json integration in startSessionRun', () => {
     expect(warning).toBeDefined();
     expect((warning as { messages: string[] }).messages.length).toBeGreaterThan(0);
   });
-
+  it('warns and keeps running when forge.json cannot be read', async () => {
+    fs.mkdirSync(path.join(workspace, 'forge.json'));
+    const options = runOptions({ llmFactory: async () => new RoutingLLM([{ text: 'ok' }], []) });
+    const result = await startSessionRun(options);
+    expect(result.status).toBe('completed');
+    expect(JSON.stringify(events)).toContain('forge.json could not be read:');
+  });
   it('runs the sandbox setup phase unsandboxed before the loop', async () => {
     writeForgeConfig(
       JSON.stringify({

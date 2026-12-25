@@ -37,7 +37,7 @@ const TOOL_NAMES: readonly string[] = [
   'ask_user',
   'subagent',
 ];
-const TOOL_STATUSES: readonly string[] = [
+const STATUSES: readonly string[] = [
   'running',
   'awaiting_approval',
   'waiting',
@@ -190,7 +190,7 @@ export async function POST(req: Request) {
       if (typeof call.tool !== 'string' || !TOOL_NAMES.includes(call.tool)) {
         return apiError(`Unknown tool "${String(call.tool)}" in payload.`);
       }
-      if (typeof call.status !== 'string' || !TOOL_STATUSES.includes(call.status)) {
+      if (typeof call.status !== 'string' || !STATUSES.includes(call.status)) {
         return apiError(`Unknown tool status "${String(call.status)}" in payload.`);
       }
       const result = typeof call.result === 'string' ? call.result : null;
@@ -217,7 +217,8 @@ export async function POST(req: Request) {
       toolCalls.push({
         tool: call.tool as ToolName,
         args,
-        status: call.status as ToolStatus,
+        // No live run exists after import, so in-flight statuses normalize to interrupted.
+        status: (STATUSES.indexOf(call.status) < 3 ? 'interrupted' : call.status) as ToolStatus,
         result,
         data,
         durationMs: typeof call.durationMs === 'number' ? call.durationMs : null,

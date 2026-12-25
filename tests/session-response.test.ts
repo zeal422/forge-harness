@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { byteLength, restoreSessionResponseEnv, setEnv } from './helpers/session-response-fixture';
 import { GET as getSessionRoute, PATCH as patchSession } from '@/app/api/sessions/[id]/route';
 import { GET as listSessions } from '@/app/api/sessions/route';
 import { GET as exportSession } from '@/app/api/sessions/[id]/export/route';
@@ -11,36 +12,14 @@ import { getPendingInteractions } from '@/lib/agent/session-runner';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 import { getTool } from '@/lib/tools/registry';
 
-const KEYS = ['VERCEL', 'VERCEL_ENV'] as const;
-let saved: Array<{ key: (typeof KEYS)[number]; value: string | undefined; present: boolean }> = [];
-
-function setEnv(overrides: Partial<Record<(typeof KEYS)[number], string | undefined>>): void {
-  if (saved.length === 0) {
-    saved = KEYS.map((key) => ({ key, value: process.env[key], present: key in process.env }));
-  }
-  for (const key of KEYS) {
-    const next = overrides[key];
-    if (next === undefined) delete process.env[key];
-    else process.env[key] = next;
-  }
-}
-
 beforeEach(() => {
   resetStoreForTests();
 });
 
 afterEach(() => {
-  for (const { key, value, present } of saved) {
-    if (present) process.env[key] = value;
-    else delete process.env[key];
-  }
-  saved = [];
+  restoreSessionResponseEnv();
   resetStoreForTests();
 });
-
-function byteLength(text: string): number {
-  return new TextEncoder().encode(text).length;
-}
 
 function seedOversizedSession(): string {
   const store = getStore();

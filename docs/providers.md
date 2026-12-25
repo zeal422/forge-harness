@@ -31,7 +31,7 @@ Forge ships presets for 22 model providers with BYOK (bring your own key) and an
 
 \* OAuth requires the operator to register an OAuth client with the provider first (see below); today that is Anthropic. Ollama's base URL can be moved with `FORGE_OLLAMA_BASE_URL`.
 
-Every preset can also be pointed at a regional endpoint or an internal proxy with `FORGE_<ID>_BASE_URL`, where `<ID>` is the uppercase provider id. For example, Qwen's Singapore endpoint is `FORGE_QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. The override is read when presets are resolved.
+Preset `baseUrl` values must be valid `http://` or `https://` URLs with a nonempty host, no trailing slash, and no query, fragment, or userinfo. Local endpoints such as `http://localhost:11434/v1` are supported. Every preset can also be pointed at a regional endpoint or an internal proxy with `FORGE_<ID>_BASE_URL`, where `<ID>` is the uppercase provider id. For example, Qwen's Singapore endpoint is `FORGE_QWEN_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. The override is read when presets are resolved.
 
 The **Custom / self-hosted** preset covers any OpenAI-compatible endpoint that is not listed above: vLLM, LM Studio, llama.cpp, LocalAI, LiteLLM, an internal gateway, and so on. Set `FORGE_CUSTOM_BASE_URL` to the endpoint (it should end in `/v1`), `FORGE_CUSTOM_API_KEY` when the endpoint requires a bearer token, and `FORGE_CUSTOM_MODELS` to a comma-separated list of the model ids the server has loaded. Without `FORGE_CUSTOM_MODELS` the model dropdown offers `gpt-4o-mini`; replace it with the ids your server actually serves.
 

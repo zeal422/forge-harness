@@ -31,7 +31,10 @@ const writeSchema = z.object({
 
 const editSchema = z.object({
   path: z.string().min(1),
-  oldString: z.string().max(1_000_000, 'oldString exceeds the 1M character limit.'),
+  oldString: z
+    .string()
+    .min(1, 'oldString must not be empty.')
+    .max(1_000_000, 'oldString exceeds the 1M character limit.'),
   newString: z.string().max(1_000_000, 'newString exceeds the 1M character limit.'),
   replaceAll: z.boolean().optional(),
 });

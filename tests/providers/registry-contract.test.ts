@@ -71,6 +71,44 @@ describe('provider catalog contract', () => {
     );
   });
 
+  it('rejects malformed baseUrl shapes and allows local http endpoints', () => {
+    for (const baseUrl of [
+      'not-a-url',
+      'ftp://example.com',
+      'https://',
+      'https://api.example.com/v1?x=1',
+      'https://api.example.com/v1#frag',
+      'https://user:pass@api.example.com/v1',
+      'https://api.example.com/v1?',
+      'https://api.example.com/v1#',
+    ]) {
+      const issues = validateProviderPresets([preset({ baseUrl })]);
+      expect(
+        issues.map((i) => i.message),
+        baseUrl,
+      ).toContain('baseUrl must be a valid http(s) URL');
+    }
+    const local = validateProviderPresets([preset({ baseUrl: 'http://localhost:11434/v1' })]);
+    expect(local.map((i) => i.message)).not.toContain('baseUrl must be a valid http(s) URL');
+    for (const baseUrl of ['https://api.example.com/v1%3F', 'https://api.example.com/v1%23']) {
+      const encoded = validateProviderPresets([preset({ baseUrl })]);
+      expect(
+        encoded.map((i) => i.message),
+        baseUrl,
+      ).not.toContain('baseUrl must be a valid http(s) URL');
+    }
+  });
+
+  it('treats whitespace variants of an env key as duplicates', () => {
+    const issues = validateProviderPresets([
+      preset({ id: 'one', envKeys: [' TEST_PROVIDER_KEY'] }),
+      preset({ id: 'two', envKeys: ['TEST_PROVIDER_KEY '] }),
+    ]);
+    expect(issues.map((i) => i.message)).toContain(
+      'env key TEST_PROVIDER_KEY is already used by one',
+    );
+  });
+
   it('catches OAuth advertised without a flow', () => {
     const issues = validateProviderPresets([preset({ authMethods: ['oauth'] })]);
     expect(issues.map((issue) => issue.message)).toContain(

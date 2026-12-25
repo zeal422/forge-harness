@@ -8,6 +8,7 @@ import { MAX_MESSAGE_BODY_BYTES } from '@/lib/agent/images';
 import { effectiveBodyLimit, isVercelDeployment } from '@/lib/deploy-target';
 import { resolveEffectiveDefaults } from '@/lib/app-settings';
 import type { AuthMethod } from '@/lib/providers/types';
+import packageJson from '@/package.json';
 export const maxDuration = 300;
 
 export interface ConfigProvider {
@@ -55,7 +56,7 @@ export async function GET() {
     workspaceRoot: resolveWorkspacesRoot(),
     llmConfigured: isAnyProviderConfigured(getStore()),
     thinking: process.env.HARNESS_THINKING === 'enabled',
-    version: process.env.npm_package_version ?? '1.0.0',
+    version: process.env.npm_package_version ?? packageJson.version,
     messageBodyLimitBytes: effectiveBodyLimit(MAX_MESSAGE_BODY_BYTES),
     importBodyLimitBytes: effectiveBodyLimit(32 * 1024 * 1024),
   });

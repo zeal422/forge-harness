@@ -35,6 +35,25 @@ export function validateProviderPresets(
       fail(id, 'baseUrl is empty');
     }
     if (preset.baseUrl.endsWith('/')) fail(id, 'baseUrl must not end with a slash');
+    try {
+      const parsed = new URL(preset.baseUrl);
+      if (
+        (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+        !parsed.hostname ||
+        parsed.username ||
+        parsed.password ||
+        parsed.search ||
+        parsed.hash ||
+        // Empty query/fragment delimiters serialize in href even though
+        // search/hash are empty; encoded %3F and %23 stay percent-encoded.
+        parsed.href.includes('?') ||
+        parsed.href.includes('#')
+      ) {
+        fail(id, 'baseUrl must be a valid http(s) URL');
+      }
+    } catch {
+      fail(id, 'baseUrl must be a valid http(s) URL');
+    }
 
     if (preset.models.length === 0) {
       fail(id, 'has no models');
@@ -67,13 +86,14 @@ export function validateProviderPresets(
     }
 
     for (const envKey of preset.envKeys) {
-      if (!envKey.trim()) {
+      const key = envKey.trim();
+      if (!key) {
         fail(id, 'has an empty env key');
         continue;
       }
-      const owner = envOwners.get(envKey);
-      if (owner) fail(id, `env key ${envKey} is already used by ${owner}`);
-      envOwners.set(envKey, id);
+      const owner = envOwners.get(key);
+      if (owner) fail(id, `env key ${key} is already used by ${owner}`);
+      envOwners.set(key, id);
     }
   }
 

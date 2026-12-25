@@ -37,7 +37,7 @@ export function DiffView({ diff, className }: { diff: string; className?: string
       {truncated ? (
         <span className="text-warn block px-3 py-1.5 font-mono text-[10px]">
           Diff truncated at {MAX_DIFF_LINES} lines. {allLines.length - MAX_DIFF_LINES} more lines
-          not shown. not shown.
+          not shown.
         </span>
       ) : null}
     </div>

@@ -98,3 +98,45 @@ test('shows the normal success toast for a model summary', async ({ page, reques
     page.getByText('Compacted: dropped 3 messages and 1 tool results, 4k chars of context freed.'),
   ).toBeVisible({ timeout: 15_000 });
 });
+
+test('shows a single not-shown suffix on a truncated diff', async ({ page, request }) => {
+  const diff = [
+    '--- a/big.txt',
+    '+++ b/big.txt',
+    ...Array.from({ length: 505 }, (_, i) => `+line ${i + 1}`),
+  ].join('\n');
+  const imported = await request.post('/api/sessions/import', {
+    data: {
+      format: 'forge-session',
+      version: 1,
+      session: { title: 'Truncated diff check', model: 'llama3.1', providerId: 'ollama' },
+      messages: [
+        { role: 'user', content: 'make the big edit' },
+        {
+          role: 'assistant',
+          content: 'edit applied',
+          toolCalls: [
+            {
+              tool: 'edit_file',
+              args: { path: 'big.txt', oldString: 'a', newString: 'b' },
+              status: 'success',
+              result: 'ok',
+              data: { diff },
+            },
+          ],
+        },
+      ],
+      todos: [],
+    },
+  });
+  expect(imported.ok()).toBeTruthy();
+  await openSession(page, 'Truncated diff check');
+  await page
+    .getByRole('button', { name: /edit_file|Edit file/ })
+    .first()
+    .click();
+  await expect(
+    page.getByText('Diff truncated at 500 lines. 7 more lines not shown.', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(/not shown\. not shown\./)).toHaveCount(0);
+});

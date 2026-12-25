@@ -68,6 +68,29 @@ describe('McpClient', () => {
     }
   });
 
+  it('applies the constructor requestTimeoutMs to callTool by default', async () => {
+    const client = new McpClient(
+      process.execPath,
+      [BRANCH_SERVER_SCRIPT],
+      {},
+      {
+        cwd: workspace,
+        requestTimeoutMs: 500,
+      },
+    );
+    try {
+      // Startup gets an explicit generous budget; the constructor timeout
+      // is what the unadorned callTool below must fall back to.
+      await client.initialize(10_000);
+      await client.listTools(10_000);
+      await expect(client.callTool('slow', {})).rejects.toThrow(
+        /MCP request "tools\/call" timed out after 500ms/,
+      );
+    } finally {
+      client.dispose();
+    }
+  });
+
   it('surfaces MCP isError results to the tool executor', async () => {
     const client = new McpClient(
       process.execPath,

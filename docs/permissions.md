@@ -59,7 +59,7 @@ Specifier semantics per tool:
 
 Globs follow `*` (one path segment), `**` (any depth) and `?` (one character); everything else is literal. For bash, deny rules hit when **any** subcommand matches and allow rules require **every** subcommand to match, so a remembered `git status*` never auto-approves `git status && rm -rf build`.
 
-Manage saved rules through `GET` / `POST` / `DELETE /api/permissions`. A malformed `forge.json` never breaks a run: the loader reports the problem in its `errors` list and falls back to defaults.
+Manage saved rules through `GET` / `POST` / `DELETE /api/permissions`. A malformed or unreadable `forge.json` never breaks a run: the loader reports the problem in its `errors` list and falls back to defaults. A missing `forge.json` is the ordinary no-config case and reports nothing; any other read error is surfaced as a config warning.
 
 ## Approval UX
 
@@ -105,7 +105,7 @@ Before the permission gate, bash classifies the command line (`classifyBashComma
 
 ## Network exposure
 
-By default the dev and start scripts bind `127.0.0.1:3000`. With no token configured, Forge runs ungated for loopback hosts only: the proxy warns once at startup path, accepts loopback Host values, and refuses non-loopback hosts with 403. That protects the local instance from DNS-rebinding pages, but it is not authentication for a local user.
+By default the dev and start scripts bind `127.0.0.1:3000`. With no token configured, Forge runs ungated for loopback hosts only: the proxy warns once at startup path, accepts loopback Host values, and refuses non-loopback hosts with 403. Malformed, empty, or path/query/fragment-bearing Host headers (including trailing delimiters and raw `@` or backslash characters) are refused with 403 as well. That protects the local instance from DNS-rebinding pages, but it is not authentication for a local user.
 
 For network-reachable serving, use `dev:network` or `start:network` with `FORGE_ACCESS_TOKEN` set. Those commands bind all interfaces through `scripts/serve-network.mjs` and refuse to start without a token. With a token set, the proxy gate in `proxy.ts` requires a session cookie (issued by `/api/auth` after the `/login` page) or `Authorization: Bearer <token>` for every page and API request. Keep the token long and random, and put the app behind TLS; the cookie is `HttpOnly` and `SameSite=Lax`, and gets the `Secure` flag automatically when the request arrived over HTTPS.
 

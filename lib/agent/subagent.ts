@@ -1,6 +1,7 @@
 import type { ApprovalRequest, PermissionMode } from '../types';
 import type { AgentEvent } from './types';
 import type { AgentConfig } from './agents';
+import type { WorkspaceSkill } from './skills';
 import { findAgent } from './agents';
 import type { HookConfig } from './hooks';
 import type { PermissionRule } from './permissions';
@@ -34,6 +35,8 @@ export function createSubagentRunner(base: {
   sandbox?: { network: boolean };
   /** Custom agents from .forge/agents, resolvable by name. */
   agents?: readonly AgentConfig[];
+  /** Workspace skills from .forge/skills, loadable by id. */
+  skills?: readonly WorkspaceSkill[];
   /** Configured secrets, redacted from subagent tool output exactly like the main loop. */
   secrets?: ReadonlyArray<string> | (() => ReadonlyArray<string>);
 }): NonNullable<ToolContext['runSubagent']> {
@@ -73,6 +76,7 @@ export function createSubagentRunner(base: {
         dynamicTools: base.dynamicTools,
         hooks: base.hooks,
         sandbox: base.sandbox,
+        skills: base.skills,
         secrets: base.secrets,
       });
     } catch {

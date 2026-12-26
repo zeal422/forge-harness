@@ -1,6 +1,6 @@
 # Tools
 
-The registry in `lib/tools/registry.ts` exposes the 12 built-in tools plus any MCP tools registered from `forge.json` for the run. Every tool declares a JSON schema, a risk class (`read`, `write`, `execute`, `network`, `interactive`) and an implementation that receives a `ToolContext` with the session workspace, abort signal, todo and ask-user callbacks, redaction secrets, an optional store, and an emit function for progress events.
+The registry in `lib/tools/registry.ts` exposes the 13 built-in tools plus any MCP tools registered from `forge.json` for the run. Every tool declares a JSON schema, a risk class (`read`, `write`, `execute`, `network`, `interactive`) and an implementation that receives a `ToolContext` with the session workspace, abort signal, todo and ask-user callbacks, redaction secrets, an optional store, and an emit function for progress events.
 
 All file tools accept `path` (plus the snake_case aliases `file_path`, `old_string`/`new_string` for model convenience) and resolve paths against the session workspace. Escapes are rejected; see [permissions & security](./permissions.md).
 
@@ -20,6 +20,7 @@ All file tools accept `path` (plus the snake_case aliases `file_path`, `old_stri
 | `todo_write` | `interactive` | `todos: [{ id, content, status }]`                                  | Replaces the session checklist; the UI tracks it live. Statuses: `pending`, `in_progress`, `completed`.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `ask_user`   | `interactive` | `question`, optional `options`                                      | Pauses the run until the user answers (free text or one of the options). Each option is capped at 8,000 chars at creation (over-long options fail as tool input errors). The answer is fed back as a tool result.                                                                                                                                                                                                                                                                                                                                        |
 | `subagent`   | `execute`     | `description`, `prompt`, optional `agent`, `maxTurns`, `background` | Spawns a nested agent with its own context and a restricted tool set (no `subagent`, no `ask_user`). Pass `agent` to delegate to a custom agent from `.forge/agents/`. Progress arrives as `subagent_log` events. With `background: true` the call returns immediately (max 3 concurrent) and the result is injected as a `[Background subagent completed]` message at the next turn boundary.                                                                                                                                                           |
+| `skill`      | `read`        | `name`                                                              | Loads a runtime workspace skill from `.forge/skills/<id>/` by id. Returns the skill body, its base directory, and up to 10 supporting file paths (regular files only, sorted; contents are never read). Unknown ids are rejected with the available ids.                                                                                                                                                                                                                                                                                                 |
 
 ## MCP tools
 
@@ -47,6 +48,28 @@ Report findings as a numbered list ordered by severity.
 - The Markdown body becomes the agent's system instructions (capped at 16KB).
 
 Agents are loaded once per run; invalid files surface as `config_warning` events and are skipped. The system prompt lists the available agents under "Custom agents", and the `subagent` tool accepts their names. An unknown name is rejected with the list of valid ones. The approval and permission pipeline applies to custom agents exactly as it does to the main loop.
+
+## Runtime skills
+
+A project can define reusable instruction bundles in `.forge/skills/<skill-id>/SKILL.md` inside the session workspace:
+
+```markdown
+---
+name: Release Check
+description: Verifies a release before tagging
+---
+
+Run the test suite, then check every changelog entry.
+Templates this skill needs live beside this file.
+```
+
+- The directory name is the skill id and must match `^[a-z0-9][a-z0-9-]{0,63}$`.
+- `description` is required. It is what the main agent and the system prompt see when deciding whether a task matches (capped at 500 characters). `name` is an optional display label capped at 100 characters and falls back to the id. The Markdown body is the instructions and must be non-empty.
+- Caps: at most 50 skills load per run, and each `SKILL.md` is capped at 32KB. The supporting-file walk visits at most `MAX_SKILL_WALK_ENTRIES` (500) entries per skill and `MAX_SKILL_WALK_PER_DIR` (100) entries in any single directory, retaining only the sorted top 10 paths as it goes; exceeding a traversal budget truncates the listing and reports a `config_warning` error for that skill in every permission mode, including `plan`. Returning fewer than the full tree because of the 10-file cap is normal and is not an error. Skills are loaded once per run in every permission mode, including `plan`, because the `skill` tool is read-only.
+
+Disclosure is progressive. The system prompt lists only each skill id, optional label, and description under "Skills"; neither the body nor supporting file contents ever enter the prompt. When a task matches, the model calls the `skill` tool with the id, which returns the full body, the skill base directory, and the supporting file paths. Supporting files are the regular files inside the skill directory (found recursively, at most 10, sorted, relative POSIX paths). Their contents are not read at load time or by the skill tool: the model opens a specific supporting file with `read_file` when the body tells it to. The skill tool is not redaction-exempt, so a configured secret inside a skill body is masked in tool results, history, and stored output like any other tool output.
+
+Security rules mirror the rest of the workspace boundary and are descriptor-bound rather than path-bound. `.forge`, the skills directory, each skill directory, and `SKILL.md` must not be symlinks, and `SKILL.md` must be a regular file read under a hard byte cap, so a FIFO or an escaping symlink is rejected instead of being followed or blocking the load. The file and every directory in the supporting walk are opened with no-follow semantics and verified against the opened descriptor (device/inode identity with the pre-open stat, plus the descriptor link must name the expected path inside the skill directory), and directory iteration itself reads from pinned directory descriptors opened through `/proc/self/fd`. Swapping `SKILL.md`, a skill directory, or a supporting directory for an outside symlink between validation and use therefore loads and lists no outside content; the affected skill or subtree is skipped with a loader error. Supporting-file symlinks and non-regular files are skipped and never listed, and a supporting file is listed only after its own descriptor verifies. Platform limitation: runtime skill loading and descriptor-pinned traversal require readable `/proc/self/fd` (Linux). On hosts without it (macOS and Windows), skills are rejected with a loader/config warning (`requires readable /proc/self/fd ...`) and are not loaded via path-only re-resolution; workspace preview continues to fail closed there, and other tools/UI are unaffected. Invalid entries (bad id, missing or malformed frontmatter, missing description, empty body, over the size cap) are skipped and reported as `config_warning` events alongside `forge.json` and custom agent errors. Discovery failures are reported the same way: only a missing skills directory is silent, while an unreadable `.forge` or skills root and unresolvable realpaths surface as errors with the relative path instead of masquerading as an empty skills directory. Subagents receive the same per-run skill snapshot unless a custom agent's `tools` list excludes the `skill` tool.
 
 ## Image attachments
 

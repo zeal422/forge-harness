@@ -3,7 +3,7 @@ export type PermissionMode = 'auto' | 'default' | 'plan';
 export type SessionStatus = 'idle' | 'running' | 'error';
 
 /**
- * The twelve built-in tools plus dynamically registered ones. MCP tools enter
+ * The thirteen built-in tools plus dynamically registered ones. MCP tools enter
  * the registry as `mcp_<server>_<tool>` at run start, so the name space is
  * open; `(string & {})` keeps autocomplete for the static names while letting
  * dynamic tools type-check.
@@ -21,6 +21,7 @@ export type ToolName =
   | 'todo_write'
   | 'ask_user'
   | 'subagent'
+  | 'skill'
   | (string & {});
 
 export type ToolRisk = 'read' | 'write' | 'execute' | 'network' | 'interactive';

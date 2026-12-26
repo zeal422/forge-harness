@@ -324,6 +324,7 @@ export async function executeToolCall(
         todos: ctx.todos,
         sandbox: deps.sandbox,
         agents: deps.agents,
+        skills: deps.skills,
         secrets: () => refreshSecrets(), // live: bash resolves at redaction time
         store: deps.store,
         emit: deps.emit,
@@ -444,6 +445,5 @@ export async function executeToolCall(
       // Hooks never break the tool loop.
     }
   }
-
   return { aborted, counted: true, history };
 }

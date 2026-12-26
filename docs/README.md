@@ -7,7 +7,7 @@ Forge is a full-stack LLM harness for coding tasks: a tool registry, a permissio
 | Document                                    | Contents                                                                                |
 | ------------------------------------------- | --------------------------------------------------------------------------------------- |
 | [Architecture](./architecture.md)           | System diagram, the agent loop, the SSE event protocol, persistence model               |
-| [Tools](./tools.md)                         | The 12 built-in tools: arguments, risks, output shape and limits                        |
+| [Tools](./tools.md)                         | The 13 built-in tools: arguments, risks, output shape and limits                        |
 | [Permissions & security](./permissions.md)  | Permission modes, approval flow, sandboxing and threat model                            |
 | [Providers, BYOK & OAuth](./providers.md)   | Multi-provider setup, API keys, environment fallbacks, OAuth login                      |
 | [Projects & settings](./projects.md)        | Project folders, scratch sessions, Settings defaults, folder browsing                   |

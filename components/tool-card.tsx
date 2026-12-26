@@ -16,6 +16,7 @@ import {
   MessageCircleQuestion,
   Search,
   ShieldAlert,
+  Sparkles,
   Terminal,
   XCircle,
 } from 'lucide-react';
@@ -44,6 +45,7 @@ const TOOL_ICONS: Record<ToolName, typeof Terminal> = {
   todo_write: ListChecks,
   ask_user: MessageCircleQuestion,
   subagent: Bot,
+  skill: Sparkles,
 };
 
 const TOOL_LABELS: Record<ToolName, string> = {
@@ -59,6 +61,7 @@ const TOOL_LABELS: Record<ToolName, string> = {
   todo_write: 'Todos',
   ask_user: 'Ask user',
   subagent: 'Subagent',
+  skill: 'Skill',
 };
 
 const STATUS_META: Record<ToolStatus, { label: string; tone: string }> = {

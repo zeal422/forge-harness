@@ -36,6 +36,7 @@ const TOOL_NAMES: readonly string[] = [
   'todo_write',
   'ask_user',
   'subagent',
+  'skill',
 ];
 const STATUSES: readonly string[] = [
   'running',
@@ -226,7 +227,6 @@ export async function POST(req: Request) {
     }
     drafts.push({ role: raw.role, content, meta, toolCalls });
   }
-
   if (Array.isArray(sessionPart.todos)) {
     for (const todo of sessionPart.todos) {
       if (

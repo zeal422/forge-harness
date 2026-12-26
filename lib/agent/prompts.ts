@@ -14,6 +14,8 @@ interface SystemPromptInput {
   instructions?: ProjectInstructions | null;
   /** Custom agents from .forge/agents, listed so the model can delegate. */
   agents?: Array<{ name: string; description: string }>;
+  /** Workspace skills from .forge/skills, listed by id so the model can load one. */
+  skills?: Array<{ id: string; name: string; description: string }>;
   /** Extra instructions for a custom subagent run. */
   agentInstructions?: string;
 }
@@ -307,6 +309,16 @@ Specialized subagents defined by this project (.forge/agents). Pass the agent's 
 ${input.agents.map((agent) => `- ${agent.name}: ${agent.description}`).join('\n')}`
       : '';
 
+  // Progressive disclosure: only id, label, and description reach the
+  // prompt. The skill body and supporting file contents load later
+  // through the skill tool when a task actually matches.
+  const skillsBlock =
+    input.skills && input.skills.length > 0
+      ? `# Skills
+Workspace skills defined by this project (.forge/skills). When a task matches a skill below, call the skill tool with its id to load the full instructions before working.
+${input.skills.map((skill) => `- ${skill.id}${skill.name !== skill.id ? ` (${skill.name})` : ''}: ${skill.description}`).join('\n')}`
+      : '';
+
   const agentInstructionsBlock = input.agentInstructions
     ? `# Agent instructions
 You are running as a specialized subagent. These instructions come from your definition file and take precedence over the generic advice above.
@@ -342,7 +354,7 @@ ${input.toolIndex}
 
 # Current todo list
 ${renderTodos(input.todos)}
-${instructionsBlock ? `\n${instructionsBlock}\n` : ''}${agentsBlock ? `\n${agentsBlock}\n` : ''}${
+${instructionsBlock ? `\n${instructionsBlock}\n` : ''}${agentsBlock ? `\n${agentsBlock}\n` : ''}${skillsBlock ? `\n${skillsBlock}\n` : ''}${
     agentInstructionsBlock ? `\n${agentInstructionsBlock}\n` : ''
   }
 # Response style

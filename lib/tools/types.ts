@@ -1,6 +1,7 @@
 import type { AgentEvent } from '../agent/types';
 import type { ToolName, ToolRisk, TodoItem } from '../types';
 import type { AgentConfig } from '../agent/agents';
+import type { WorkspaceSkill } from '../agent/skills';
 import type { HarnessStore } from '../db';
 
 export interface ToolResult {
@@ -25,6 +26,8 @@ export interface ToolContext {
   store?: HarnessStore;
   /** Custom agents from .forge/agents, resolvable by the subagent tool. */
   agents?: readonly AgentConfig[];
+  /** Workspace skills from .forge/skills, loadable by id via the skill tool. */
+  skills?: readonly WorkspaceSkill[];
   emit: (event: AgentEvent) => void;
   setTodos: (todos: TodoItem[]) => void;
   askUser: (

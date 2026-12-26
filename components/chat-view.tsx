@@ -109,7 +109,7 @@ export function ChatView({
             tests, and shows every action for approval.
           </p>
           <div className="mt-6 flex flex-wrap justify-center gap-1.5">
-            <Badge variant="accent">12 tools</Badge>
+            <Badge variant="accent">13 tools</Badge>
             <Badge variant="neutral">streaming runs</Badge>
             <Badge variant="neutral">sandboxed bash</Badge>
             <Badge variant="neutral">sqlite history</Badge>

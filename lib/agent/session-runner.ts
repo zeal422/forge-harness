@@ -20,6 +20,7 @@ import { runSetupPhase } from './setup-phase';
 import { createMcpToolset, type McpToolset } from '../tools/mcp';
 import { createLLMClientFor } from '../providers/llm-factory';
 import { loadCustomAgents } from './agents';
+import { loadWorkspaceSkills } from './skills';
 
 export interface StartRunOptions {
   sessionId: string;
@@ -179,8 +180,14 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     }
 
     const customAgents = loadCustomAgents(workspace);
+    // Skills load in plan mode too: they are read-only until the model
+    // calls the skill tool, same as custom agent definitions.
+    const loadedSkills = loadWorkspaceSkills(workspace);
     const dynamicToolNames = (mcp?.tools ?? []).map((tool) => tool.name);
-    const agentWarnings = [...loaded.errors, ...customAgents.errors].slice(0, 10);
+    const agentWarnings = [...loaded.errors, ...customAgents.errors, ...loadedSkills.errors].slice(
+      0,
+      10,
+    );
     if (planMode && hasProjectCommands) {
       agentWarnings.push(
         'forge.json setup commands, MCP servers, and HTTP hooks are skipped in plan mode.',
@@ -250,6 +257,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       hooks,
       sandboxPolicy,
       customAgents: customAgents.agents,
+      skills: loadedSkills.skills,
       getConfiguredSecrets,
       registry,
     });
@@ -306,6 +314,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       backgroundSubagents: backgroundTasks,
       runSubagent,
       agents: customAgents.agents,
+      skills: loadedSkills.skills,
       dynamicTools: mcp?.tools ?? [],
       hooks,
       sandbox: sandboxPolicy,

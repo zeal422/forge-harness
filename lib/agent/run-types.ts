@@ -4,6 +4,7 @@ import type { AgentEvent, AgentImage, LLMClient } from './types';
 import type { Summarizer } from './compaction';
 import type { PermissionRule } from './permissions';
 import type { AgentConfig } from './agents';
+import type { WorkspaceSkill } from './skills';
 import type { ToolContext, ToolDefinition } from '../tools/types';
 import type { BackgroundTaskQueue } from './background';
 import type { HookConfig } from './hooks';
@@ -57,6 +58,8 @@ export interface RunDeps {
   promptImages?: AgentImage[];
   /** Custom agents from .forge/agents: listed in the prompt, callable by name. */
   agents?: readonly AgentConfig[];
+  /** Workspace skills from .forge/skills: listed in the prompt, loadable by id. */
+  skills?: readonly WorkspaceSkill[];
   /** Configured secrets for redaction: a snapshot, or a getter; post-wait continuations pass force=true. */
   secrets?: ReadonlyArray<string> | ((force?: boolean) => ReadonlyArray<string>);
   /** When set (custom agent), the run only sees these tools by name. */

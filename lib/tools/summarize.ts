@@ -22,6 +22,8 @@ export function summarizeToolArgs(tool: ToolName, args: Record<string, unknown>)
       return String(args.url ?? '');
     case 'subagent':
       return String(args.description ?? '');
+    case 'skill':
+      return String(args.name ?? '');
     case 'ask_user':
       return String(args.question ?? '').slice(0, 160);
     case 'todo_write': {

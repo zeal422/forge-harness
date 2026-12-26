@@ -35,6 +35,16 @@ export function systemContent(ctx: PromptContext): string {
     git: ctx.git,
     instructions: ctx.instructions,
     agents: deps.agents?.map((agent) => ({ name: agent.name, description: agent.description })),
+    // A tool filter that hides the skill tool must also hide the listing,
+    // or the prompt would send the model to call a tool it cannot use.
+    skills:
+      !deps.toolFilter || deps.toolFilter.has('skill')
+        ? deps.skills?.map((skill) => ({
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+          }))
+        : undefined,
     agentInstructions: deps.agentInstructions,
   });
 }

@@ -73,7 +73,7 @@ lib/config             forge.json loader (strict zod schema: permissions,
                        smallModel, hooks, mcpServers, sandbox)
 lib/child-environment  minimal child-process environment shared by bash,
                        setup commands, MCP servers, and git metadata reads
-lib/tools              12 built-in tools + mcp.ts (stdio MCP client) +
+lib/tools              13 built-in tools + mcp.ts (stdio MCP client) +
                        sandbox.ts (bubblewrap wrapper) ──▶
 lib/workspace (path safety) ──▶ lib/db (node:sqlite, incl. the
                        permission_rules, snapshots and oauth_pending tables)
@@ -84,7 +84,7 @@ lib/workspace (path safety) ──▶ lib/db (node:sqlite, incl. the
 `runAgentLoop` in `lib/agent/loop.ts` drives one run:
 
 1. Persist the user message and add it to the in-memory history.
-2. Rebuild the system prompt (`lib/agent/prompts.ts`) with the workspace path, git status, current todos, permission mode, the tool index, the project instruction file (AGENTS.md, CLAUDE.md or GEMINI.md, first match, 16KB cap) and `LESSONS.md` under its own 8KB cap keeping the newest entries when truncated, loaded even when no instruction file exists.
+2. Rebuild the system prompt (`lib/agent/prompts.ts`) with the workspace path, git status, current todos, permission mode, the tool index, the project instruction file (AGENTS.md, CLAUDE.md or GEMINI.md, first match, 16KB cap) and `LESSONS.md` under its own 8KB cap keeping the newest entries when truncated, loaded even when no instruction file exists, plus runtime skills from `.forge/skills/` listed by id, label, and description only (bodies load on demand through the `skill` tool).
 3. Compact if needed (`lib/agent/compaction.ts`): history is measured in characters (`historyChars`: message content plus tool-call names and arguments) against a 160,000-character budget. A preflight check rejects histories whose unavoidable kept tail already exceeds the budget before any summarizer call; otherwise older messages are summarized, oversized tool results and assistant texts are trimmed with markers (never user messages, tool-call arguments, or the newest two messages), and the final candidate is rechecked after summary insertion. If it still exceeds the budget, the run fails with a content-free error before the main model call and no compaction event is emitted. Recent tool call/result pairs are kept paired. Manual `/compact` is a separate path: it measures persisted rows only (no live system prompt), persists the reduction, and warns when the result remains over budget, so a manual under-budget result does not guarantee the next automatic run fits once the system prompt is prepended. Token-level and full serialized-request budgeting remain future work.
 4. Stream the model response through the provider adapter (`LLMClient.stream`). Text deltas are buffered to turn end, redacted, and then emitted as SSE events.
 5. Execute tool calls one at a time. Each call is evaluated against the permission policy (`lib/agent/permissions.ts`): deny rules from `forge.json` and the `permission_rules` table first, then risk defaults and the plan gate, then allow rules. An `ask` decision parks the run in the run registry until the user posts an approval decision; "always allow" persists the proposed rule for future runs.

@@ -4,6 +4,7 @@ import { bashTool } from './bash';
 import { editFileTool, listDirTool, readFileTool, writeFileTool } from './fs';
 import { askUserTool, subagentTool, todoTool } from './interactive';
 import { globTool, grepTool } from './search';
+import { skillTool } from './skills';
 import type { ToolDefinition } from './types';
 import { fetchUrlTool, webSearchTool } from './web';
 
@@ -20,6 +21,7 @@ export const ALL_TOOLS: ToolDefinition[] = [
   todoTool,
   askUserTool,
   subagentTool,
+  skillTool,
 ];
 
 const TOOL_MAP = new Map<ToolName, ToolDefinition>(ALL_TOOLS.map((tool) => [tool.name, tool]));

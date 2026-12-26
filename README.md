@@ -9,8 +9,9 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 ## Features
 
 - **Streaming agent loop**: SSE events for text deltas, tool calls, approvals, questions, token usage, cost, steering messages and run completion.
-- **12 tools plus MCP**: bash, read/write/edit files, list directories, glob, grep, web search, URL fetch, todo list, ask-user and subagent, plus MCP servers from `forge.json` that join the registry per run with a conservative write risk (never shared across concurrent runs).
+- **13 tools plus MCP**: bash, read/write/edit files, list directories, glob, grep, web search, URL fetch, todo list, ask-user, subagent and skill loading, plus MCP servers from `forge.json` that join the registry per run with a conservative write risk (never shared across concurrent runs).
 - **Custom Markdown agents**: define specialized subagents in `.forge/agents/<name>.md` (description, tool restriction, model override, turn budget) and delegate to them by name through the `subagent` tool.
+- **Runtime workspace skills**: define project skills in `.forge/skills/<id>/SKILL.md` with YAML frontmatter. The system prompt lists only skill ids, labels, and descriptions (progressive disclosure); the model loads the full instructions on demand with the `skill` tool, which returns the body, the skill base directory, and supporting file paths.
 - **Image attachments**: paste, drop or attach screenshots (up to 4 per message). Endpoints that accept images receive them as vision input. Text-only endpoints receive an explicit note instead.
 - **Permission system**: `auto`, `default` (approval before writes and shell) and `plan` (read-only). Approvals support "allow once", "always allow" and an optional comment that is fed back to the model. "Always allow" remembers a scoped rule such as a command prefix, a directory or a domain, never the bare tool.
 - **Mid-run steering**: messages sent while a run is active are queued and delivered at the next turn boundary; subagents can run in the background (max 3) with results injected into the conversation.
@@ -44,7 +45,7 @@ Every provider is BYOK here: add a key in Settings > Providers or set the provid
 Full reference documentation lives in [`docs/`](./docs/README.md):
 
 - [Architecture](./docs/architecture.md): system diagram, agent loop, SSE event protocol, persistence
-- [Tools](./docs/tools.md): the 12 tools with arguments, risks and limits
+- [Tools](./docs/tools.md): the 13 tools with arguments, risks and limits
 - [Permissions & security](./docs/permissions.md): modes, approval flow, sandboxing, threat model
 - [Providers, BYOK & OAuth](./docs/providers.md): provider catalog, encrypted keys, OAuth setup
 - [Projects & settings](./docs/projects.md): project folders, scratch sessions, Settings defaults, folder browsing
@@ -84,7 +85,7 @@ lib/agent                        lib/providers
   └── llm/             shared / openai-compatible / anthropic / other adapters
                                │
                                ▼
-lib/tools (12 tools)  ──▶  lib/workspace (path safety)  ──▶  lib/db/ (SQLite repositories)
+lib/tools (13 tools)  ──▶  lib/workspace (path safety)  ──▶  lib/db/ (SQLite repositories)
 ```
 
 ### Agent loop
@@ -181,6 +182,28 @@ Review changed files for edge cases and error handling.
 ```
 
 The system prompt lists every valid agent; the model delegates with `subagent({ "agent": "reviewer", ... })`. Invalid files surface as a config warning and are skipped. See [tools](./docs/tools.md#custom-agents).
+
+### Runtime skills
+
+Drop skill definitions in the session workspace:
+
+```
+workspaces/<session>/.forge/skills/release-check/SKILL.md
+```
+
+```markdown
+---
+name: Release Check
+description: Verifies a release before tagging
+---
+
+Run the test suite, then check every changelog entry.
+Supporting templates live beside this file in references/.
+```
+
+The directory name is the skill id and must match `^[a-z0-9][a-z0-9-]{0,63}$`. The `description` frontmatter field is required (capped at 500 characters), `name` is an optional display label capped at 100 characters that falls back to the id, and the Markdown body is the instructions. At most 50 skills load per run and each `SKILL.md` is capped at 32KB; invalid entries are skipped with a config warning, and discovery failures other than a missing skills directory (an unreadable `.forge` or skills root, an unresolvable path) are reported the same way instead of looking like an empty skills directory. Skills load in plan mode too, since loading one is read-only.
+
+The system prompt lists only each skill id, label, and description. When a task matches, the model calls `skill({ "name": "release-check" })`, which returns the full body, the skill base directory, and up to 10 supporting file paths (regular files inside the skill directory, sorted; contents are never read at load or tool time, so the model opens a specific file with `read_file` when needed). Reads are descriptor-bound: `SKILL.md` and directories are opened with no-follow semantics and verified by device/inode identity and the opened descriptor's own path, so swapping a skill file or directory for an outside symlink between validation and reading loads no outside content. Skill loading requires readable `/proc/self/fd` (Linux): on macOS and Windows, where it is unreadable, skills are rejected with a config warning and are not loaded via path-only re-resolution, while other tools and the UI are unaffected. Symlinked skill directories, symlinked `SKILL.md` files, and supporting-file symlinks are rejected or skipped, and skill output passes through the same redaction as other tool results. The supporting-file walk is budgeted (at most 500 entries visited per skill and 100 per directory, exported as `MAX_SKILL_WALK_ENTRIES` and `MAX_SKILL_WALK_PER_DIR`); exceeding the budget truncates the listing with a config warning in every permission mode, while the usual 10-file result cap alone is not an error. Subagents receive the run's skill snapshot unless a custom agent's `tools` list excludes the `skill` tool. See [tools](./docs/tools.md#runtime-skills).
 
 ### Rewind and steering
 

@@ -44,7 +44,7 @@ If no tests or probes were run, say "static inspection only, not executed" and a
 
 ## Platform notes
 
-Workspace file preview proves containment from the opened file descriptor via `/proc/self/fd`, which exists on Linux. On macOS and Windows the preview route refuses every read with a 400 by design (fail closed); chat, tools and the rest of the UI are unaffected.
+Workspace file preview proves containment from the opened file descriptor via `/proc/self/fd`, which exists on Linux. On macOS and Windows the preview route refuses every read with a 400 by design (fail closed); chat, tools and the rest of the UI are unaffected, with one skill-loading exception: runtime skill loading and supporting-file traversal require readable `/proc/self/fd` (Linux), so on macOS and Windows skills are rejected with a loader/config warning and are not loaded via path-only re-resolution. Workspace preview continues to fail closed there, and other tools/UI are unaffected.
 
 ## Deployment on Vercel (hybrid, ephemeral)
 

@@ -28,6 +28,7 @@ function makeSubagent(events: AgentEvent[]) {
     dynamicTools: [],
     hooks: { preToolUse: [], postToolUse: [], runEnd: [] },
     customAgents: [],
+    skills: [],
     getConfiguredSecrets: () => [],
   });
 }

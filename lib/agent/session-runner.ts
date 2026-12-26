@@ -20,6 +20,7 @@ import { runSetupPhase } from './setup-phase';
 import { createMcpToolset, type McpToolset } from '../tools/mcp';
 import { createLLMClientFor } from '../providers/llm-factory';
 import { loadCustomAgents } from './agents';
+import { collectProjectInstructions } from './prompts';
 import { loadWorkspaceSkills } from './skills';
 import { loadWorkspaceCommands } from './custom-commands';
 
@@ -248,6 +249,14 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       );
     }
 
+    // Instructions load once here, after setup, in every mode (they are
+    // read-only) so setup-generated instruction files are included and
+    // the loop and subagents share this snapshot instead of re-reading.
+    const instructions = collectProjectInstructions(workspace);
+    if (instructions?.errors?.length) {
+      emit({ type: 'config_warning', messages: instructions.errors.slice(0, 10) });
+    }
+
     const { backgroundTasks, runSubagent } = createSessionRunSubagent({
       sessionId: options.sessionId,
       llm,
@@ -264,6 +273,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       sandboxPolicy,
       customAgents: customAgents.agents,
       skills: loadedSkills.skills,
+      instructions,
       getConfiguredSecrets,
       registry,
     });
@@ -321,6 +331,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
       runSubagent,
       agents: customAgents.agents,
       skills: loadedSkills.skills,
+      instructions,
       dynamicTools: mcp?.tools ?? [],
       hooks,
       sandbox: sandboxPolicy,

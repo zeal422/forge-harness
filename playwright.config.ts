@@ -38,6 +38,11 @@ export default defineConfig({
         env: {
           HARNESS_DATA: `./${e2eDataDir}`,
           HARNESS_WORKSPACES: `./${e2eWorkspacesDir}`,
+          // Missing unless a test creates it: keeps the developer's real
+          // global instructions file out of every e2e prompt assertion. The
+          // path lives inside this run's data dir so the existing cleaner
+          // removes it with everything else.
+          FORGE_GLOBAL_INSTRUCTIONS: `./${e2eDataDir}/global/AGENTS.md`,
         },
       },
 });

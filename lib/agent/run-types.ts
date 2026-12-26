@@ -4,6 +4,7 @@ import type { AgentEvent, AgentImage, LLMClient } from './types';
 import type { Summarizer } from './compaction';
 import type { PermissionRule } from './permissions';
 import type { AgentConfig } from './agents';
+import type { ProjectInstructions } from './prompts';
 import type { WorkspaceSkill } from './skills';
 import type { ToolContext, ToolDefinition } from '../tools/types';
 import type { BackgroundTaskQueue } from './background';
@@ -66,6 +67,12 @@ export interface RunDeps {
   toolFilter?: ReadonlySet<string>;
   /** Extra system instructions for a custom agent run. */
   agentInstructions?: string;
+  /**
+   * Instruction snapshot collected once by the session runner. When
+   * provided (including null), the loop does not re-read instruction files;
+   * direct loop callers omit it and keep the collect-here fallback.
+   */
+  instructions?: ProjectInstructions | null;
   isSubagent?: boolean;
   runSubagent?: ToolContext['runSubagent'];
   persist?: boolean;

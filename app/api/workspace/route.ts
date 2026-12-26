@@ -18,9 +18,16 @@ export async function GET(req: Request) {
     return apiError(error instanceof Error ? error.message : 'Workspace unavailable.', 400);
   }
   const tree = buildWorkspaceTree(workspace, { maxDepth: 5, maxEntries: 800 });
+  const collected = collectProjectInstructions(workspace);
   return json({
     tree,
     workspace,
-    instructionsFile: collectProjectInstructions(workspace)?.file ?? null,
+    instructionsFile: collected?.file ?? null,
+    instructions: {
+      global: collected?.global?.path ?? null,
+      root: collected?.file ?? null,
+      nested: (collected?.nested ?? []).map((entry) => `${entry.directory}/${entry.file}`),
+      rules: (collected?.rules ?? []).map((rule) => rule.file),
+    },
   });
 }

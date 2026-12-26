@@ -1,6 +1,7 @@
 import type { ApprovalRequest, PermissionMode } from '../types';
 import type { PermissionRule } from './permissions';
 import type { AgentConfig } from './agents';
+import type { ProjectInstructions } from './prompts';
 import type { WorkspaceSkill } from './skills';
 import type { ToolDefinition } from '../tools/types';
 import type { HookConfig } from './hooks';
@@ -30,6 +31,7 @@ export interface SessionSubagentDeps {
   sandboxPolicy?: { network: boolean };
   customAgents: AgentConfig[];
   skills: readonly WorkspaceSkill[];
+  instructions: ProjectInstructions | null;
   getConfiguredSecrets: (force?: boolean) => ReadonlyArray<string>;
   registry?: ReturnType<typeof getRunRegistry>;
 }
@@ -71,6 +73,7 @@ export function createSessionRunSubagent(deps: SessionSubagentDeps): {
     sandbox: deps.sandboxPolicy,
     agents: deps.customAgents,
     skills: deps.skills,
+    instructions: deps.instructions,
     secrets: deps.getConfiguredSecrets,
   };
   const runSubagentImpl = createSubagentRunner(subagentBase);

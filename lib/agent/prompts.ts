@@ -3,6 +3,20 @@ import fs from 'node:fs';
 import type { PermissionMode, TodoItem } from '../types';
 import { resolveInsideWorkspace } from '../workspace';
 import { buildEnvironment } from '../child-environment';
+import {
+  INSTRUCTION_FILES,
+  MAX_GLOBAL_INSTRUCTION_BYTES,
+  loadGlobalInstructions,
+  loadNestedInstructions,
+  type GlobalInstructionSource,
+  type LoadedGlobalInstructions,
+  type LoadedNestedInstructions,
+} from './instructions';
+import { loadWorkspaceRules, renderRulePrompt, type WorkspaceRule } from './rules';
+
+export { INSTRUCTION_FILES };
+export type { GlobalInstructionSource, LoadedGlobalInstructions, LoadedNestedInstructions };
+export type { WorkspaceRule };
 
 interface SystemPromptInput {
   workspace: string;
@@ -89,9 +103,6 @@ function renderTodos(todos: TodoItem[]): string {
     .join('\n');
 }
 
-/** Instruction files checked in order at the workspace root. */
-export const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md'] as const;
-
 // 16KB rather than 8KB: real instruction files commonly exceed 8KB, and a
 // mid-file cut drops whole rule sections. This cap stays a guardrail against
 // runaway files, not a sizing target for well-kept instructions.
@@ -110,6 +121,14 @@ export interface ProjectInstructions {
   content: string;
   truncated: boolean;
   lessons?: { content: string; truncated: boolean } | null;
+  /** User-level global instructions, when a non-empty file was found. */
+  global?: LoadedGlobalInstructions | null;
+  /** Scoped subdirectory instructions, shallowest first. */
+  nested?: LoadedNestedInstructions[];
+  /** Path-scoped rules from .forge/rules, in filename order. */
+  rules?: WorkspaceRule[];
+  /** Loader diagnostics merged for the run's config warnings. */
+  errors?: string[];
 }
 
 /**
@@ -240,10 +259,15 @@ function readCappedTextFile(
 /**
  * Reads the workspace's instruction file (AGENTS.md, CLAUDE.md or GEMINI.md,
  * first match wins; empty files are skipped) capped at 16KB, plus LESSONS.md
- * under its own 8KB cap keeping the newest entries. Returns null only when
- * neither file yields content.
+ * under its own 8KB cap keeping the newest entries, the user-level global
+ * file, nested subdirectory instructions, and path-scoped rules. Returns
+ * null only when none of them yield content. Loader diagnostics ride along
+ * on `errors` so the session runner can merge them into config warnings.
  */
-export function collectProjectInstructions(workspace: string): ProjectInstructions | null {
+export function collectProjectInstructions(
+  workspace: string,
+  source?: GlobalInstructionSource,
+): ProjectInstructions | null {
   let instructions: ProjectInstructions | null = null;
   for (const name of INSTRUCTION_FILES) {
     const read = readCappedTextFile(workspace, name, MAX_INSTRUCTION_BYTES);
@@ -254,26 +278,67 @@ export function collectProjectInstructions(workspace: string): ProjectInstructio
   }
 
   const lessons = readCappedTextFile(workspace, LESSONS_FILE, MAX_LESSONS_BYTES, 'tail');
-  if (!instructions && !lessons) return null;
+  const { global, errors: globalErrors } = loadGlobalInstructions(source);
+  const { nested, errors: nestedErrors } = loadNestedInstructions(workspace);
+  const { rules, errors: ruleErrors } = loadWorkspaceRules(workspace);
+  const errors = [...globalErrors, ...nestedErrors, ...ruleErrors];
+  // Errors-only snapshots still return so the runner can surface them as
+  // config warnings; rendering ignores an otherwise empty snapshot.
+  const empty = !instructions && !lessons && !global && nested.length === 0 && rules.length === 0;
+  if (empty && errors.length === 0) return null;
   return {
     file: instructions?.file ?? null,
     content: instructions?.content ?? '',
     truncated: instructions?.truncated ?? false,
     lessons,
+    global,
+    nested,
+    rules,
+    errors,
   };
 }
 
 function renderProjectInstructions(instructions: ProjectInstructions): string {
   const lessons = instructions.lessons ?? null;
-  if (!instructions.file && !lessons) return '';
+  const global = instructions.global ?? null;
+  const nested = instructions.nested ?? [];
+  const rules = instructions.rules ?? [];
+  const hasExtensions = Boolean(global) || nested.length > 0 || rules.length > 0;
+  if (!instructions.file && !lessons && !hasExtensions) return '';
 
-  const parts = [
-    '# Project instructions',
-    instructions.file
-      ? `Loaded from ${instructions.file}${instructions.truncated ? ` (truncated to ${MAX_INSTRUCTION_BYTES / 1024}KB)` : ''}. This repository describes itself below; where it conflicts with the generic advice above, the repository guidance wins.`
-      : 'No instruction file was found in this workspace, but its lessons log was loaded below.',
-  ];
+  const parts = ['# Project instructions'];
+  if (hasExtensions)
+    parts.push(
+      'Instruction precedence, lowest to highest: global user instructions are defaults, then root project instructions, then nested directory instructions (deeper, more specific directories override shallower ones), then matching path-scoped rules. Path-scoped rules apply only to matching paths and are listed in filename order; later matching rules override earlier matching rules on conflict.',
+    );
+  if (global)
+    parts.push(
+      `## Global instructions (from ${global.path}${global.truncated ? `, truncated to ${MAX_GLOBAL_INSTRUCTION_BYTES / 1024}KB` : ''})\n\n${global.content}`,
+    );
+  if (instructions.file) {
+    parts.push(
+      `## Root instructions (${instructions.file})\nLoaded from ${instructions.file}${instructions.truncated ? ` (truncated to ${MAX_INSTRUCTION_BYTES / 1024}KB)` : ''}. This repository describes itself below; where it conflicts with the generic advice above, the repository guidance wins.`,
+    );
+  } else if (hasExtensions)
+    parts.push(
+      'No root instruction file was found in this workspace, but global, nested, or path-scoped instructions were loaded below and still apply.',
+    );
+  else
+    parts.push(
+      'No instruction file was found in this workspace, but its lessons log was loaded below.',
+    );
   if (instructions.content) parts.push(instructions.content);
+  for (const entry of nested) {
+    parts.push(
+      `## Nested instructions for ${entry.directory}/ (${entry.file}${entry.truncated ? ', truncated to fit the nested instruction budget' : ''})\nApplies to files under ${entry.directory}/ in this workspace. On conflict, deeper nested instructions override shallower ones.\n\n${entry.content}`,
+    );
+  }
+  if (rules.length > 0) {
+    const rendered = rules.map((rule) => renderRulePrompt(rule)).join('\n\n');
+    parts.push(
+      `## Path-scoped rules\nThese rules apply only to matching paths, in filename order; later matching rules override earlier matching rules on conflict.\n\n${rendered}`,
+    );
+  }
   if (lessons) {
     parts.push(
       `## Lessons learned (LESSONS.md${lessons.truncated ? `, truncated to ${MAX_LESSONS_BYTES / 1024}KB, newest entries kept` : ''})\nRecorded failure modes for this project, each with its symptom, cause, guard, and proof. Treat them as standing warnings: do not repeat a guarded mistake, and when a fix reveals a new recurring failure mode, append a matching entry to LESSONS.md.\n\n${lessons.content}`,

@@ -7,6 +7,7 @@ import type { HookConfig } from './hooks';
 import type { PermissionRule } from './permissions';
 import type { Summarizer } from './compaction';
 import type { ToolContext, ToolDefinition } from '../tools/types';
+import type { ProjectInstructions } from './prompts';
 import type { ApprovalResponse } from './run-registry';
 import type { LLMClient } from './types';
 import { runAgentLoop } from './loop';
@@ -37,6 +38,8 @@ export function createSubagentRunner(base: {
   agents?: readonly AgentConfig[];
   /** Workspace skills from .forge/skills, loadable by id. */
   skills?: readonly WorkspaceSkill[];
+  /** Instruction snapshot shared with the parent run; subagents never re-read. */
+  instructions?: ProjectInstructions | null;
   /** Configured secrets, redacted from subagent tool output exactly like the main loop. */
   secrets?: ReadonlyArray<string> | (() => ReadonlyArray<string>);
 }): NonNullable<ToolContext['runSubagent']> {
@@ -77,6 +80,7 @@ export function createSubagentRunner(base: {
         hooks: base.hooks,
         sandbox: base.sandbox,
         skills: base.skills,
+        instructions: base.instructions,
         secrets: base.secrets,
       });
     } catch {

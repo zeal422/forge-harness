@@ -76,7 +76,13 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   const providerTools = toProviderTools(tools);
   const toolIndex = toolIndexForPrompt(tools);
   const gitInfo = collectGitInfo(deps.workspace);
-  const instructions = collectProjectInstructions(deps.workspace);
+  const instructions =
+    deps.instructions !== undefined
+      ? deps.instructions
+      : collectProjectInstructions(deps.workspace);
+  // Only the direct fallback reports its own collection problems; a supplied snapshot was already reported by the runner.
+  if (deps.instructions === undefined && instructions?.errors?.length)
+    safeEmit(deps.emit, { type: 'config_warning', messages: instructions.errors.slice(0, 10) });
   const summarizer: Summarizer =
     deps.summarizer ?? createSummarizer(deps.llm, deps.smallModel ?? deps.model);
 

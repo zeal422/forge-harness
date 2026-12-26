@@ -26,6 +26,19 @@ interface FileContent {
   sessionId: string;
 }
 
+interface InstructionsSummary {
+  global: string | null;
+  root: string | null;
+  nested: string[];
+  rules: string[];
+}
+
+interface WorkspaceResponse {
+  tree: WorkspaceTreeNode;
+  instructionsFile: string | null;
+  instructions?: InstructionsSummary;
+}
+
 function TreeRow({
   node,
   depth,
@@ -126,6 +139,7 @@ export function WorkspacePanel({
 }) {
   const [tree, setTree] = useState<WorkspaceTreeNode | null>(null);
   const [instructionsFile, setInstructionsFile] = useState<string | null>(null);
+  const [instructionsSummary, setInstructionsSummary] = useState<InstructionsSummary | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['.']));
   const [selected, setSelected] = useState<FileContent | null>(null);
   const [previewError, setPreviewError] = useState<{
@@ -147,13 +161,12 @@ export function WorkspacePanel({
     // opened after this point carry the current version stamp and stay valid
     // when the tree response lands; previous-version previews hide by stamp.
     openRequestRef.current += 1;
-    apiFetch<{ tree: WorkspaceTreeNode; instructionsFile: string | null }>(
-      `/api/workspace?sessionId=${encodeURIComponent(sessionId)}`,
-    )
+    apiFetch<WorkspaceResponse>(`/api/workspace?sessionId=${encodeURIComponent(sessionId)}`)
       .then((result) => {
         if (cancelled) return;
         setTree(result.tree);
         setInstructionsFile(result.instructionsFile ?? null);
+        setInstructionsSummary(result.instructions ?? null);
         setError(null);
         setExpanded((previous) => new Set(['.', ...previous]));
       })
@@ -221,6 +234,25 @@ export function WorkspacePanel({
       ? previewError
       : null;
 
+  const summaryRoot = instructionsSummary?.root ?? instructionsFile;
+  const instructionFiles = [
+    ...(instructionsSummary?.global ? [`global: ${instructionsSummary.global}`] : []),
+    ...(summaryRoot ? [summaryRoot] : []),
+    ...(instructionsSummary?.nested ?? []),
+    ...(instructionsSummary?.rules ?? []),
+  ];
+  const firstNestedFile = instructionsSummary?.nested[0];
+  const globalBasename = instructionsSummary?.global?.split(/[\\/]/).filter(Boolean).at(-1);
+  const instructionBadge = instructionsFile
+    ? instructionsFile
+    : instructionsSummary?.global
+      ? `${globalBasename ?? 'AGENTS.md'} (global)`
+      : firstNestedFile
+        ? (firstNestedFile.split('/').pop() ?? 'nested instructions')
+        : instructionsSummary && instructionsSummary.rules.length > 0
+          ? `.forge/rules (${instructionsSummary.rules.length})`
+          : null;
+
   const copy = async () => {
     if (!visibleSelected) return;
     try {
@@ -275,9 +307,11 @@ export function WorkspacePanel({
           <span className="text-muted-2 font-mono text-[9px] tracking-widest uppercase">
             workspace files
           </span>
-          {instructionsFile ? (
-            <span title={`${instructionsFile} is injected into the system prompt`}>
-              <Badge variant="accent">{instructionsFile}</Badge>
+          {instructionBadge ? (
+            <span
+              title={`Currently discovered instruction files: ${instructionFiles.join(', ')}; instruction context is captured when a run starts`}
+            >
+              <Badge variant="accent">{instructionBadge}</Badge>
             </span>
           ) : null}
         </div>
@@ -286,12 +320,11 @@ export function WorkspacePanel({
           variant="ghost"
           onClick={() => {
             setLoading(true);
-            apiFetch<{ tree: WorkspaceTreeNode; instructionsFile: string | null }>(
-              `/api/workspace?sessionId=${encodeURIComponent(sessionId)}`,
-            )
+            apiFetch<WorkspaceResponse>(`/api/workspace?sessionId=${encodeURIComponent(sessionId)}`)
               .then((result) => {
                 setTree(result.tree);
                 setInstructionsFile(result.instructionsFile ?? null);
+                setInstructionsSummary(result.instructions ?? null);
               })
               .catch(() => {
                 // Keep the previous tree on transient failures.

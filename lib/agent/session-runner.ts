@@ -21,6 +21,7 @@ import { createMcpToolset, type McpToolset } from '../tools/mcp';
 import { createLLMClientFor } from '../providers/llm-factory';
 import { loadCustomAgents } from './agents';
 import { loadWorkspaceSkills } from './skills';
+import { loadWorkspaceCommands } from './custom-commands';
 
 export interface StartRunOptions {
   sessionId: string;
@@ -183,11 +184,16 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
     // Skills load in plan mode too: they are read-only until the model
     // calls the skill tool, same as custom agent definitions.
     const loadedSkills = loadWorkspaceSkills(workspace);
+    // Custom command problems surface like skill problems in every mode;
+    // templates themselves are re-read at invoke time, not held per run.
+    const loadedCommands = loadWorkspaceCommands(workspace);
     const dynamicToolNames = (mcp?.tools ?? []).map((tool) => tool.name);
-    const agentWarnings = [...loaded.errors, ...customAgents.errors, ...loadedSkills.errors].slice(
-      0,
-      10,
-    );
+    const agentWarnings = [
+      ...loaded.errors,
+      ...customAgents.errors,
+      ...loadedCommands.errors,
+      ...loadedSkills.errors,
+    ].slice(0, 10);
     if (planMode && hasProjectCommands) {
       agentWarnings.push(
         'forge.json setup commands, MCP servers, and HTTP hooks are skipped in plan mode.',

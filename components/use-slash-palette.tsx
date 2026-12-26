@@ -15,9 +15,9 @@ import {
 import {
   filterSlashCommands,
   isExactSlashToken,
+  mergeSlashCommands,
   slashCompletion,
   slashPaletteToken,
-  SLASH_COMMANDS,
   type SlashCommand,
 } from '@/lib/client/slash';
 import { SlashCommandMenu } from './slash-command-menu';
@@ -50,12 +50,15 @@ export function useSlashPalette({
   textareaRef,
   helpOpen,
   onCloseHelp,
+  customCommands = [],
 }: {
   value: string;
   onChange: Dispatch<SetStateAction<string>>;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   helpOpen: boolean;
   onCloseHelp: () => void;
+  /** Custom commands for the composer's session workspace. */
+  customCommands?: readonly SlashCommand[];
 }): SlashPaletteControls {
   const [dismissed, setDismissed] = useState(false);
   const [selection, setSelection] = useState<{ token: string | null; index: number }>({
@@ -66,7 +69,7 @@ export function useSlashPalette({
   const paletteRef = useRef<HTMLDivElement>(null);
 
   const token = slashPaletteToken(value);
-  const commands = token ? filterSlashCommands(token) : [];
+  const commands = token ? filterSlashCommands(token, customCommands) : [];
   const open = token !== null && commands.length > 0 && !dismissed && !helpOpen;
   const activeIndex =
     selection.token === token && token ? Math.min(selection.index, commands.length - 1) : 0;
@@ -124,7 +127,7 @@ export function useSlashPalette({
       selectCommand(command);
       return true;
     }
-    if (event.key === 'Enter' && !event.shiftKey && !isExactSlashToken(value)) {
+    if (event.key === 'Enter' && !event.shiftKey && !isExactSlashToken(value, customCommands)) {
       const command = commands[activeIndex];
       if (!command) return false;
       event.preventDefault();
@@ -190,7 +193,7 @@ export function useSlashPalette({
       <div ref={helpRef} className="absolute inset-x-3 bottom-full z-[60] mb-2">
         <SlashCommandMenu
           mode="help"
-          commands={SLASH_COMMANDS}
+          commands={mergeSlashCommands(customCommands)}
           onClose={onCloseHelp}
           onSelect={(command) => {
             selectCommand(command);

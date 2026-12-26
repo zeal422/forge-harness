@@ -205,6 +205,25 @@ The directory name is the skill id and must match `^[a-z0-9][a-z0-9-]{0,63}$`. T
 
 The system prompt lists only each skill id, label, and description. When a task matches, the model calls `skill({ "name": "release-check" })`, which returns the full body, the skill base directory, and up to 10 supporting file paths (regular files inside the skill directory, sorted; contents are never read at load or tool time, so the model opens a specific file with `read_file` when needed). Reads are descriptor-bound: `SKILL.md` and directories are opened with no-follow semantics and verified by device/inode identity and the opened descriptor's own path, so swapping a skill file or directory for an outside symlink between validation and reading loads no outside content. Skill loading requires readable `/proc/self/fd` (Linux): on macOS and Windows, where it is unreadable, skills are rejected with a config warning and are not loaded via path-only re-resolution, while other tools and the UI are unaffected. Symlinked skill directories, symlinked `SKILL.md` files, and supporting-file symlinks are rejected or skipped, and skill output passes through the same redaction as other tool results. The supporting-file walk is budgeted (at most 500 entries visited per skill and 100 per directory, exported as `MAX_SKILL_WALK_ENTRIES` and `MAX_SKILL_WALK_PER_DIR`); exceeding the budget truncates the listing with a config warning in every permission mode, while the usual 10-file result cap alone is not an error. Subagents receive the run's skill snapshot unless a custom agent's `tools` list excludes the `skill` tool. See [tools](./docs/tools.md#runtime-skills).
 
+### Custom slash commands
+
+Drop prompt templates in the session workspace:
+
+```
+workspaces/<session>/.forge/commands/deploy.md
+```
+
+```markdown
+---
+description: Deploy the app to an environment
+argument-hint: <env>
+---
+
+Deploy $ARGUMENTS to production, then run the smoke checks.
+```
+
+The filename stem (the name without the `.md` extension) is the command name and must match `^[a-z0-9][a-z0-9-]{0,63}$`. The `description` frontmatter field is required (capped at 500 characters), `argument-hint` is optional (capped at 100 characters), and the body is the prompt template. At most 50 commands load and the complete file including frontmatter is capped at 32 KiB; discovery visits at most 500 directory entries (`MAX_COMMAND_DISCOVERY_ENTRIES`) then stops with a truncation diagnostic, and loader errors are capped at 20 (`MAX_COMMAND_DIAGNOSTICS`) with further problems collapsed into one summary. Invalid files are skipped with a config warning in every permission mode, a missing commands directory is silent, and built-in commands always win on name collision. Custom commands appear in the composer palette and `/help` for the active session's workspace. Invoking `/deploy staging` replaces every literal `$ARGUMENTS` with the raw arguments typed after the name (inner spacing and newlines preserved); without a placeholder the arguments are appended after a blank line, other `$` tokens stay untouched, and there is no `$1` substitution. The expanded prompt sends through the normal message path, including as steering text while a run is active. `/abort` remains available while an expansion is pending and cancels it, so the delayed prompt never sends after a stop. Templates are re-read and re-validated at invoke time, so a changed or deleted command fails with a clean toast (and the typed draft is restored) instead of sending stale content, and the expanded prompt is capped at 100,000 characters like a normal message. Reads are descriptor-bound like skills (no symlinked components or files, no-follow opens verified by device/inode identity and exact descriptor-link equality), and the commands directory itself is opened, verified by device/inode plus exact descriptor link, and enumerated through that pinned descriptor (closed on every exit, failing closed without readable procfs), so a swapped commands directory cannot leak outside filenames. Custom command loading requires readable `/proc/self/fd` (Linux): on macOS and Windows commands are rejected with a config warning and are not loaded via path-only re-resolution, while built-in commands and the rest of the UI are unaffected. See [tools](./docs/tools.md#custom-slash-commands).
+
 ### Rewind and steering
 
 Every user message has a hover **rewind** menu: restore workspace files only (the transcript stays), drop later messages (the selected message stays), or both. Snapshots capture the workspace state before each mutating tool call and keep the newest 100 per session. File rewind refuses while another session is running in the same, parent, or child workspace folder, and snapshots captured in a different folder refuse to restore into the current one.

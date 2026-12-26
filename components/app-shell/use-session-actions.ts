@@ -107,6 +107,7 @@ export function useSessionActions({
     runningRef.current = running;
   }, [running]);
   const switchingToRef = useRef<string | null>(null);
+  const deletingIdsRef = useRef(new Set<string>());
   const contentRevisionRef = useRef(0);
   const switchSeqRef = useRef(0);
   const [sessionLoadError, setSessionLoadError] = useState<string | null>(null);
@@ -396,6 +397,7 @@ export function useSessionActions({
     setUi,
     showToast,
     deletingRef,
+    deletingIdsRef,
     resetNoSessionComposer,
   });
 
@@ -433,6 +435,7 @@ export function useSessionActions({
     sessionLoadError,
     failedSessionId,
     switchingToSessionId,
+    switchingRefs: { switchingToRef, loadGenerationRef: loadGeneration, deletingIdsRef },
     selectSession,
     newSession,
     deleteSession,

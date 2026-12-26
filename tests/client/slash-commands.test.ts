@@ -488,6 +488,77 @@ describe('executeSlashCommand', () => {
     expect(valid.calls.sendMessage).toHaveBeenCalledWith(INIT_PROMPT);
   });
 
+  it('expands a custom command and sends the prompt through the normal path', async () => {
+    const expandCustomCommand = vi.fn(async (name: string, args: string) =>
+      name === 'deploy' ? `Deploy ${args} now.` : '',
+    );
+    const { ctx, calls } = context({ expandCustomCommand });
+    const parsed: ParsedSlash = {
+      kind: 'custom',
+      command: { name: 'deploy', description: 'Deploy it', custom: true },
+      args: 'staging',
+    };
+    await executeSlashCommand(parsed, ctx);
+    expect(expandCustomCommand).toHaveBeenCalledWith('deploy', 'staging');
+    expect(calls.sendMessage).toHaveBeenCalledWith('Deploy staging now.');
+    expect(calls.showToast).not.toHaveBeenCalled();
+  });
+
+  it('still sends a custom expansion while a run is active (steering semantics)', async () => {
+    const expandCustomCommand = vi.fn(async () => 'Steer text');
+    const { ctx, calls } = context({ running: true, expandCustomCommand });
+    const parsed: ParsedSlash = {
+      kind: 'custom',
+      command: { name: 'deploy', description: 'Deploy it', custom: true },
+      args: '',
+    };
+    await executeSlashCommand(parsed, ctx);
+    expect(calls.sendMessage).toHaveBeenCalledWith('Steer text');
+  });
+
+  it('toasts cleanly when a custom command cannot expand or has no session', async () => {
+    const parsed: ParsedSlash = {
+      kind: 'custom',
+      command: { name: 'deploy', description: 'Deploy it', custom: true },
+      args: '',
+    };
+
+    const noSession = context({
+      sessionId: null,
+      expandCustomCommand: vi.fn(async () => 'x'),
+    });
+    await executeSlashCommand(parsed, noSession.ctx);
+    expect(noSession.calls.showToast).toHaveBeenCalledWith(
+      'Create a session before using custom commands.',
+    );
+    expect(noSession.calls.sendMessage).not.toHaveBeenCalled();
+
+    const noExpander = context();
+    await executeSlashCommand(parsed, noExpander.ctx);
+    expect(noExpander.calls.showToast).toHaveBeenCalledWith(
+      'Custom command /deploy is unavailable.',
+    );
+
+    const failing = context({
+      expandCustomCommand: vi.fn(async () => {
+        throw new Error('Unknown custom command /deploy. It may have been removed.');
+      }),
+    });
+    await executeSlashCommand(parsed, failing.ctx);
+    expect(failing.calls.showToast).toHaveBeenCalledWith(
+      'Unknown custom command /deploy. It may have been removed.',
+    );
+    expect(failing.calls.sendMessage).not.toHaveBeenCalled();
+
+    const opaque = context({
+      expandCustomCommand: vi.fn(async () => {
+        throw 'boom-string';
+      }),
+    });
+    await executeSlashCommand(parsed, opaque.ctx);
+    expect(opaque.calls.showToast).toHaveBeenCalledWith('Custom command /deploy failed.');
+  });
+
   it('reports commands that are not implemented', async () => {
     const { ctx, calls } = context();
     const bogus = {

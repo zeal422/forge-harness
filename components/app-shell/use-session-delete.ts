@@ -29,6 +29,9 @@ export interface SessionDeleteDeps {
   setUi: Dispatch<SetStateAction<RunUiState>>;
   showToast: (message: string) => void;
   deletingRef: MutableRefObject<boolean>;
+  /** Ids with a DELETE in flight, marked synchronously before the await
+   * so delayed sends for the session can refuse before it completes. */
+  deletingIdsRef: MutableRefObject<Set<string>>;
   resetNoSessionComposer: () => void;
 }
 
@@ -54,6 +57,7 @@ export function useSessionDelete({
   setUi,
   showToast,
   deletingRef,
+  deletingIdsRef,
   resetNoSessionComposer,
 }: SessionDeleteDeps) {
   const [deleteInFlight, setDeleteInFlight] = useState(false);
@@ -70,6 +74,7 @@ export function useSessionDelete({
         return false;
       }
       deletingRef.current = true;
+      deletingIdsRef.current.add(id);
       setDeleteInFlight(true);
       let serverDeleted = false;
       try {
@@ -117,6 +122,7 @@ export function useSessionDelete({
         showToast(error instanceof Error ? error.message : 'Failed to delete session.');
         return serverDeleted;
       } finally {
+        deletingIdsRef.current.delete(id);
         deletingRef.current = false;
         setDeleteInFlight(false);
       }
@@ -126,6 +132,7 @@ export function useSessionDelete({
       activeSessionRef,
       clearSwitching,
       deletingRef,
+      deletingIdsRef,
       creatingRef,
       deletedIdsRef,
       failedSessionIdRef,

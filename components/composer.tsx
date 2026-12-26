@@ -14,27 +14,23 @@ import {
 import { ArrowUp, CornerDownRight, ImagePlus, Square, X } from 'lucide-react';
 import type { PermissionMode } from '@/lib/types';
 import type { ConfigProviderSummary } from '@/lib/client/types';
-import { parseSlashCommand } from '@/lib/client/slash';
+import { parseSlashCommand, type SlashCommand } from '@/lib/client/slash';
 import { cx } from '@/lib/utils';
 import { Select } from './ui/select';
 import { ContextMeter } from './context-meter';
 import { useComposerRestore } from './use-composer-restore';
 import { useComposerImages } from './use-composer-images';
 import { ALLOWED_IMAGE_TYPES, MAX_IMAGES, type ComposerImage } from './composer-images';
-
 export type { ComposerImage } from './composer-images';
 import { Kbd } from './ui';
 import { MODE_LABELS, MODE_TOOLTIPS } from './permission-modes';
 import { useSlashPalette } from './use-slash-palette';
-
 const MODE_HINTS: Record<PermissionMode, string> = {
   auto: 'Auto: tools run without approval',
   default: 'Default: writes and shell need approval',
   plan: 'Plan: read-only research',
 };
-
 const noop = () => {};
-
 export interface ComposerProps {
   value: string;
   onChange: Dispatch<SetStateAction<string>>;
@@ -85,10 +81,10 @@ export interface ComposerProps {
   messageBodyLimitBytes?: number;
   helpOpen?: boolean;
   onCloseHelp?: () => void;
+  customSlashCommands?: readonly SlashCommand[];
   onSend: (content: string, images: ComposerImage[], submissionId?: string) => void;
   onStop: () => void;
 }
-
 export function Composer({
   value,
   onChange,
@@ -119,6 +115,7 @@ export function Composer({
   messageBodyLimitBytes,
   helpOpen = false,
   onCloseHelp = noop,
+  customSlashCommands = [],
   onSend,
   onStop,
 }: ComposerProps) {
@@ -129,6 +126,7 @@ export function Composer({
     textareaRef,
     helpOpen,
     onCloseHelp,
+    customCommands: customSlashCommands,
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [imageErrorState, setImageErrorState] = useState<{
@@ -208,15 +206,20 @@ export function Composer({
       return;
     }
     const steering = running && content.length > 0;
+    // Custom commands keep the untrimmed draft so trailing spaces and
+    // newlines reach expansion and exact restoration; others stay trimmed.
+    const rawParsed = parseSlashCommand(value, customSlashCommands);
+    const effectiveContent = rawParsed?.kind === 'custom' ? value : content;
     // Slash commands never consume attachments either: local commands
-    // are pure UI actions and /init sends text only, so clearing here
+    // are pure UI actions, and /init and custom expansions send text
+    // only, so clearing here
     // would discard images into a record that settles silently or
     // persists without them. Keep them attached like steering does;
     // the record then carries no images, so a failed /init restores
     // its text without duplicating attachments that never left.
-    const slashCommand = !steering && parseSlashCommand(content) !== null;
+    const slashCommand = !steering && rawParsed !== null;
     const keepImages = steering || slashCommand;
-    const submissionId = recordSubmit(content, keepImages ? [] : images, steering);
+    const submissionId = recordSubmit(effectiveContent, keepImages ? [] : images, steering);
     // Clear before onSend: a guard rejection settles the submission
     // synchronously and restores into the cleared draft.
     onChange('');
@@ -233,7 +236,7 @@ export function Composer({
       onClearScopeImageWarning?.();
       setImageError(null);
     }
-    onSend(content, keepImages ? [] : images, submissionId ?? undefined);
+    onSend(effectiveContent, keepImages ? [] : images, submissionId ?? undefined);
     if (textareaRef.current) textareaRef.current.style.height = '0px';
   };
 

@@ -9,6 +9,7 @@ import { useSettingsProjects } from './app-shell/use-settings-projects';
 import { BootScreen } from './app-shell/boot-screen';
 import { useRunPanelEditor } from './run-panel-state';
 import { useComposerSubmit } from './app-shell/use-composer-submit';
+import { useCustomSlashCommands } from './app-shell/use-custom-slash-commands';
 import { useLgUp, type MobilePanel } from './app-shell/mobile-drawers';
 import { useScopedImages } from './app-shell/use-scoped-images';
 import { useSessionHandlers } from './app-shell/use-session-handlers';
@@ -30,9 +31,7 @@ export function AppShell() {
   const [session, setSession] = useState<SessionDetail | null>(null);
   const [ui, setUi] = useState<RunUiState>(INITIAL_RUN_UI);
   const uiMessagesRef = useRef(ui.messages);
-  useEffect(() => {
-    uiMessagesRef.current = ui.messages;
-  }, [ui.messages]);
+  useEffect(() => void (uiMessagesRef.current = ui.messages), [ui.messages]);
   const [providerId, setProviderId] = useState('zai');
   const [model, setModel] = useState('glm-4-plus');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -124,6 +123,7 @@ export function AppShell() {
     sessionLoadError,
     failedSessionId,
     switchingToSessionId,
+    switchingRefs,
     selectSession,
     newSession,
     deleteSession,
@@ -215,9 +215,7 @@ export function AppShell() {
     getLazyCreateProjectId: () => lazyCreateProjectIdRef.current(),
   });
   const runPanelEditor = useRunPanelEditor(session, handleSessionChanged, deleteInFlight);
-  useEffect(() => {
-    syncEditor(runPanelEditor, sessionId);
-  }, [runPanelEditor, sessionId, syncEditor]);
+  useEffect(() => syncEditor(runPanelEditor, sessionId), [runPanelEditor, sessionId, syncEditor]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 3500);
@@ -286,6 +284,7 @@ export function AppShell() {
     setUi,
     activeSessionRef,
   });
+  const customSlashCommands = useCustomSlashCommands(sessionId, ui.workspaceVersion);
   const { submit, helpOpen, closeHelp } = useComposerSubmit({
     sessionId,
     session,
@@ -298,6 +297,8 @@ export function AppShell() {
     running: ui.run.status === 'running',
     model,
     providers: config?.providers ?? [],
+    customSlashCommands,
+    switchingRefs,
     sendMessage,
     onForeignVerdict,
     runGenerationRef,
@@ -439,6 +440,7 @@ export function AppShell() {
         onSend: (content, images, submissionId) => void submit(content, images, submissionId),
         helpOpen,
         onCloseHelp: closeHelp,
+        customSlashCommands,
         onStop: () => void stop(),
       }}
     />

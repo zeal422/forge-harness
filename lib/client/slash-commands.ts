@@ -39,6 +39,11 @@ export interface SlashCommandContext {
   showToast: (message: string) => void;
   showSlashHelp: () => void;
   compactSession: (sessionId: string) => Promise<CompactResponse>;
+  /**
+   * Expands a custom command server-side for this session and returns the
+   * prompt to send. Absent means custom commands cannot run in this shell.
+   */
+  expandCustomCommand?: (name: string, args: string) => Promise<string>;
 }
 
 /**
@@ -51,6 +56,28 @@ export async function executeSlashCommand(
 ): Promise<void> {
   if (parsed.kind === 'unknown') {
     ctx.showToast(`Unknown command /${parsed.name}. Type /help for the list.`);
+    return;
+  }
+  if (parsed.kind === 'custom') {
+    // Custom commands expand server-side (the template never ships to the
+    // client) and the expanded prompt rides the normal send path, so
+    // draft/restore and steering semantics match a typed message.
+    if (!ctx.sessionId) {
+      ctx.showToast('Create a session before using custom commands.');
+      return;
+    }
+    if (!ctx.expandCustomCommand) {
+      ctx.showToast(`Custom command /${parsed.command.name} is unavailable.`);
+      return;
+    }
+    try {
+      const prompt = await ctx.expandCustomCommand(parsed.command.name, parsed.args);
+      await ctx.sendMessage(prompt);
+    } catch (error) {
+      ctx.showToast(
+        error instanceof Error ? error.message : `Custom command /${parsed.command.name} failed.`,
+      );
+    }
     return;
   }
   const { command, args } = parsed;

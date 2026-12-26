@@ -23,6 +23,18 @@ export function validateProviderPresets(
     issues.push({ providerId, message });
   };
 
+  // A bare https:// prefix passes strings like "https://" and "https://?x"
+  // that new URL rejects, so docs and OAuth endpoints need a real parse
+  // with an https protocol and a nonempty hostname.
+  const isValidHttpsUrl = (value: string): boolean => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+    } catch {
+      return false;
+    }
+  };
+
   for (const preset of presets) {
     const id = preset.id;
     if (!/^[a-z0-9-]+$/.test(id)) fail(id, 'id must be lowercase kebab-case');
@@ -30,7 +42,7 @@ export function validateProviderPresets(
     ids.add(id);
 
     if (!preset.label.trim()) fail(id, 'label is empty');
-    if (!preset.docsUrl.startsWith('https://')) fail(id, 'docsUrl must use https');
+    if (!isValidHttpsUrl(preset.docsUrl)) fail(id, 'docsUrl must be a valid https URL');
     if (!preset.baseUrl.trim()) {
       fail(id, 'baseUrl is empty');
     }
@@ -61,6 +73,11 @@ export function validateProviderPresets(
       const modelIds = new Set<string>();
       for (const model of preset.models) {
         if (!model.id.trim()) fail(id, 'has an empty model id');
+        // Model ids go to provider APIs verbatim, so padding is an error
+        // here rather than something to trim into a false duplicate.
+        else if (model.id !== model.id.trim()) {
+          fail(id, `model id ${JSON.stringify(model.id)} has leading or trailing whitespace`);
+        }
         if (modelIds.has(model.id)) fail(id, `duplicate model id ${model.id}`);
         modelIds.add(model.id);
       }
@@ -75,12 +92,15 @@ export function validateProviderPresets(
     if (preset.authMethods.includes('oauth') && !preset.oauth) {
       fail(id, 'advertises OAuth without an OAuth preset');
     }
+    if (preset.oauth && !preset.authMethods.includes('oauth')) {
+      fail(id, 'has an OAuth flow but does not advertise oauth');
+    }
     if (preset.oauth) {
-      if (!preset.oauth.authorizeUrl.startsWith('https://')) {
-        fail(id, 'OAuth authorizeUrl must use https');
+      if (!isValidHttpsUrl(preset.oauth.authorizeUrl)) {
+        fail(id, 'OAuth authorizeUrl must be a valid https URL');
       }
-      if (!preset.oauth.tokenUrl.startsWith('https://')) {
-        fail(id, 'OAuth tokenUrl must use https');
+      if (!isValidHttpsUrl(preset.oauth.tokenUrl)) {
+        fail(id, 'OAuth tokenUrl must be a valid https URL');
       }
       if (!preset.oauth.clientIdEnv.trim()) fail(id, 'OAuth clientIdEnv is empty');
     }

@@ -47,6 +47,20 @@ describe('collectGitInfo', () => {
     expect(info.status?.some((line) => line.includes('dirty.txt'))).toBe(true);
     expect(info.recentCommits?.[0]).toContain('first commit');
   });
+  it('reports a detached HEAD checkout as branch null', () => {
+    execFileSync('git', ['checkout', '--detach', 'HEAD'], { cwd: repo });
+    const info = collectGitInfo(repo);
+    expect(info).toMatchObject({ isRepo: true, branch: null });
+    const prompt = buildSystemPrompt({
+      workspace: repo,
+      mode: 'auto',
+      todos: [],
+      model: 'm',
+      toolIndex: '',
+    });
+    expect(prompt).toContain('detached HEAD');
+    execFileSync('git', ['checkout', '-'], { cwd: repo });
+  });
 
   it('renders empty status and commit lists for a clean repo', () => {
     const clean = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-clean-'));
@@ -361,6 +375,17 @@ describe('collectProjectInstructions', () => {
       instructions: null,
     });
     expect(plain).not.toContain('# Project instructions');
+  });
+  it('returns the read result even when closeSync throws', () => {
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), 'close failure guidance');
+    vi.spyOn(fs, 'closeSync').mockImplementation(() => {
+      throw new Error('x');
+    });
+    try {
+      expect(collectProjectInstructions(workspace)?.content).toBe('close failure guidance');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('loads LESSONS.md alongside the instruction file', () => {

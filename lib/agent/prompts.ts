@@ -51,8 +51,11 @@ export function collectGitInfo(
   const logResult = run(['log', '--oneline', '-5']);
   // A failed status or log command is unavailable data, not empty data:
   // conflating the two would render a false "(clean)" or "(none)".
+  // A detached checkout makes rev-parse print the literal HEAD, which is
+  // not a branch name, so it maps to null and renders as detached HEAD.
+  const rawBranch = branchResult.stdout.trim();
   return {
-    branch: branchResult.stdout.trim(),
+    branch: rawBranch === 'HEAD' ? null : rawBranch,
     status:
       statusResult.status === 0
         ? statusResult.stdout
@@ -223,7 +226,12 @@ function readCappedTextFile(
   } catch {
     return null;
   } finally {
-    fs.closeSync(fd);
+    // A close failure must not mask the value the read already produced.
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // The descriptor is released by the kernel on process exit at worst.
+    }
   }
 }
 

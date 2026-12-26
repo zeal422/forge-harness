@@ -116,12 +116,98 @@ describe('provider catalog contract', () => {
     );
   });
 
+  it('rejects model ids with leading or trailing whitespace', () => {
+    for (const modelId of [' model-a', 'model-a ', '\tmodel-a']) {
+      const issues = validateProviderPresets([
+        preset({
+          models: [
+            { id: 'model-a', label: 'A' },
+            { id: modelId, label: 'B' },
+          ],
+        }),
+      ]);
+      expect(
+        issues.map((i) => i.message),
+        JSON.stringify(modelId),
+      ).toContain(`model id ${JSON.stringify(modelId)} has leading or trailing whitespace`);
+      expect(issues.map((i) => i.message)).not.toContain('defaultModel model-a is not in models');
+    }
+  });
+
+  it('catches an OAuth flow that is not advertised in authMethods', () => {
+    const issues = validateProviderPresets([
+      preset({
+        authMethods: ['api-key'],
+        oauth: {
+          authorizeUrl: 'https://example.com/authorize',
+          tokenUrl: 'https://example.com/token',
+          scope: 'read',
+          clientIdEnv: 'TEST_OAUTH_CLIENT_ID',
+          notes: '',
+        },
+      }),
+    ]);
+    expect(issues.map((issue) => issue.message)).toContain(
+      'has an OAuth flow but does not advertise oauth',
+    );
+  });
+
+  it('validates docsUrl and OAuth endpoints as https URLs with a hostname', () => {
+    for (const docsUrl of ['https://', 'https://?x', 'http://example.com/docs']) {
+      const issues = validateProviderPresets([preset({ docsUrl })]);
+      expect(
+        issues.map((i) => i.message),
+        docsUrl,
+      ).toContain('docsUrl must be a valid https URL');
+    }
+    const validDocs = validateProviderPresets([
+      preset({ docsUrl: 'https://example.com/docs/guide?x=1#section' }),
+    ]);
+    expect(validDocs.map((i) => i.message)).not.toContain('docsUrl must be a valid https URL');
+
+    const badOAuth = validateProviderPresets([
+      preset({
+        authMethods: ['oauth'],
+        oauth: {
+          authorizeUrl: 'https://',
+          tokenUrl: 'https://?x',
+          scope: 'read',
+          clientIdEnv: 'TEST_OAUTH_CLIENT_ID',
+          notes: '',
+        },
+      }),
+    ]);
+    expect(badOAuth.map((i) => i.message)).toContain(
+      'OAuth authorizeUrl must be a valid https URL',
+    );
+    expect(badOAuth.map((i) => i.message)).toContain('OAuth tokenUrl must be a valid https URL');
+
+    const goodOAuth = validateProviderPresets([
+      preset({
+        authMethods: ['api-key', 'oauth'],
+        oauth: {
+          authorizeUrl: 'https://example.com/oauth/authorize?prompt=consent',
+          tokenUrl: 'https://example.com/oauth/token#frag',
+          scope: 'read',
+          clientIdEnv: 'TEST_OAUTH_CLIENT_ID',
+          notes: '',
+        },
+      }),
+    ]);
+    expect(goodOAuth.map((i) => i.message)).not.toContain(
+      'OAuth authorizeUrl must be a valid https URL',
+    );
+    expect(goodOAuth.map((i) => i.message)).not.toContain(
+      'OAuth tokenUrl must be a valid https URL',
+    );
+  });
+
   it('catches malformed endpoints', () => {
     const issues = validateProviderPresets([
       preset({ baseUrl: 'https://api.example.com/v1/', docsUrl: 'http://example.com' }),
     ]);
     expect(issues.map((issue) => issue.message)).toContain('baseUrl must not end with a slash');
-    expect(issues.map((issue) => issue.message)).toContain('docsUrl must use https');
+    expect(issues.map((issue) => issue.message)).toContain('docsUrl must be a valid https URL');
   });
 
   it('catches malformed ids, labels, models and OAuth metadata', () => {
@@ -149,8 +235,8 @@ describe('provider catalog contract', () => {
     expect(messages).toContain('baseUrl is empty');
     expect(messages).toContain('has an empty model id');
     expect(messages).toContain('defaultModel nope is not in models');
-    expect(messages).toContain('OAuth authorizeUrl must use https');
-    expect(messages).toContain('OAuth tokenUrl must use https');
+    expect(messages).toContain('OAuth authorizeUrl must be a valid https URL');
+    expect(messages).toContain('OAuth tokenUrl must be a valid https URL');
     expect(messages).toContain('OAuth clientIdEnv is empty');
   });
 

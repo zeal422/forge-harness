@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.9] - 2026-12-25
+
+### Fixed
+
+- A detached HEAD checkout now renders as `detached HEAD` in the system prompt instead of a literal branch named `HEAD`. `collectGitInfo` maps the `HEAD` output of `git rev-parse --abbrev-ref HEAD` to a null branch while keeping repository detection, status, and recent commits unchanged.
+- Provider preset validation now rejects an OAuth flow that is not advertised in `authMethods`, model ids with leading or trailing whitespace (model ids reach provider APIs verbatim, so they are rejected rather than trimmed, and `defaultModel` still matches an exact model id), and malformed `docsUrl`, OAuth `authorizeUrl`, and OAuth `tokenUrl` values. Those URL fields now require a parseable https URL with a nonempty hostname instead of an `https://` prefix, while normal https URLs with a path, query, or fragment still pass.
+- Instruction and lessons file reads no longer lose their result when closing the file descriptor fails. The close in the reader cleanup is guarded so a close error cannot mask the content (or null) the read already produced.
+
 ## [0.2.8] - 2026-12-25
 
 ### Fixed

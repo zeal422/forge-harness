@@ -146,11 +146,11 @@ describe('useWorkspacePanelData', () => {
     expect(loaded.loading).toBe(false);
     expect(loaded.error).toBeNull();
 
-    // A refresh payload without a trusted field defaults to trusted.
+    // A refresh payload without a trusted field fails closed to untrusted.
     loaded.refresh();
     fake.apiCalls[1]!.resolve(payload({ trusted: undefined }));
     await flush();
-    expect(usePanel('session-1').trusted).toBe(true);
+    expect(usePanel('session-1').trusted).toBe(false);
 
     // A bare refresh payload clears the optional instruction fields.
     usePanel('session-1').refresh();

@@ -49,6 +49,8 @@ export interface StartRunOptions {
   /** Test seam: override the workspace and data directories. */
   workspace?: string;
   dataDir?: string;
+  /** Test seam: hook fetch forwarded to parent loop and subagents. */
+  hookFetch?: (input: string, init?: RequestInit) => Promise<Response>;
 }
 
 function failedRun(runId: string, error?: string): RunResult {
@@ -75,18 +77,15 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
   const providerId = options.providerId ?? session.providerId;
   const permissionMode = options.permissionMode ?? session.permissionMode;
 
-  // Resolve workspace and data directories before taking any reservation
-  // or claim, so a failure here leaves nothing to release.
+  // Resolve directories before any reservation, so failures release nothing.
   const workspace = options.workspace ?? resolveWorkspaceForSession(store, session);
   const dataDir = options.dataDir ?? resolveDataDir();
-  // Identity first, trust second: capture records only a folder already
-  // its canonical self, trust reads against that path, and the recheck
-  // after the lookup closes the swap window. Async phases recheck again.
+  // Identity first, trust second: capture records only a folder already its
+  // canonical self; the recheck after lookup closes the swap window.
   const workspaceIdentity = captureWorkspaceIdentity(workspace);
   const assertWorkspace = () => assertWorkspaceIdentity(workspace, workspaceIdentity);
   try {
-    // Trust is captured once here and governs the whole run, subagents
-    // included; flipping it mid-run only affects later runs.
+    // Trust is captured once here and governs the whole run, subagents included.
     const workspaceTrusted = store.isWorkspaceTrusted(workspaceIdentity.canonicalPath);
     assertWorkspaceIdentity(workspace, workspaceIdentity);
     // An explicitly supplied workspace claiming this session's recorded
@@ -308,6 +307,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
         assertWorkspace,
         dynamicTools: mcp?.tools ?? [],
         hooks,
+        hookFetch: options.hookFetch,
         sandboxPolicy,
         customAgents: customAgents.agents,
         skills: loadedSkills.skills,
@@ -348,6 +348,7 @@ export async function startSessionRun(options: StartRunOptions): Promise<RunResu
         instructions,
         dynamicTools: mcp?.tools ?? [],
         hooks,
+        hookFetch: options.hookFetch,
         sandbox: sandboxPolicy,
         assertWorkspace,
         secrets: getConfiguredSecrets,

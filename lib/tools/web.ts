@@ -3,7 +3,9 @@ import type { LookupAddress } from 'node:dns';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
+import { pipeline } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import type { Transform } from 'node:stream';
 import { z } from 'zod';
 import { stripHtml, truncate } from '../utils';
 import { isBlockedIpv6Literal, isPrivateIpAddress } from './ip-validation';
@@ -92,7 +94,10 @@ export type PinnedTransport = (
  * literals need no resolution and return no records; assertPublicUrl has
  * already refused private literals on every hop.
  */
-async function resolvePublicAddresses(hostnameRaw: string): Promise<LookupAddress[]> {
+export async function resolvePublicAddresses(
+  hostnameRaw: string,
+  options?: { allowPrivate?: boolean },
+): Promise<LookupAddress[]> {
   const hostname = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, '');
   if (isIP(hostname) !== 0) {
     return [];
@@ -106,24 +111,35 @@ async function resolvePublicAddresses(hostnameRaw: string): Promise<LookupAddres
   if (records.length === 0) {
     throw new ToolInputError(`Could not resolve ${hostname} to a public address.`);
   }
-  if (records.some((record) => isPrivateIpAddress(record.address))) {
+  if (!options?.allowPrivate && records.some((record) => isPrivateIpAddress(record.address))) {
     throw new ToolInputError('Fetching private or local network addresses is not allowed.');
   }
   return records;
 }
 
 /**
- * Lookup that always answers the first validated record, ignoring fresh
- * DNS. Honors the dns contract: `{ all: true }` callers (Node's connector
- * uses it for happy eyeballs) get the array form, others the scalar form.
+ * Lookup that answers only validated records, ignoring fresh DNS.
+ * Honors the dns contract: `{ all: true }` callers (Node's connector
+ * uses it for happy eyeballs) get every validated record, filtered to
+ * the requested family when one is supplied, so connect can fall back
+ * to a later validated address; scalar callers get the first record.
+ * Every record here was already refused upstream when private.
  */
 export function pinnedLookup(records: LookupAddress[]): LookupFunction {
   const first = records[0]!;
   return (_hostname, options, callback) => {
     if (options.all) {
-      (callback as (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void)(null, [
-        first,
-      ]);
+      const wanted =
+        options.family === 4 || options.family === 'IPv4'
+          ? 4
+          : options.family === 6 || options.family === 'IPv6'
+            ? 6
+            : undefined;
+      const filtered = wanted ? records.filter((record) => record.family === wanted) : records;
+      (callback as (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void)(
+        null,
+        filtered.length > 0 ? filtered : records,
+      );
       return;
     }
     (callback as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(
@@ -138,22 +154,36 @@ export function pinnedLookup(records: LookupAddress[]): LookupFunction {
  * Decodes a response body per its Content-Encoding. node:http does not
  * decompress, unlike fetch, so gzip, deflate, and Brotli bodies must be
  * decoded here; the size cap downstream then applies to decoded bytes.
- * Uncompressed and unrecognized encodings pass through untouched.
+ * Content-Encoding lists codings in application order, so decoding
+ * applies every recognized coding in reverse order (for example
+ * "gzip, br" was gzipped first, then Brotli compressed). Identity and
+ * unrecognized codings pass through untouched. The returned pipeline
+ * destroys every chained transform and the source response together,
+ * so early exits (cap, timeout, cancel) leak no socket.
  */
-function decodeBody(
+export function decodeBody(
   res: IncomingMessage,
   encoding: string | null,
 ): AsyncIterable<Uint8Array> & { destroy?: () => void } {
-  const token = encoding?.toLowerCase().split(',')[0]?.trim();
-  const stream =
-    token === 'gzip'
-      ? createGunzip()
-      : token === 'deflate'
-        ? createInflate()
-        : token === 'br'
-          ? createBrotliDecompress()
-          : null;
-  return stream ? res.pipe(stream) : res;
+  if (!encoding) return res;
+  const tokens = encoding
+    .toLowerCase()
+    .split(',')
+    .map((token) => token.trim())
+    .filter((token) => token.length > 0);
+  const transforms: Transform[] = [];
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const token = tokens[index];
+    if (token === 'gzip' || token === 'x-gzip') transforms.push(createGunzip());
+    else if (token === 'deflate') transforms.push(createInflate());
+    else if (token === 'br') transforms.push(createBrotliDecompress());
+  }
+  if (transforms.length === 0) return res;
+  return pipeline(
+    res,
+    ...(transforms as [Transform, ...Transform[]]),
+    () => undefined,
+  ) as unknown as AsyncIterable<Uint8Array> & { destroy?: () => void };
 }
 
 /**

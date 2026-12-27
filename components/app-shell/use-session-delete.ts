@@ -8,6 +8,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { apiFetch } from '@/lib/client/api';
+import { sessionDeleteFailureMessage } from '@/lib/client/workspace-delete';
 import type { SessionDetail, SessionSummary } from '@/lib/types';
 import { INITIAL_RUN_UI, type RunUiState } from '@/lib/client/run-events';
 
@@ -119,7 +120,7 @@ export function useSessionDelete({
           }
         }
       } catch (error) {
-        showToast(error instanceof Error ? error.message : 'Failed to delete session.');
+        showToast(sessionDeleteFailureMessage(error));
         return serverDeleted;
       } finally {
         deletingIdsRef.current.delete(id);

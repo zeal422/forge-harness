@@ -81,7 +81,7 @@ export function useWorkspacePanelData(
     workspace: string | null;
     trusted: boolean;
     loaded: boolean;
-  }>({ sessionId: '', workspace: null, trusted: true, loaded: false });
+  }>({ sessionId: '', workspace: null, trusted: false, loaded: false });
   const [loadedWorkspace, setLoadedWorkspace] = useState<{
     sessionId: string;
     workspace: string;
@@ -143,7 +143,7 @@ export function useWorkspacePanelData(
         setLoadedWorkspace({ sessionId: token.sessionId, workspace: result.workspace });
       }
       let trustedToApply: boolean | null = canApplyPanelTrust(coordinatorRef.current, token)
-        ? (result.trusted ?? true)
+        ? (result.trusted ?? false)
         : null;
       const latest =
         result.workspace && !hasPendingPanelTrustMutation(coordinatorRef.current)

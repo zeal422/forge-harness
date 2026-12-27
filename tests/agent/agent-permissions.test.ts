@@ -10,6 +10,7 @@ import {
 } from '@/lib/agent/agents';
 import { evaluatePermission, ruleFromConfig } from '@/lib/agent/permissions';
 import { createSubagentRunner } from '@/lib/agent/subagent';
+import type { FetchImpl } from '@/lib/agent/hooks';
 import { runAgentLoop } from '@/lib/agent/loop';
 import { HarnessStore } from '@/lib/db';
 import type { ApprovalRequest, PermissionMode } from '@/lib/types';
@@ -647,26 +648,23 @@ describe('custom agent permission application in subagent runs', () => {
 
   describe('plan-narrowed agent hook suppression', () => {
     const hooks = {
-      preToolUse: ['http://127.0.0.1:1/pre'],
-      postToolUse: ['http://127.0.0.1:1/post'],
-      runEnd: ['http://127.0.0.1:1/end'],
+      preToolUse: ['https://hooks.example/pre'],
+      postToolUse: ['https://hooks.example/post'],
+      runEnd: ['https://hooks.example/end'],
     };
 
-    function stubHookFetch(): string[] {
+    function stubHookFetch(): { calls: string[]; fetchImpl: FetchImpl } {
       const calls: string[] = [];
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: unknown) => {
-          calls.push(String(input));
-          return new Response('{}', { status: 200 });
-        }),
-      );
-      return calls;
+      const fetchImpl: FetchImpl = async (input) => {
+        calls.push(String(input));
+        return new Response('{}', { status: 200 });
+      };
+      return { calls, fetchImpl };
     }
 
     it('fires no hooks for a plan-narrowed agent under a default parent', async () => {
       fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed', 'utf8');
-      const calls = stubHookFetch();
+      const { calls, fetchImpl } = stubHookFetch();
       const llm = new ScriptedLLM([
         { calls: [call('r1', 'read_file', { path: 'seed.txt' })] },
         { text: 'done' },
@@ -682,6 +680,7 @@ describe('custom agent permission application in subagent runs', () => {
         emit: () => undefined,
         requestApproval: async () => ({ decision: 'deny' }),
         hooks,
+        hookFetch: fetchImpl,
         agents: [agentWith({ name: 'planner', permissionMode: 'plan' })],
       });
       await base({ description: 'd', prompt: 'p', agent: 'planner' });
@@ -691,7 +690,7 @@ describe('custom agent permission application in subagent runs', () => {
 
     it('fires all three hooks for a non-plan agent under an auto parent', async () => {
       fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed', 'utf8');
-      const calls = stubHookFetch();
+      const { calls, fetchImpl } = stubHookFetch();
       const llm = new ScriptedLLM([
         { calls: [call('r1', 'read_file', { path: 'seed.txt' })] },
         { text: 'done' },
@@ -707,20 +706,21 @@ describe('custom agent permission application in subagent runs', () => {
         emit: () => undefined,
         requestApproval: async () => ({ decision: 'deny' }),
         hooks,
+        hookFetch: fetchImpl,
         agents: [agentWith({ name: 'worker' })],
       });
       await runner({ description: 'd', prompt: 'p', agent: 'worker' });
       vi.unstubAllGlobals();
       expect(calls.sort()).toEqual([
-        'http://127.0.0.1:1/end',
-        'http://127.0.0.1:1/post',
-        'http://127.0.0.1:1/pre',
+        'https://hooks.example/end',
+        'https://hooks.example/post',
+        'https://hooks.example/pre',
       ]);
     });
 
     it('fires no hooks for a direct runner in an untrusted workspace', async () => {
       fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed', 'utf8');
-      const calls = stubHookFetch();
+      const { calls, fetchImpl } = stubHookFetch();
       const llm = new ScriptedLLM([
         { calls: [call('r1', 'read_file', { path: 'seed.txt' })] },
         { text: 'done' },
@@ -736,6 +736,7 @@ describe('custom agent permission application in subagent runs', () => {
         emit: () => undefined,
         requestApproval: async () => ({ decision: 'deny' }),
         hooks,
+        hookFetch: fetchImpl,
         workspaceTrusted: false,
         agents: [agentWith({ name: 'worker' })],
       });
@@ -746,7 +747,7 @@ describe('custom agent permission application in subagent runs', () => {
 
     it('direct runAgentLoop in plan mode fires no hooks', async () => {
       fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed', 'utf8');
-      const calls = stubHookFetch();
+      const { calls, fetchImpl } = stubHookFetch();
       const store = new HarnessStore(':memory:');
       try {
         const llm = new ScriptedLLM([
@@ -767,6 +768,7 @@ describe('custom agent permission application in subagent runs', () => {
           requestApproval: async () => ({ decision: 'deny' }),
           askUser: async () => '',
           hooks,
+          hookFetch: fetchImpl,
         });
         expect(result.status).toBe('completed');
       } finally {

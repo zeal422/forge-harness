@@ -5,9 +5,13 @@ import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/
 import { getRunRegistry } from '@/lib/agent/run-registry';
 import { proposeRule, type PermissionRule } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
-import { canonicalPathOrNull, getWorkspacePath } from '@/lib/workspace';
+import { canonicalPathOrNull } from '@/lib/workspace';
 import { assertWorkspaceIdentity } from '@/lib/workspace-identity';
-import { resolveWorkspaceForSession } from '@/lib/session-workspace';
+import {
+  birthtimeCapability,
+  identityMatchesStat,
+  resolveWorkspaceForSession,
+} from '@/lib/session-workspace';
 import { isVercelDeployment } from '@/lib/deploy-target';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 import { redactText } from '@/lib/security/redact';
@@ -47,7 +51,12 @@ export async function POST(req: Request) {
     if (activeWorkspace) return activeWorkspace;
     const store = getStore();
     const target = store.getSession(targetSessionId);
-    return target ? resolveWorkspaceForSession(store, target) : getWorkspacePath(targetSessionId);
+    // A missing session row has no workspace to scope a rule to. Throwing
+    // here fails proposal and persistence closed at every call site
+    // instead of fabricating and creating a managed folder for an id
+    // that is not a session.
+    if (!target) throw new Error(`Session not found: ${targetSessionId}`);
+    return resolveWorkspaceForSession(store, target);
   };
   if (parsed.data.always && parsed.data.decision === 'allow' && pending) {
     try {
@@ -115,10 +124,8 @@ export async function POST(req: Request) {
               const lst = fs.lstatSync(captured);
               identityOk =
                 stored.canonicalPath === captured &&
-                stat.isDirectory() &&
                 !lst.isSymbolicLink() &&
-                stat.dev === stored.dev &&
-                stat.ino === stored.ino;
+                identityMatchesStat(stored, stat, birthtimeCapability(captured));
             } catch {
               identityOk = false;
             }

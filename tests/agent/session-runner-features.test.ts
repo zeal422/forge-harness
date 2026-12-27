@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { HarnessStore, getStore, resetStoreForTests } from '@/lib/db';
 import {
   startSessionRun,
@@ -64,6 +66,9 @@ let events: AgentEvent[];
 beforeEach(() => {
   workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-runner2-'));
   store = new HarnessStore(':memory:');
+  // First-seen workspaces are untrusted by default now; this suite
+  // exercises trusted forge.json execution.
+  store.setWorkspaceTrust(workspace, true);
   sessionId = store.createSession({ model: 'test-model' }).id;
   events = [];
 });
@@ -156,30 +161,36 @@ describe('forge.json integration in startSessionRun', () => {
   });
 
   it('runs no project hooks in plan mode but fires them in auto mode', async () => {
-    const hookConfig = {
-      sandbox: { setup: ['printf setup-ran > setup-marker.txt'] },
-      mcpServers: { demo: { command: process.execPath, args: [SERVER_SCRIPT] } },
-      hooks: {
-        preToolUse: ['http://127.0.0.1:1/pre'],
-        postToolUse: ['http://127.0.0.1:1/post'],
-        runEnd: ['http://127.0.0.1:1/end'],
-      },
-    };
-    fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed-content', 'utf8');
-    const readResponses = () => [
-      { calls: [call('read-1', 'read_file', { path: 'seed.txt' })] },
-      { text: 'read it' },
-    ];
-
-    const planHookCalls: string[] = [];
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: unknown) => {
-        planHookCalls.push(String(input));
-        return new Response('{}', { status: 200 });
-      }),
-    );
+    // Real loopback hook server: private destinations need the operator
+    // opt-in, and the pinned transport replaces the old global-fetch stub.
+    const hookCalls: string[] = [];
+    const hookServer = http.createServer((req, res) => {
+      hookCalls.push(`${req.method} ${req.url}`);
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ decision: 'allow' }));
+    });
+    await new Promise<void>((resolve) => hookServer.listen(0, '127.0.0.1', resolve));
+    const { port } = hookServer.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}`;
+    const previousAllowPrivate = process.env.FORGE_HOOK_ALLOW_PRIVATE;
+    process.env.FORGE_HOOK_ALLOW_PRIVATE = '1';
     try {
+      const hookConfig = {
+        sandbox: { setup: ['printf setup-ran > setup-marker.txt'] },
+        mcpServers: { demo: { command: process.execPath, args: [SERVER_SCRIPT] } },
+        hooks: {
+          preToolUse: [`${base}/pre`],
+          postToolUse: [`${base}/post`],
+          runEnd: [`${base}/end`],
+        },
+      };
+      fs.writeFileSync(path.join(workspace, 'seed.txt'), 'seed-content', 'utf8');
+      const readResponses = () => [
+        { calls: [call('read-1', 'read_file', { path: 'seed.txt' })] },
+        { text: 'read it' },
+      ];
+
       writeForgeConfig(JSON.stringify(hookConfig));
       const planResult = await startSessionRun(
         runOptions({
@@ -188,7 +199,7 @@ describe('forge.json integration in startSessionRun', () => {
         }),
       );
       expect(planResult.status).toBe('completed');
-      expect(planHookCalls).toEqual([]);
+      expect(hookCalls).toEqual([]);
       expect(fs.existsSync(path.join(workspace, 'setup-marker.txt'))).toBe(false);
       const readResult = events.find(
         (event) =>
@@ -196,35 +207,11 @@ describe('forge.json integration in startSessionRun', () => {
           (event as { output?: string }).output?.includes('seed-content'),
       );
       expect(readResult).toBeDefined();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-    const warning = events.find((event) => event.type === 'config_warning') as
-      { messages: string[] } | undefined;
-    expect(warning?.messages.join('\n')).toContain('HTTP hooks are skipped in plan mode');
+      const warning = events.find((event) => event.type === 'config_warning') as
+        { messages: string[] } | undefined;
+      expect(warning?.messages.join('\n')).toContain('HTTP hooks are skipped in plan mode');
 
-    events.length = 0;
-    const autoHookCalls: string[] = [];
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: unknown) => {
-        autoHookCalls.push(String(input));
-        return new Response(JSON.stringify({ decision: 'allow' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }),
-    );
-    try {
-      writeForgeConfig(
-        JSON.stringify({
-          hooks: {
-            preToolUse: ['http://127.0.0.1:1/pre'],
-            postToolUse: ['http://127.0.0.1:1/post'],
-            runEnd: ['http://127.0.0.1:1/end'],
-          },
-        }),
-      );
+      events.length = 0;
       const secondSession = store.createSession({ model: 'test-model' }).id;
       const autoResult = await startSessionRun(
         runOptions({
@@ -234,13 +221,16 @@ describe('forge.json integration in startSessionRun', () => {
         }),
       );
       expect(autoResult.status).toBe('completed');
-      expect(autoHookCalls.some((url) => url.endsWith('/pre'))).toBe(true);
-      expect(autoHookCalls.some((url) => url.endsWith('/post'))).toBe(true);
-      expect(autoHookCalls.some((url) => url.endsWith('/end'))).toBe(true);
+      expect(hookCalls.some((url) => url.endsWith('/pre'))).toBe(true);
+      expect(hookCalls.some((url) => url.endsWith('/post'))).toBe(true);
+      expect(hookCalls.some((url) => url.endsWith('/end'))).toBe(true);
       const autoWarnings = events.filter((event) => event.type === 'config_warning');
       expect(JSON.stringify(autoWarnings)).not.toContain('skipped in plan mode');
     } finally {
-      vi.unstubAllGlobals();
+      if (previousAllowPrivate === undefined) delete process.env.FORGE_HOOK_ALLOW_PRIVATE;
+      else process.env.FORGE_HOOK_ALLOW_PRIVATE = previousAllowPrivate;
+      hookServer.closeAllConnections();
+      await new Promise<void>((resolve) => hookServer.close(() => resolve()));
     }
   });
 

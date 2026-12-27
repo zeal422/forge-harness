@@ -76,7 +76,7 @@ describe('guarded DELETE claimed removal', () => {
   it('recovers a stranded claimed folder on the next delete attempt', async () => {
     const { session, workspace } = seedWithWorkspace();
     const store = getStore();
-    store.setWorkspaceTrust(workspace, false);
+    store.setWorkspaceTrust(workspace, true);
     const originalStatSync = fs.statSync;
     const originalRenameSync = fs.renameSync;
     vi.spyOn(fs, 'statSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
@@ -100,7 +100,7 @@ describe('guarded DELETE claimed removal', () => {
 
     expect(first.status).toBe(500);
     expect(store.getSession(session.id)).not.toBeNull();
-    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
     expect(fs.existsSync(workspace)).toBe(false);
     const strandedParents = fs
       .readdirSync(path.dirname(workspace))
@@ -114,13 +114,13 @@ describe('guarded DELETE claimed removal', () => {
     expect(
       fs.readdirSync(path.dirname(workspace)).filter((name) => name.startsWith('.forge-delete-')),
     ).toEqual([]);
-    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
   });
 
   it('fails closed when a stranded claimed entry cannot be verified', async () => {
     const { session, workspace, file } = seedWithWorkspace();
     const store = getStore();
-    store.setWorkspaceTrust(workspace, false);
+    store.setWorkspaceTrust(workspace, true);
     const originalStatSync = fs.statSync;
     const originalRenameSync = fs.renameSync;
     vi.spyOn(fs, 'statSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
@@ -164,7 +164,7 @@ describe('guarded DELETE claimed removal', () => {
     }
     expect(second.status).toBe(409);
     expect(store.getSession(session.id)).not.toBeNull();
-    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
     expect(fs.existsSync(strandedMarker)).toBe(true);
 
     const retry = await deleteRequest(session.id);
@@ -172,6 +172,6 @@ describe('guarded DELETE claimed removal', () => {
     expect(store.getSession(session.id)).toBeNull();
     expect(fs.existsSync(workspace)).toBe(false);
     expect(fs.readdirSync(parent).filter((name) => name.startsWith('.forge-delete-'))).toEqual([]);
-    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
   });
 });

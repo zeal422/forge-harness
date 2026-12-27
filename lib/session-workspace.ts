@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ProjectRecord, SessionSummary } from './types';
+import type { SessionSummary } from './types';
 import {
   canonicalPathKey,
   canonicalPathOrNull,
@@ -16,31 +16,169 @@ export interface ScratchWorkspaceIdentity {
   canonicalPath: string;
   dev: bigint;
   ino: bigint;
+  /** Birth time ns when recorded nonzero; see the sessions repository. */
+  birthtimeNs?: bigint | null;
+}
+
+/** Probe-confirmed 'genuine'/'fallback'; 'unknown' = probe itself failed. */
+export type BirthtimeCapability = 'genuine' | 'fallback' | 'unknown';
+
+const birthtimeCapabilityCache = new Map<string, Exclude<BirthtimeCapability, 'unknown'>>();
+
+function isGenuineCapability(capability: BirthtimeCapability | boolean): boolean {
+  return capability === true || capability === 'genuine';
+}
+
+function isFallbackCapability(capability: BirthtimeCapability | boolean): boolean {
+  return capability === false || capability === 'fallback';
 }
 
 /**
- * Identity of the managed scratch folder for a session, captured through
- * the same creation/resolution path that creates the folder. Returns null
- * when the folder cannot be established as a real directory.
+ * Proven by a disposable-file probe: statx birth stays fixed across a
+ * metadata change (ctime advances); the libuv fallback tracks ctime. A
+ * fresh genuine folder has birth == ctime, so only this probe tells them
+ * apart. Verdicts cache by device (raw path when unstattable), bounding
+ * growth and pinning `/proc/self/fd/<n>` spellings; failures stay
+ * 'unknown' uncached so one unwritable folder cannot poison its device.
  */
+export function birthtimeCapability(dir: string): BirthtimeCapability {
+  let cacheKey = `path:${dir}`;
+  let expectedDev: bigint | null = null;
+  try {
+    expectedDev = fs.statSync(dir, { bigint: true }).dev;
+    cacheKey = `dev:${expectedDev.toString()}`;
+  } catch {
+    // Unstattable path: the probe below reports 'unknown' as well.
+  }
+  const cached = birthtimeCapabilityCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  let result: BirthtimeCapability = 'unknown';
+  let probePath: string | null = null;
+  let probeFd: number | null = null;
+  let probeDev: bigint | null = null;
+  let probeIno: bigint | null = null;
+  try {
+    probePath = path.join(
+      dir,
+      `.forge-birth-probe-${process.pid}-${Math.random().toString(36).slice(2)}`,
+    );
+    // Exclusive creation plus fd-based ops: a swapped-in symlink cannot
+    // redirect the chmod, and a pre-existing path fails as 'unknown'.
+    probeFd = fs.openSync(
+      probePath,
+      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+      0o600,
+    );
+    const before = fs.fstatSync(probeFd, { bigint: true });
+    probeDev = before.dev;
+    probeIno = before.ino;
+    let after = before;
+    for (let attempt = 0; attempt < 100 && after.ctimeNs === before.ctimeNs; attempt += 1) {
+      fs.fchmodSync(probeFd, 0o600);
+      after = fs.fstatSync(probeFd, { bigint: true });
+    }
+    if (expectedDev !== null && before.dev !== expectedDev) {
+      // The folder moved devices between the cache-key stat and the
+      // probe: this verdict describes another filesystem, so it must
+      // not be cached under the key device (cleanup still runs below).
+      result = 'unknown';
+    } else if (after.ctimeNs === before.ctimeNs) {
+      // The metadata clock never moved: nothing was proven either way.
+      result = 'unknown';
+    } else if (after.birthtimeNs === before.birthtimeNs) {
+      // Birth held still across the advance (steady zero confirms fallback).
+      result = before.birthtimeNs > 0n ? 'genuine' : 'fallback';
+    } else if (after.birthtimeNs === after.ctimeNs) {
+      result = 'fallback';
+    } else {
+      result = 'unknown';
+    }
+  } catch {
+    result = 'unknown';
+  } finally {
+    if (probeFd !== null) {
+      try {
+        fs.closeSync(probeFd);
+      } catch {
+        // Best effort: the descriptor is released during teardown anyway.
+      }
+    }
+    // Unlink only the regular file this call created (descriptor-proven);
+    // a pre-existing or swapped-in path is left untouched.
+    if (probePath && probeDev !== null && probeIno !== null) {
+      try {
+        const current = fs.lstatSync(probePath, { bigint: true });
+        if (
+          !current.isSymbolicLink() &&
+          current.isFile() &&
+          current.dev === probeDev &&
+          current.ino === probeIno
+        ) {
+          fs.unlinkSync(probePath);
+        }
+      } catch {
+        // Best effort: a leftover probe file is harmless.
+      }
+    }
+  }
+  if (result !== 'unknown') birthtimeCapabilityCache.set(cacheKey, result);
+  return result;
+}
+
+/** True only on a probe-confirmed genuine creation-time filesystem. */
+export function hasGenuineBirthtime(dir: string): boolean {
+  return birthtimeCapability(dir) === 'genuine';
+}
+
+/** Recording-worthy birth time: positive when genuine, else null. */
+export function stableBirthtimeNs(
+  stat: fs.BigIntStats,
+  capability: BirthtimeCapability | boolean,
+): bigint | null {
+  return isGenuineCapability(capability) && stat.birthtimeNs > 0n ? stat.birthtimeNs : null;
+}
+
+/**
+ * Recorded birth time: enforced when genuine, ignored on confirmed
+ * fallback, and rejects when capability is 'unknown'.
+ */
+export function identityMatchesStat(
+  identity: ScratchWorkspaceIdentity,
+  stat: fs.BigIntStats,
+  capability: BirthtimeCapability | boolean = 'genuine',
+): boolean {
+  if (!stat.isDirectory() || stat.dev !== identity.dev || stat.ino !== identity.ino) return false;
+  if (identity.birthtimeNs && identity.birthtimeNs > 0n) {
+    if (isGenuineCapability(capability)) return stat.birthtimeNs === identity.birthtimeNs;
+    if (isFallbackCapability(capability)) return true;
+    return false;
+  }
+  return true;
+}
+
+/** Managed scratch identity via the creation path; null if not a directory. */
 export function captureScratchWorkspaceIdentity(
   sessionId: string,
 ): ScratchWorkspaceIdentity | null {
   try {
     const canonicalPath = getWorkspacePath(sessionId);
     const stat = fs.statSync(canonicalPath, { bigint: true });
-    return stat.isDirectory() ? { canonicalPath, dev: stat.dev, ino: stat.ino } : null;
+    return stat.isDirectory()
+      ? {
+          canonicalPath,
+          dev: stat.dev,
+          ino: stat.ino,
+          birthtimeNs: stableBirthtimeNs(stat, birthtimeCapability(canonicalPath)),
+        }
+      : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Recovers a folder stranded in a `.forge-delete-*` cleanup dir inside the
- * pinned parent after a failed claimed removal. Only entries that lstat
- * proves are real directories matching the recorded dev/ino are removed;
- * any unreadable, symlinked, non-directory, or mismatched claimed entry
- * fails closed ('mismatch') with nothing deleted.
+ * Recovers stranded `.forge-delete-*` claims: only lstat-proven real
+ * directories matching the identity; anything else fails closed.
  */
 export function recoverStrandedClaims(
   fdParent: number,
@@ -81,7 +219,7 @@ export function recoverStrandedClaims(
       return 'mismatch';
     }
     if (candidateStat.isSymbolicLink() || !candidateStat.isDirectory()) return 'mismatch';
-    if (candidateStat.dev !== identity.dev || candidateStat.ino !== identity.ino) {
+    if (!identityMatchesStat(identity, candidateStat, birthtimeCapability(scanDir))) {
       return 'mismatch';
     }
     stranded.push(candidate);
@@ -115,22 +253,16 @@ interface SessionWorkspaceStore {
   ): boolean;
 }
 
-/**
- * Resolves a stored session summary to its workspace folder, looking the
- * project up through the store so folder changes apply immediately.
- */
+/** Resolves a session summary to its workspace via the store. */
 export function resolveWorkspaceForSession(
   store: SessionWorkspaceStore,
   session: SessionSummary,
   options?: { allowMissingScratchFolder?: boolean },
 ): string {
   const project = session.projectId ? store.getProject(session.projectId) : null;
-  // A recorded scratch identity binds this session to its original
-  // folder: verify before resolution can create or acknowledge anything,
-  // so a same-path replacement or retargeted root fails closed here.
-  // Callers that must recreate a deleted folder to restore into it
-  // (rewind after root loss) opt in with allowMissingScratchFolder; an
-  // existing-but-different folder still rejects even then.
+  // A recorded identity binds the session to its original folder: verify
+  // before resolution creates anything. allowMissingScratchFolder opts
+  // into recreation (rewind); a different existing folder still rejects.
   let scratchWasMissing = false;
   let recordedIdentity: ScratchWorkspaceIdentity | null = null;
   if (!session.projectId && session.workspaceKind !== 'project') {
@@ -146,7 +278,7 @@ export function resolveWorkspaceForSession(
           scratchWasMissing = true;
         } else if (canonical === existing.canonicalPath) {
           const stat = fs.statSync(canonical, { bigint: true });
-          verified = stat.isDirectory() && stat.dev === existing.dev && stat.ino === existing.ino;
+          verified = identityMatchesStat(existing, stat, birthtimeCapability(canonical));
         }
       } catch {
         verified = false;
@@ -176,19 +308,11 @@ export function resolveWorkspaceForSession(
     projectPath: project?.path ?? null,
     workspaceKind: session.workspaceKind ?? null,
   });
-  // Scratch identity lifecycle: a recorded identity is never rebound to a
-  // different folder here (a retargeted root keeps the original record,
-  // and deletion/resolution guards downstream fail closed on it).
-  // Pre-v6 legacy rows (no record) backfill once, captured from this
-  // resolved path itself so recorded and resolved are the same directory.
+  // Lifecycle: never rebind a recorded identity; pre-v6 rows backfill here.
   if (!session.projectId && session.workspaceKind !== 'project') {
     const existing = recordedIdentity;
     if (existing && scratchWasMissing) {
-      // Deleted-root recovery recreated the folder at the recorded path:
-      // transition the record to the recreated directory's identity so
-      // later resolution and deletion bind to it. A different canonical
-      // path (retargeted root) still rejects, and a failed conditional
-      // transition fails closed rather than acknowledging unrecorded state.
+      // Deleted-root recovery: transition the record to the recreated folder.
       let transitioned = false;
       try {
         if (resolved === existing.canonicalPath) {
@@ -199,6 +323,7 @@ export function resolveWorkspaceForSession(
               canonicalPath: resolved,
               dev: stat.dev,
               ino: stat.ino,
+              birthtimeNs: stableBirthtimeNs(stat, birthtimeCapability(resolved)),
             }) === true;
         }
       } catch {
@@ -218,11 +343,29 @@ export function resolveWorkspaceForSession(
             canonicalPath: resolved,
             dev: stat.dev,
             ino: stat.ino,
+            birthtimeNs: stableBirthtimeNs(stat, birthtimeCapability(resolved)),
           });
         }
       } catch {
         // Unrecorded stays null: deletion fails closed until a later
         // resolution can establish the identity from its resolved path.
+      }
+    } else if (existing && !existing.birthtimeNs && store.transitionScratchWorkspaceIdentity) {
+      // Legacy record without birth time: the dev/ino match above already
+      // verified this folder, so adopt its birth time for later checks
+      // without rebinding to any other folder.
+      try {
+        const stat = fs.statSync(resolved, { bigint: true });
+        const capability = birthtimeCapability(resolved);
+        const stableBirthtime = stableBirthtimeNs(stat, capability);
+        if (stableBirthtime && identityMatchesStat(existing, stat, capability)) {
+          store.transitionScratchWorkspaceIdentity(session.id, existing, {
+            ...existing,
+            birthtimeNs: stableBirthtime,
+          });
+        }
+      } catch {
+        // Best effort: the dev/ino record still protects later checks.
       }
     }
   }
@@ -230,50 +373,48 @@ export function resolveWorkspaceForSession(
 }
 
 interface ManagedReferenceStore {
-  listProjects(options: { includeArchived?: boolean }): ProjectRecord[];
-  listSessions(limit?: number): SessionSummary[];
+  managedReferencePaths(
+    managedKey: string,
+    excludeSessionId: string,
+  ): { projects: string[]; sessions: string[] };
+  managedReferenceCandidatePaths(excludeSessionId: string): {
+    projects: string[];
+    sessions: string[];
+  };
 }
 
-/**
- * True when a Forge-managed scratch folder is still referenced outside the
- * session being deleted: a registered project or another session keeps a
- * folder equal to or nested inside it (a project can live in a subfolder of
- * the managed directory, and deleting the scratch tree would remove it).
- * References outside the directory (parents, siblings) do not block cleanup.
- */
+/** True when a project or other session references inside the managed folder. */
 export function isManagedWorkspaceReferenced(
   store: ManagedReferenceStore,
   managedPath: string,
   excludeSessionId: string,
 ): boolean {
   const managedKey = canonicalPathKey(managedPath);
-  const referencesDirectory = (candidate: string): boolean =>
-    isPathInsideOrEqual(managedKey, canonicalPathKey(candidate));
-  if (
-    store
-      .listProjects({ includeArchived: true })
-      .some((project) => referencesDirectory(project.path))
-  ) {
+  const canonicalCache = new Map<string, string>();
+  const referencesDirectory = (candidate: string): boolean => {
+    let key = canonicalCache.get(candidate);
+    if (key === undefined) {
+      key = canonicalPathKey(candidate);
+      canonicalCache.set(candidate, key);
+    }
+    return isPathInsideOrEqual(managedKey, key);
+  };
+  // Bounded SQL prefilter first, then canonical verification.
+  const lexical = store.managedReferencePaths(managedKey, excludeSessionId);
+  if (lexical.projects.some(referencesDirectory) || lexical.sessions.some(referencesDirectory)) {
     return true;
   }
-  return store
-    .listSessions(1_000_000)
-    .some(
-      (other) =>
-        other.id !== excludeSessionId &&
-        !!other.workspacePath &&
-        referencesDirectory(other.workspacePath),
-    );
+  // Alias fallback: canonicalize distinct candidate folders so symlink
+  // references inside the managed folder still block deletion.
+  const candidates = store.managedReferenceCandidatePaths(excludeSessionId);
+  return (
+    candidates.projects.some(referencesDirectory) || candidates.sessions.some(referencesDirectory)
+  );
 }
 
 /**
- * The workspace a snapshot was captured in. Rows written before binding
- * existed carry no folder: scratch sessions have a derivable origin (the
- * managed path, or the kept folder snapshot), while project-owned sessions
- * (attached or detached) cannot prove their origin and return null
- * (restore refused), so an unbound snapshot never falls back to the
- * session's current folder after a move and unregister. Derivations are
- * canonical so a symlinked workspaces ancestor compares by real folder.
+ * Snapshot origin: managed path for unbound scratch rows, null for
+ * project-owned ones (restore refused), never the current folder.
  */
 export function snapshotBoundWorkspace(
   snapshotWorkspacePath: string | null,
@@ -291,11 +432,7 @@ export function snapshotBoundWorkspace(
   return canonicalPathKey(session.workspacePath);
 }
 
-/**
- * Delete ownership policy: only a scratch-owned session whose folder is
- * the managed path (or unset) may have that directory removed. Project
- * sessions, attached or detached, keep every file on disk.
- */
+/** Only scratch-owned sessions at the managed path may be removed. */
 export function isDeletableScratchWorkspace(
   session: {
     projectId?: string | null;

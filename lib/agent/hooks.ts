@@ -4,8 +4,12 @@
  * answers a non-2xx status or a `{ decision: "deny" }` body, mirroring how
  * Claude Code treats PreToolUse responses. Hook failures never crash the run.
  */
+import http from 'node:http';
+import https from 'node:https';
+import { Readable } from 'node:stream';
 import type { HookConfig } from '../config';
 import type { PermissionMode } from '../types';
+import { assertPublicUrl, decodeBody, pinnedLookup, resolvePublicAddresses } from '../tools/web';
 
 export type { HookConfig };
 
@@ -46,6 +50,200 @@ interface HookResponseInfo {
   body: unknown;
 }
 
+/**
+ * Operator opt-in for private hook destinations. Read from the server
+ * environment only: workspace config is attacker-controlled and must
+ * never be able to widen where hooks may dial.
+ */
+function hookAllowPrivate(): boolean {
+  const value = process.env.FORGE_HOOK_ALLOW_PRIVATE;
+  return value === '1' || value === 'true';
+}
+
+/**
+ * Validates one hook destination hop: http/https always, and public
+ * addresses unless the operator opted in to private destinations.
+ * Applied to the initial URL and every redirect target, so a public URL
+ * cannot redirect the pinned transport into a private or non-http hop.
+ */
+export function validateHookDestination(url: string, allowPrivate: boolean): URL {
+  const parsed = new URL(url);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Hook URLs must use http or https.');
+  }
+  if (!allowPrivate) assertPublicUrl(parsed.href);
+  return parsed;
+}
+
+interface PinnedHookResponse {
+  status: number;
+  headers: Headers;
+  body: ReadableStream<Uint8Array>;
+  cancel: () => void;
+}
+
+/**
+ * POSTs through node:http(s) dialing only the DNS records validated for
+ * this hop, mirroring fetch_url pinning: a second unrestricted lookup at
+ * connect time would reopen the rebinding window the validation closed.
+ * Redirects are followed manually so every hop revalidates and repins.
+ */
+async function pinnedHookFetch(input: string, init?: RequestInit): Promise<Response> {
+  const allowPrivate = hookAllowPrivate();
+  // Internal callers always supply method, string body, headers, and signal.
+  const requestInit = init as RequestInit;
+  let current = input;
+  let method = requestInit.method as string;
+  let bodyText = requestInit.body as string | undefined;
+  const headers = { ...(requestInit.headers as Record<string, string> | undefined) };
+  for (let hop = 0; hop <= 5; hop += 1) {
+    const parsed = validateHookDestination(current, allowPrivate);
+    const records = await resolvePublicAddresses(parsed.hostname, { allowPrivate });
+    const transport = await new Promise<PinnedHookResponse>((resolve, reject) => {
+      const reqHeaders = { ...headers };
+      if (bodyText !== undefined && method !== 'GET' && method !== 'HEAD') {
+        reqHeaders['Content-Length'] = String(Buffer.byteLength(bodyText));
+      }
+      const request = parsed.protocol === 'https:' ? https.request : http.request;
+      const req = request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
+          port: parsed.port,
+          path: `${parsed.pathname}${parsed.search}`,
+          method,
+          headers: reqHeaders,
+          // No pooling: the global agent keys sockets by host/port, so a
+          // reused socket would bypass this hop's pinnedLookup records.
+          agent: false,
+          signal: requestInit.signal as AbortSignal,
+          ...(records.length > 0 ? { lookup: pinnedLookup(records) } : {}),
+        },
+        (res) => {
+          const responseHeaders = new Headers();
+          for (const [name, value] of Object.entries(res.headers)) {
+            if (value !== undefined) {
+              responseHeaders.set(name, Array.isArray(value) ? value.join(', ') : value);
+            }
+          }
+          const decoded = decodeBody(res, responseHeaders.get('content-encoding'));
+          // decodeBody returns a stream.pipeline, whose destroy tears
+          // down every chained transform and the source response. Tie
+          // the original socket to the decoded stream's close as well
+          // so every early-exit path (cap, timeout, cancel) closes it.
+          if ((decoded as Readable) !== res) {
+            (decoded as Readable).on('close', () => res.destroy());
+          }
+          resolve({
+            status: res.statusCode as number,
+            headers: responseHeaders,
+            body: Readable.toWeb(decoded as Readable) as ReadableStream<Uint8Array>,
+            cancel: () => {
+              (decoded as Readable).destroy();
+              res.destroy();
+            },
+          });
+        },
+      );
+      req.on('error', reject);
+      if (bodyText !== undefined && method !== 'GET' && method !== 'HEAD') req.write(bodyText);
+      req.end();
+    });
+    const location = transport.headers.get('location');
+    const isRedirect = [301, 302, 303, 307, 308].includes(transport.status);
+    if (isRedirect && location) {
+      transport.cancel();
+      if (hop === 5) throw new Error('Hook redirected too many times.');
+      current = new URL(location, current).href;
+      if (transport.status !== 307 && transport.status !== 308) {
+        method = 'GET';
+        bodyText = undefined;
+        delete headers['Content-Type'];
+      }
+      continue;
+    }
+    const nullBodyStatus =
+      transport.status === 204 || transport.status === 205 || transport.status === 304;
+    if (nullBodyStatus) transport.cancel();
+    return new Response(nullBodyStatus ? null : transport.body, {
+      status: transport.status,
+      headers: transport.headers,
+    });
+  }
+  throw new Error('Hook redirected too many times.');
+}
+
+/**
+ * Reads a hook response under the character cap without buffering an
+ * oversized body first: chunks decode incrementally (multibyte splits
+ * stay intact), the reader is cancelled as soon as the cap is exceeded,
+ * and the timeout promise bounds the read even for fetch impls that
+ * ignore abort signals. Returns null for oversized bodies so status
+ * handling still applies while the body itself is ignored.
+ */
+async function readHookBodyCapped(
+  response: Response,
+  timeout: Promise<never>,
+): Promise<string | null> {
+  const body = response.body as { getReader?: unknown } | null;
+  if (body && typeof body.getReader === 'function') {
+    const reader = (body as ReadableStream<Uint8Array>).getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    let readFinished = false;
+    let cancelStarted = false;
+    try {
+      for (;;) {
+        const { done, value } = await Promise.race([reader.read(), timeout]);
+        if (done) {
+          readFinished = true;
+          break;
+        }
+        text += decoder.decode(value as Uint8Array, { stream: true });
+        if (text.length > HOOK_RESPONSE_MAX_CHARS) {
+          // Race the cancellation against the same timeout: a body
+          // source whose cancel never settles must not hold the hook
+          // past its deadline. A timeout here means the oversized body
+          // is ignored like any other over-cap body, so the response
+          // status still reaches the caller instead of being discarded.
+          cancelStarted = true;
+          try {
+            await Promise.race([reader.cancel().catch(() => undefined), timeout]);
+          } catch {
+            // Timed out cancelling: fall through to the ignored body.
+          }
+          return null;
+        }
+      }
+      text += decoder.decode();
+      return text.length > HOOK_RESPONSE_MAX_CHARS ? null : text;
+    } finally {
+      // An unfinished read (timeout or error exits) still holds the lock
+      // with a pending read: start cancellation without awaiting it, so
+      // a hanging or rejecting cancel cannot delay past the deadline or
+      // surface as an unhandled rejection, then release what we can.
+      if (!readFinished && !cancelStarted) {
+        cancelStarted = true;
+        try {
+          void reader.cancel().catch(() => undefined);
+        } catch {
+          // Cancellation could not even start; releasing below is all that remains.
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Already released, cancelled above, or a read is still pending.
+      }
+    }
+  }
+  if (typeof response.text === 'function') {
+    const raw = await Promise.race([response.text(), timeout]);
+    return raw.length > HOOK_RESPONSE_MAX_CHARS ? null : raw;
+  }
+  return '';
+}
+
 async function postJson(
   url: string,
   payload: unknown,
@@ -67,6 +265,10 @@ async function postJson(
     timeoutReject(new Error(`Hook timed out after ${HOOK_TIMEOUT_MS}ms.`));
   }, HOOK_TIMEOUT_MS);
   try {
+    // Injected impls (tests, embeddings) bypass the pinned transport, so
+    // the literal public-address check still applies to them. The pinned
+    // transport revalidates every hop itself.
+    if (fetchImpl !== pinnedHookFetch) validateHookDestination(url, hookAllowPrivate());
     const response = await Promise.race([
       fetchImpl(url, {
         method: 'POST',
@@ -77,8 +279,8 @@ async function postJson(
       timeout,
     ]);
     let body: unknown = null;
-    const raw = await response.text();
-    if (raw.length <= HOOK_RESPONSE_MAX_CHARS) {
+    const raw = await readHookBodyCapped(response, timeout);
+    if (raw !== null) {
       try {
         body = JSON.parse(raw) as unknown;
       } catch {
@@ -91,6 +293,10 @@ async function postJson(
     return null;
   } finally {
     clearTimeout(timeoutHandle);
+    // Destroy the pinned socket on every exit: cancelling the decoded
+    // body stream alone leaves its source response and socket open on
+    // early exits (oversize cancel, null-body statuses).
+    timeoutController.abort();
     signal.removeEventListener('abort', onOuterAbort);
   }
 }
@@ -117,7 +323,7 @@ export async function firePreToolUseHooks(
   options: { signal: AbortSignal; fetchImpl?: FetchImpl; runId?: string; sessionId?: string },
 ): Promise<HookVerdict> {
   if (urls.length === 0) return { blocked: false };
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? pinnedHookFetch;
   const body = {
     event: 'preToolUse',
     ...(options.runId ? { runId: options.runId } : {}),
@@ -145,7 +351,7 @@ export async function firePostToolUseHooks(
   options: { signal: AbortSignal; fetchImpl?: FetchImpl; runId?: string; sessionId?: string },
 ): Promise<void> {
   if (urls.length === 0) return;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? pinnedHookFetch;
   const body = {
     event: 'postToolUse',
     ...(options.runId ? { runId: options.runId } : {}),
@@ -163,7 +369,7 @@ export async function fireRunEndHooks(
   options: { signal: AbortSignal; fetchImpl?: FetchImpl; runId?: string; sessionId?: string },
 ): Promise<void> {
   if (urls.length === 0) return;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = options.fetchImpl ?? pinnedHookFetch;
   const body = {
     event: 'runEnd',
     ...(options.runId ? { runId: options.runId } : {}),

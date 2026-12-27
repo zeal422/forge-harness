@@ -57,6 +57,7 @@ beforeEach(() => {
   fs.mkdirSync(workspaceA, { recursive: true });
   fs.mkdirSync(outsideB, { recursive: true });
   store = new HarnessStore(':memory:');
+  store.setWorkspaceTrust(workspaceA, true);
   sessionId = store.createSession({ model: 'test-model' }).id;
   events = [];
   fake.mcpCalls = 0;

@@ -58,22 +58,22 @@ test('workspace panel trust toggle persists through the trust API', async ({ pag
   const before = (await (await request.get(`/api/workspace?sessionId=${sessionId}`)).json()) as {
     trusted: boolean;
   };
-  expect(before.trusted).toBe(true);
+  expect(before.trusted).toBe(false);
 
   await selectSession(page, title);
   await page.getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByText('workspace files')).toBeVisible();
 
   const toggle = page.getByRole('button', { name: /^(Trusted|Untrusted)$/ });
-  await expect(toggle).toHaveText('Trusted');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toHaveText('Untrusted');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   const titleAttr = await toggle.getAttribute('title');
   expect(titleAttr).toContain('captured when a run starts');
   expect(titleAttr).toContain('apply to new runs');
 
   await toggle.click();
-  await expect(toggle).toHaveText('Untrusted');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveText('Trusted');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 
   // The toggle flips optimistically; poll until the POST has persisted.
   await expect
@@ -83,15 +83,15 @@ test('workspace panel trust toggle persists through the trust API', async ({ pag
       ).json()) as { trusted: boolean };
       return body.trusted;
     })
-    .toBe(false);
+    .toBe(true);
   const wsAfter = (await (await request.get(`/api/workspace?sessionId=${sessionId}`)).json()) as {
     trusted: boolean;
   };
-  expect(wsAfter.trusted).toBe(false);
+  expect(wsAfter.trusted).toBe(true);
 
   await toggle.click();
-  await expect(toggle).toHaveText('Trusted');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle).toHaveText('Untrusted');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect
     .poll(async () => {
       const body = (await (
@@ -99,7 +99,7 @@ test('workspace panel trust toggle persists through the trust API', async ({ pag
       ).json()) as { trusted: boolean };
       return body.trusted;
     })
-    .toBe(true);
+    .toBe(false);
 });
 
 function gatedWorkspaceRoute(
@@ -198,7 +198,7 @@ test('no trust value renders until the session trust loads', async ({ page, requ
   const stored = (await (
     await request.get(`/api/workspace/trust?sessionId=${sessionId}`)
   ).json()) as { trusted: boolean };
-  expect(stored.trusted).toBe(true);
+  expect(stored.trusted).toBe(false);
 });
 
 test('switching from an untrusted session to a trusted one never shows the old value', async ({
@@ -272,7 +272,7 @@ test('a committed trust POST whose response aborts revalidates instead of rollin
   await page.getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByText('workspace files')).toBeVisible();
   const toggle = page.getByRole('button', { name: /^(Trust|Trusted|Untrusted)$/ });
-  await expect(toggle).toHaveText('Trusted');
+  await expect(toggle).toHaveText('Untrusted');
 
   // The browser must actually revalidate after the aborted POST: require
   // its GET trust response to arrive and finish before judging the toggle.
@@ -286,13 +286,13 @@ test('a committed trust POST whose response aborts revalidates instead of rollin
   const recovered = await revalidation;
   const recoveredBody = (await recovered.json()) as { trusted: boolean; workspace: string };
   await recovered.finished();
-  expect(recoveredBody.trusted).toBe(false);
+  expect(recoveredBody.trusted).toBe(true);
   // Revalidation settles on the committed server value, not a rollback.
-  await expect(toggle).toHaveText('Untrusted');
+  await expect(toggle).toHaveText('Trusted');
   const stored = (await (
     await request.get(`/api/workspace/trust?sessionId=${sessionId}`)
   ).json()) as { trusted: boolean };
-  expect(stored.trusted).toBe(false);
+  expect(stored.trusted).toBe(true);
 });
 
 test('a trust commit from session A reconciles session B on the same workspace', async ({
@@ -334,17 +334,17 @@ test('a trust commit from session A reconciles session B on the same workspace',
   await page.getByRole('button', { name: 'Files', exact: true }).click();
   await expect(page.getByText('workspace files')).toBeVisible();
   const toggle = page.getByRole('button', { name: /^(Trust|Trusted|Untrusted)$/ });
-  await expect(toggle).toHaveText('Trusted');
-  await toggle.click();
   await expect(toggle).toHaveText('Untrusted');
+  await toggle.click();
+  await expect(toggle).toHaveText('Trusted');
 
   // Switch to B before A's POST commits: B loads the still-old value.
   await page.locator(`button:has-text("${titleB}")`).first().click();
   await expect(page.locator('header p').first()).toHaveText(titleB);
-  await expect(toggle).toHaveText('Trusted');
+  await expect(toggle).toHaveText('Untrusted');
 
   // Releasing the POST commits server-side; B reconciles live through the
   // shared trust sync even though A's toggle never settled in this panel.
   releasePost();
-  await expect(toggle).toHaveText('Untrusted');
+  await expect(toggle).toHaveText('Trusted');
 });

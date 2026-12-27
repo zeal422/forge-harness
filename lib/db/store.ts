@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDataDir } from '../deploy-target';
 import { assertSupportedRuntime } from '../runtime-support';
-import { SCHEMA_VERSION, migrate } from './schema';
+import { backupBeforeMigration, migrate } from './schema';
 
 export { resolveDataDir };
 import {
@@ -11,17 +11,21 @@ import {
   cleanupStale,
   createSession,
   deleteSession,
-  getScratchWorkspaceIdentity,
   getSession,
+  listManagedReferenceCandidatePaths,
+  listManagedReferencePaths,
   listSessions,
   markSessionErrorIfUnchanged,
   mergeStats,
-  recordScratchWorkspaceIdentity,
   releaseSessionRun,
-  transitionScratchWorkspaceIdentity,
   setTodos,
   updateSession,
 } from './repositories/sessions';
+import {
+  getScratchWorkspaceIdentity,
+  recordScratchWorkspaceIdentity,
+  transitionScratchWorkspaceIdentity,
+} from './repositories/scratch-identity';
 import {
   captureScratchWorkspaceIdentity,
   type ScratchWorkspaceIdentity,
@@ -101,41 +105,6 @@ import type { ProviderCredential } from '../providers/types';
 
 /** How often a long-lived process sweeps expired PKCE flows out of the table. */
 const OAUTH_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
-
-/**
- * Copies the database aside before a migration changes it. Runs only when an
- * existing database still carries an older schema version, so it is a
- * one-time safety net per upgrade rather than a copy on every boot.
- */
-function backupBeforeMigration(db: DatabaseSync, dbPath: string): void {
-  if (dbPath === ':memory:') return;
-  const versionRow = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (Number(versionRow.user_version) >= SCHEMA_VERSION) return;
-  const tables = db
-    .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'")
-    .get() as { n: number };
-  if (Number(tables.n) === 0) return; // fresh file: nothing to preserve
-  // Fold the WAL into the main file first so the copy is complete. A busy
-  // checkpoint means another connection still holds the WAL open; copying
-  // the main file alone would miss those frames, so refuse the migration
-  // instead of backing up an incomplete database.
-  const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as {
-    busy?: number;
-  };
-  if (Number(checkpoint.busy ?? 0) === 1) {
-    throw new Error(
-      'Could not checkpoint the database WAL before the pre-migration backup; close other connections and restart.',
-    );
-  }
-  const backupDir = path.join(path.dirname(dbPath), 'backups');
-  fs.mkdirSync(backupDir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const target = path.join(backupDir, `harness-${stamp}.db`);
-  fs.copyFileSync(dbPath, target);
-  console.warn(
-    `[forge] backed up the database to ${target} before applying schema v${SCHEMA_VERSION}`,
-  );
-}
 
 /**
  * Thin facade over the domain repositories. Every method is a one-line
@@ -391,6 +360,12 @@ export class HarnessStore {
   }
   listProjects(options: { includeArchived?: boolean } = {}): ProjectRecord[] {
     return listProjects(this.db, options);
+  }
+  managedReferencePaths(managedKey: string, excludeSessionId: string) {
+    return listManagedReferencePaths(this.db, managedKey, excludeSessionId);
+  }
+  managedReferenceCandidatePaths(excludeSessionId: string) {
+    return listManagedReferenceCandidatePaths(this.db, excludeSessionId);
   }
   updateProject(id: string, input: UpdateProjectInput): ProjectRecord | null {
     return updateProject(this.db, id, input);

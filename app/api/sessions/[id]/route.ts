@@ -12,6 +12,8 @@ import {
 import { getProviderPreset } from '@/lib/providers/registry';
 import { canonicalPathOrNull, managedWorkspacePath } from '@/lib/workspace';
 import {
+  birthtimeCapability,
+  identityMatchesStat,
   isDeletableScratchWorkspace,
   isManagedWorkspaceReferenced,
   recoverStrandedClaims,
@@ -87,12 +89,22 @@ export async function DELETE(req: Request, context: RouteContext) {
   // has not terminated on this instance (local registry, or a fresh
   // persisted running claim reconciled through the Vercel age rule).
   if (isSessionRunning(id)) {
-    return apiError('The session run is still stopping. Try again after it finishes.', 409);
+    return apiError(
+      'The session run is still stopping. Try again after it finishes.',
+      409,
+      undefined,
+      'run-stopping',
+    );
   }
   const observed = getStore().getSession(id);
   if (!observed) return apiError('Session not found', 404);
   if (reconcileStaleSessionRun(observed)) {
-    return apiError('The session run is still stopping. Try again after it finishes.', 409);
+    return apiError(
+      'The session run is still stopping. Try again after it finishes.',
+      409,
+      undefined,
+      'run-stopping',
+    );
   }
   // Only a Forge-managed scratch directory is removed, and only when no
   // project or other session still references that folder. Project sessions
@@ -175,7 +187,7 @@ export async function DELETE(req: Request, context: RouteContext) {
           // original scratch trust key below still clears.
         } else if (stat?.isDirectory()) {
           const current = fs.statSync(pinnedPath, { bigint: true });
-          if (current.dev !== identity.dev || current.ino !== identity.ino) {
+          if (!identityMatchesStat(identity, current, birthtimeCapability(parent))) {
             identityMismatch = true;
           } else {
             // Claim into an exclusive cleanup dir in the pinned parent,
@@ -198,7 +210,7 @@ export async function DELETE(req: Request, context: RouteContext) {
               removalFailed = true;
             }
             if (claimedStat) {
-              if (claimedStat.dev !== identity.dev || claimedStat.ino !== identity.ino) {
+              if (!identityMatchesStat(identity, claimedStat, birthtimeCapability(parent))) {
                 try {
                   fs.renameSync(claimedPath, pinnedPath);
                 } catch {

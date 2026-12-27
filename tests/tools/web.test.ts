@@ -384,7 +384,7 @@ describe('fetch_url', () => {
     );
   });
 
-  it('pins lookups to the first validated record', () => {
+  it('pins scalar lookups to the first validated record and all-lookups to every record', () => {
     const callback = vi.fn();
     const lookup = pinnedLookup([{ address: '93.184.216.34', family: 4 }]) as unknown as (
       host: string,
@@ -398,12 +398,54 @@ describe('fetch_url', () => {
     expect(allCallback).toHaveBeenCalledWith(null, [{ address: '93.184.216.34', family: 4 }]);
   });
 
+  it('returns every validated record for all-lookups, filtered by family', () => {
+    const records = [
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+      { address: '93.184.216.35', family: 4 },
+    ];
+    const lookup = pinnedLookup(records) as unknown as (
+      host: string,
+      opts: unknown,
+      cb: unknown,
+    ) => void;
+    const allCallback = vi.fn();
+    lookup('example.com', { all: true }, allCallback);
+    expect(allCallback).toHaveBeenCalledWith(null, records);
+    const v6Callback = vi.fn();
+    lookup('example.com', { all: true, family: 6 }, v6Callback);
+    expect(v6Callback).toHaveBeenCalledWith(null, [records[1]]);
+    const v4Callback = vi.fn();
+    lookup('example.com', { all: true, family: 'IPv4' }, v4Callback);
+    expect(v4Callback).toHaveBeenCalledWith(null, [records[0], records[2]]);
+    const scalarCallback = vi.fn();
+    lookup('example.com', {}, scalarCallback);
+    expect(scalarCallback).toHaveBeenCalledWith(null, '93.184.216.34', 4);
+    // A family filter matching nothing falls back to every validated
+    // record rather than answering an empty address list.
+    const v4Only = pinnedLookup([records[0]!, records[2]!]) as unknown as (
+      host: string,
+      opts: unknown,
+      cb: unknown,
+    ) => void;
+    const fallbackCallback = vi.fn();
+    v4Only('example.com', { all: true, family: 6 }, fallbackCallback);
+    expect(fallbackCallback).toHaveBeenCalledWith(null, [records[0], records[2]]);
+  });
+
   it('decodes gzip, deflate, and brotli bodies with the cap on decoded bytes', async () => {
     const html = '<html><body><p>decoded text</p></body></html>';
     const cases = [
       ['gzip', gzipSync(html)],
       ['deflate', deflateSync(html)],
       ['br', brotliCompressSync(html)],
+      // Codings apply in list order, so decode in reverse: "gzip, br"
+      // is html -> gzip -> br on the wire.
+      ['gzip, br', brotliCompressSync(gzipSync(html))],
+      ['br, gzip', gzipSync(brotliCompressSync(html))],
+      ['gzip, gzip', gzipSync(gzipSync(html))],
+      ['identity, gzip', gzipSync(html)],
+      ['gzip, identity', gzipSync(html)],
     ] as const;
     for (const [encoding, rawBody] of cases) {
       responseQueue.push({
@@ -424,6 +466,17 @@ describe('fetch_url', () => {
     await expect(fetchUrlTool.execute({ url: 'https://example.com/big' }, ctx)).rejects.toThrow(
       /larger than 2 MB/,
     );
+    // The cap applies after every layer decodes, not to wire bytes or
+    // a partially decoded body.
+    responseQueue.push({
+      status: 200,
+      headers: { 'content-type': 'text/html', 'content-encoding': 'gzip, br' },
+      body: '',
+      rawBody: brotliCompressSync(gzipSync('x'.repeat(2_000_001))),
+    });
+    await expect(
+      fetchUrlTool.execute({ url: 'https://example.com/big-multi' }, ctx),
+    ).rejects.toThrow(/larger than 2 MB/);
   });
 
   it('refuses every private DNS answer range', async () => {

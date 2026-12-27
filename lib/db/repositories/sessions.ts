@@ -56,6 +56,74 @@ export function listSessions(db: DatabaseSync, limit = 200): SessionSummary[] {
   return rows.map(mapSession);
 }
 
+/**
+ * Stored project paths and distinct session folder snapshots equal to or
+ * nested under a canonical managed key. Each lookup is equality plus a
+ * two-sided range on the path index (lower bound key + '/', upper bound
+ * key + '0', the successor of the '/' separator), so SQLite serves both
+ * sides with bounded searches instead of scanning a one-sided range.
+ * Archived projects are included: their folders are still user folders a
+ * scratch delete must not remove. Callers canonicalize matches before
+ * deciding overlap.
+ */
+export function listManagedReferencePaths(
+  db: DatabaseSync,
+  managedKey: string,
+  excludeSessionId: string,
+): { projects: string[]; sessions: string[] } {
+  const lower = `${managedKey}/`;
+  const upper = `${managedKey}0`;
+  const projectRows = db
+    .prepare(
+      `SELECT path FROM projects WHERE path = ?
+       UNION
+       SELECT path FROM projects WHERE path >= ? AND path < ?`,
+    )
+    .all(managedKey, lower, upper) as unknown as Array<{ path: string }>;
+  const sessionRows = db
+    .prepare(
+      `SELECT workspace_path FROM sessions
+       WHERE id <> ? AND workspace_path = ?
+       UNION
+       SELECT workspace_path FROM sessions
+       WHERE id <> ? AND workspace_path >= ? AND workspace_path < ?`,
+    )
+    .all(excludeSessionId, managedKey, excludeSessionId, lower, upper) as unknown as Array<{
+    workspace_path: string;
+  }>;
+  return {
+    projects: projectRows.map((row) => row.path),
+    sessions: sessionRows.map((row) => row.workspace_path),
+  };
+}
+
+/**
+ * Every distinct stored candidate path for alias detection: all project
+ * paths (archived included) and distinct session folder snapshots except
+ * the excluded session. A stored path can be a symlink alias of a folder
+ * inside the managed directory, which no lexical prefix query can see;
+ * callers canonicalize these distinct paths (bounded by folder count,
+ * not session count) when the lexical fast path finds nothing blocking.
+ */
+export function listManagedReferenceCandidatePaths(
+  db: DatabaseSync,
+  excludeSessionId: string,
+): { projects: string[]; sessions: string[] } {
+  const projectRows = db.prepare(`SELECT path FROM projects`).all() as unknown as Array<{
+    path: string;
+  }>;
+  const sessionRows = db
+    .prepare(
+      `SELECT DISTINCT workspace_path FROM sessions
+       WHERE id <> ? AND workspace_path IS NOT NULL`,
+    )
+    .all(excludeSessionId) as unknown as Array<{ workspace_path: string }>;
+  return {
+    projects: projectRows.map((row) => row.path),
+    sessions: sessionRows.map((row) => row.workspace_path),
+  };
+}
+
 export function getSession(db: DatabaseSync, id: string): SessionDetail | null {
   const row = db
     .prepare(`${SESSION_WITH_COUNT} FROM sessions s WHERE s.id = ?`)
@@ -205,80 +273,6 @@ export function markSessionErrorIfUnchanged(
   return Number(result.changes) > 0;
 }
 
-export interface ScratchWorkspaceIdentity {
-  canonicalPath: string;
-  dev: bigint;
-  ino: bigint;
-}
-
-export function getScratchWorkspaceIdentity(
-  db: DatabaseSync,
-  sessionId: string,
-): ScratchWorkspaceIdentity | null {
-  const row = db
-    .prepare(
-      'SELECT scratch_workspace_path, scratch_workspace_dev, scratch_workspace_ino FROM sessions WHERE id = ?',
-    )
-    .get(sessionId) as unknown as
-    | {
-        scratch_workspace_path: string | null;
-        scratch_workspace_dev: string | null;
-        scratch_workspace_ino: string | null;
-      }
-    | undefined;
-  if (!row?.scratch_workspace_path || !row.scratch_workspace_dev || !row.scratch_workspace_ino) {
-    return null;
-  }
-  try {
-    return {
-      canonicalPath: row.scratch_workspace_path,
-      dev: BigInt(row.scratch_workspace_dev),
-      ino: BigInt(row.scratch_workspace_ino),
-    };
-  } catch {
-    return null;
-  }
-}
-
-/** Records the identity once; an existing record is never rebound. */
-export function recordScratchWorkspaceIdentity(
-  db: DatabaseSync,
-  sessionId: string,
-  identity: ScratchWorkspaceIdentity,
-): boolean {
-  const result = db
-    .prepare(
-      `UPDATE sessions SET scratch_workspace_path = ?, scratch_workspace_dev = ?, scratch_workspace_ino = ?
-       WHERE id = ? AND scratch_workspace_path IS NULL`,
-    )
-    .run(identity.canonicalPath, identity.dev.toString(), identity.ino.toString(), sessionId);
-  return Number(result.changes) > 0;
-}
-
-/** Transitions a recorded identity only from the exact expected record. */
-export function transitionScratchWorkspaceIdentity(
-  db: DatabaseSync,
-  sessionId: string,
-  expected: ScratchWorkspaceIdentity,
-  next: ScratchWorkspaceIdentity,
-): boolean {
-  const result = db
-    .prepare(
-      `UPDATE sessions SET scratch_workspace_path = ?, scratch_workspace_dev = ?, scratch_workspace_ino = ?
-       WHERE id = ? AND scratch_workspace_path = ? AND scratch_workspace_dev = ? AND scratch_workspace_ino = ?`,
-    )
-    .run(
-      next.canonicalPath,
-      next.dev.toString(),
-      next.ino.toString(),
-      sessionId,
-      expected.canonicalPath,
-      expected.dev.toString(),
-      expected.ino.toString(),
-    );
-  return Number(result.changes) > 0;
-}
-
 export function deleteSession(db: DatabaseSync, id: string): boolean {
   // permission_rules predates the session foreign key on existing
   // databases, so session-scoped rules are removed explicitly in the
@@ -350,7 +344,8 @@ export function mergeStats(db: DatabaseSync, sessionId: string, stats: Partial<R
  * backward clock jump cannot strand an abandoned claim). Each affected
  * session advances exactly once from its persisted timestamp; sessions
  * touched only because their tool calls were interrupted keep their
- * status and owner.
+ * status and owner. A fresh owned running session is excluded entirely,
+ * including its active tool calls and updated_at.
  */
 export function cleanupStale(db: DatabaseSync): void {
   const timestamp = now();
@@ -383,12 +378,27 @@ export function cleanupStale(db: DatabaseSync): void {
          WHERE status IN ('running', 'awaiting_approval', 'waiting')`,
       )
       .all() as unknown as Array<{ session_id: string }>;
+    // A fresh owned running claim is preserved entirely: neither its
+    // status nor updated_at changes, and its active tool calls stay live
+    // for the owning run instead of being interrupted underneath it.
+    const preservedToolSessions: string[] = [];
     for (const toolRow of toolRows) {
+      const sessionRow = db
+        .prepare('SELECT status, run_owner, updated_at FROM sessions WHERE id = ?')
+        .get(toolRow.session_id) as unknown as
+        { status: string; run_owner: string | null; updated_at: string } | undefined;
+      if (!sessionRow) continue;
+      const freshOwned =
+        sessionRow.status === 'running' &&
+        sessionRow.run_owner !== null &&
+        sessionRow.updated_at >= staleBefore &&
+        sessionRow.updated_at <= futureAfter;
+      if (freshOwned) {
+        preservedToolSessions.push(toolRow.session_id);
+        continue;
+      }
       if (!touched.has(toolRow.session_id)) {
-        const sessionRow = db
-          .prepare('SELECT updated_at FROM sessions WHERE id = ?')
-          .get(toolRow.session_id) as unknown as { updated_at: string } | undefined;
-        if (sessionRow) touched.set(toolRow.session_id, sessionRow.updated_at);
+        touched.set(toolRow.session_id, sessionRow.updated_at);
       }
     }
     for (const [id, previous] of touched) {
@@ -401,12 +411,23 @@ export function cleanupStale(db: DatabaseSync): void {
         db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(next, id);
       }
     }
-    db.prepare(
-      `UPDATE tool_calls SET status = 'interrupted',
-        result_json = COALESCE(result_json, 'Interrupted: the server restarted while this tool was running.'),
-        updated_at = ?
-       WHERE status IN ('running', 'awaiting_approval', 'waiting')`,
-    ).run(timestamp);
+    if (preservedToolSessions.length > 0) {
+      const placeholders = preservedToolSessions.map(() => '?').join(', ');
+      db.prepare(
+        `UPDATE tool_calls SET status = 'interrupted',
+          result_json = COALESCE(result_json, 'Interrupted: the server restarted while this tool was running.'),
+          updated_at = ?
+         WHERE status IN ('running', 'awaiting_approval', 'waiting')
+           AND session_id NOT IN (${placeholders})`,
+      ).run(timestamp, ...preservedToolSessions);
+    } else {
+      db.prepare(
+        `UPDATE tool_calls SET status = 'interrupted',
+          result_json = COALESCE(result_json, 'Interrupted: the server restarted while this tool was running.'),
+          updated_at = ?
+         WHERE status IN ('running', 'awaiting_approval', 'waiting')`,
+      ).run(timestamp);
+    }
     db.exec('COMMIT');
   } catch (error) {
     rollbackQuietly(db);

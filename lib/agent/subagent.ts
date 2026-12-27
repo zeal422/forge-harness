@@ -41,6 +41,7 @@ export function createSubagentRunner(base: {
   maxHistoryChars?: number;
   dynamicTools?: ToolDefinition[];
   hooks?: HookConfig;
+  hookFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   sandbox?: { network: boolean };
   /** Custom agents from .forge/agents, resolvable by name. */
   agents?: readonly AgentConfig[];
@@ -101,6 +102,7 @@ export function createSubagentRunner(base: {
         // built the base; plan narrowing drops them through effectiveHooks.
         hooks:
           base.workspaceTrusted === false ? undefined : effectiveHooks(base.hooks, effectiveMode),
+        hookFetch: base.hookFetch,
         sandbox: base.sandbox,
         skills: base.skills,
         instructions: base.instructions,

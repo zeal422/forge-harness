@@ -185,6 +185,7 @@ describe('untrusted workspace runner enforcement', () => {
   });
 
   it('keeps the plan warning for trusted plan runs', async () => {
+    store.setWorkspaceTrust(workspace, true);
     writeForgeConfig({ sandbox: { setup: ['printf x > marker.txt'] } });
     const result = await startSessionRun(
       runOptions({
@@ -344,6 +345,7 @@ describe('untrusted subagent inheritance', () => {
   });
 
   it('applies agent allow grants for foreground subagents when trusted', async () => {
+    store.setWorkspaceTrust(workspace, true);
     writeWriterAgent();
     const llm = new RoutingLLM(
       [

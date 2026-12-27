@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { HarnessStore } from '@/lib/db';
 import { nextSessionUpdatedAt, rollbackQuietly } from '@/lib/db/mappers';
 import { appendMessage } from '@/lib/db/repositories/messages';
@@ -129,6 +130,44 @@ describe('monotonic per-session updatedAt', () => {
     const after = store.getSession(session.id)!;
     expect(after.status).toBe('running');
     expect(after.updatedAt).toBe(before);
+  });
+
+  it('cleanupStale leaves a fresh owned running session and its tool untouched', () => {
+    const session = store.createSession();
+    expect(store.claimSessionRun(session.id, {}, 'run-1')).toBe(true);
+    const assistant = store.appendMessage(session.id, 'assistant', 'working');
+    store.addToolCall({
+      sessionId: session.id,
+      messageId: assistant.id,
+      tool: 'bash',
+      args: {},
+      status: 'running',
+    });
+    const before = ts(session.id);
+    store.cleanupStale();
+    const after = store.getSession(session.id)!;
+    expect(after.status).toBe('running');
+    expect(after.updatedAt).toBe(before);
+    expect(after.messages[0]!.toolCalls[0]!.status).toBe('running');
+  });
+
+  it('cleanupStale interrupts orphan tool rows with no session row', () => {
+    const db = (store as unknown as { db: DatabaseSync }).db;
+    const stamp = new Date().toISOString();
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      db.prepare(
+        `INSERT INTO tool_calls (id, session_id, message_id, tool, args_json, status, created_at, updated_at)
+         VALUES ('orphan-tool', 'ghost-session', NULL, 'bash', '{}', 'running', ?, ?)`,
+      ).run(stamp, stamp);
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON');
+    }
+    store.cleanupStale();
+    const row = db
+      .prepare('SELECT status FROM tool_calls WHERE id = ?')
+      .get('orphan-tool') as unknown as { status: string };
+    expect(row.status).toBe('interrupted');
   });
 
   it('cleanupStale advances tool-only sessions once without changing status', () => {

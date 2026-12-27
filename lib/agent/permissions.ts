@@ -46,8 +46,16 @@ function stripHostPort(host: string): string {
   return host.replace(/:\d+$/, '');
 }
 
-/** Normalizes a tool path argument to a workspace-relative posix path. */
+/**
+ * Normalizes a tool path argument to a workspace-relative posix path.
+ * The workspace must be absolute: a relative value would anchor on the
+ * process cwd at call time, silently naming a different folder than the
+ * caller intended. Production callers pass the resolved run workspace.
+ */
 function normalizeWorkspacePath(workspace: string, input: string): string {
+  if (!path.isAbsolute(workspace)) {
+    throw new Error('Workspace path must be absolute for permission specifiers.');
+  }
   const resolved = path.resolve(path.resolve(workspace), input);
   const relative = path.relative(path.resolve(workspace), resolved);
   if (relative === '') return '.';
@@ -182,7 +190,11 @@ export function validateRuleInput(
  * state. Invalid entries are skipped; config errors are reported by
  * loadForgeConfig. forge.json is workspace-controlled policy, so in an
  * untrusted workspace (`trusted: false`) its allow rules are ignored while
- * deny and ask still apply; stored rules are user policy and always apply.
+ * deny and ask still apply. Stored deny and ask rules always apply, and
+ * stored global allow rules stay as cross-workspace user policy, while
+ * stored workspace-scope and session-scope allow rules are dropped: they
+ * were granted for that folder or session and must not auto-approve work
+ * in a folder the user has since marked untrusted.
  */
 export function collectPermissionRules(
   workspace: string,
@@ -209,6 +221,9 @@ export function collectPermissionRules(
     if (rule) rules.push(rule);
   }
   for (const record of store.listPermissionRules(sessionId, canonicalPathKey(workspace))) {
+    if (options?.trusted === false && record.effect === 'allow' && record.scope !== 'global') {
+      continue;
+    }
     const rule = ruleFromRecord(record.tool, record.pattern, record.effect, extraTools);
     if (rule) rules.push(rule);
   }

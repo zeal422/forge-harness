@@ -1,7 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { canonicalPathKey, managedWorkspacePath } from '../workspace';
 
 /** Bump when SCHEMA_SQL or a migration step changes shape; drives pre-migration backups. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -17,6 +20,7 @@ export const SCHEMA_SQL = `
     scratch_workspace_path TEXT,
     scratch_workspace_dev TEXT,
     scratch_workspace_ino TEXT,
+    scratch_workspace_birth_ns TEXT,
     system_prompt TEXT,
     todos_json TEXT NOT NULL DEFAULT '[]',
     stats_json TEXT NOT NULL DEFAULT '{}',
@@ -261,6 +265,7 @@ export function migrate(db: DatabaseSync): void {
       'scratch_workspace_path',
       'scratch_workspace_dev',
       'scratch_workspace_ino',
+      'scratch_workspace_birth_ns',
     ]) {
       if (!lockedColumns.some((entry) => entry.name === column)) {
         db.exec(`ALTER TABLE sessions ADD COLUMN ${column} TEXT`);
@@ -293,6 +298,114 @@ export function migrate(db: DatabaseSync): void {
   // After the column guards above: the index cannot be created by
   // SCHEMA_SQL on a pre-v4 table that lacks project_id yet.
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_workspace_path ON sessions(workspace_path);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_projects_path ON projects(path);');
+  // Workspace trust flipped from missing-row-trusted to missing-row-
+  // untrusted at v7. Seed trusted rows once, only while upgrading from
+  // before v7, for folders that already exist in this database:
+  // registered projects, session folder snapshots, and existing scratch
+  // session folders keep working with no regression, while folders first
+  // seen after the upgrade stay untrusted until the user trusts them.
+  // The version is re-read after BEGIN IMMEDIATE (a concurrent migrator
+  // may have completed v7 while this process worked unlocked above), and
+  // the seed inserts plus the v7 marker commit in the same transaction,
+  // so a crash cannot leave one without the other. INSERT OR IGNORE
+  // preserves any explicit decision already stored.
+  {
+    const seededAt = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const currentRow = db.prepare('PRAGMA user_version').get() as unknown as {
+        user_version: number;
+      };
+      if (currentRow.user_version < 7) {
+        db.prepare(
+          `INSERT OR IGNORE INTO workspace_trust (workspace_path, trusted, updated_at)
+         SELECT path, 1, ? FROM projects WHERE path IS NOT NULL AND path <> ''`,
+        ).run(seededAt);
+        db.prepare(
+          `INSERT OR IGNORE INTO workspace_trust (workspace_path, trusted, updated_at)
+         SELECT workspace_path, 1, ? FROM sessions
+         WHERE workspace_path IS NOT NULL AND workspace_path <> ''`,
+        ).run(seededAt);
+        // Scratch sessions carry no folder snapshot: seed the folder
+        // recorded at creation when present, never a folder derived
+        // from the current workspaces root (a retargeted root must not
+        // inherit trust for the replacement directory). Unrecorded
+        // legacy rows derive the managed path at migration time.
+        const insertScratchTrust = db.prepare(
+          `INSERT OR IGNORE INTO workspace_trust (workspace_path, trusted, updated_at)
+           VALUES (?, 1, ?)`,
+        );
+        const scratchRows = db
+          .prepare(
+            `SELECT id, scratch_workspace_path FROM sessions WHERE workspace_kind = 'scratch'`,
+          )
+          .all() as unknown as Array<{ id: string; scratch_workspace_path: string | null }>;
+        for (const row of scratchRows) {
+          let key: string;
+          try {
+            key = row.scratch_workspace_path
+              ? row.scratch_workspace_path
+              : canonicalPathKey(managedWorkspacePath(row.id));
+          } catch {
+            // An id with no derivable managed folder stays untrusted.
+            continue;
+          }
+          // Insert failures are migration failures: they reach the
+          // outer handler, roll the whole seeding transaction back,
+          // and rethrow instead of leaving a partial v7 upgrade.
+          insertScratchTrust.run(key, seededAt);
+        }
+      }
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // Preserve the original migration error below.
+        }
+      }
+      throw error;
+    }
+  }
   rebuildPermissionRulesWithSessionFk(db);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+}
+
+/**
+ * Copies the database aside before a migration changes it. Runs only when an
+ * existing database still carries an older schema version, so it is a
+ * one-time safety net per upgrade rather than a copy on every boot.
+ */
+export function backupBeforeMigration(db: DatabaseSync, dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  const versionRow = db.prepare('PRAGMA user_version').get() as { user_version: number };
+  if (Number(versionRow.user_version) >= SCHEMA_VERSION) return;
+  const tables = db
+    .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'")
+    .get() as { n: number };
+  if (Number(tables.n) === 0) return; // fresh file: nothing to preserve
+  // Fold the WAL into the main file first so the copy is complete. A busy
+  // checkpoint means another connection still holds the WAL open; copying
+  // the main file alone would miss those frames, so refuse the migration
+  // instead of backing up an incomplete database.
+  const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as {
+    busy?: number;
+  };
+  if (Number(checkpoint.busy ?? 0) === 1) {
+    throw new Error(
+      'Could not checkpoint the database WAL before the pre-migration backup; close other connections and restart.',
+    );
+  }
+  const backupDir = path.join(path.dirname(dbPath), 'backups');
+  fs.mkdirSync(backupDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = path.join(backupDir, `harness-${stamp}.db`);
+  fs.copyFileSync(dbPath, target);
+  console.warn(
+    `[forge] backed up the database to ${target} before applying schema v${SCHEMA_VERSION}`,
+  );
 }

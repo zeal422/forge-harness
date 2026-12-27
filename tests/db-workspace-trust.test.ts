@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HarnessStore } from '@/lib/db';
+import { migrate } from '@/lib/db/schema';
 import { mapPermissionRule } from '@/lib/db/mappers';
 import { canonicalPathKey } from '@/lib/workspace';
+import { resolveWorkspaceForSession } from '@/lib/session-workspace';
+import type { SessionSummary } from '@/lib/types';
 import { isWorkspaceTrusted, setWorkspaceTrust, workspaceTrustKey } from '@/lib/workspace-trust';
 
 const dirs: string[] = [];
@@ -69,7 +72,7 @@ describe('permission_rules schema v5 migration', () => {
     );
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(6);
+      expect(store.schemaApplied()).toBe(7);
       const all = store.listPermissionRules('keep-session');
       expect(all.map((rule) => rule.pattern).sort()).toEqual(['proj*', 'sess*']);
       const project = all.find((rule) => rule.pattern === 'proj*')!;
@@ -104,6 +107,47 @@ describe('permission_rules schema v5 migration', () => {
     }
   });
 
+  it('rebuilds a pre-FK table that already has workspace_path, preserving it', () => {
+    const dbPath = oldDb(
+      'forge-s4-wspath-',
+      `CREATE TABLE permission_rules (
+        id TEXT PRIMARY KEY,
+        tool TEXT NOT NULL,
+        pattern TEXT NOT NULL DEFAULT '',
+        effect TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'workspace',
+        session_id TEXT,
+        workspace_path TEXT,
+        created_at TEXT NOT NULL
+      );`,
+      `INSERT INTO permission_rules VALUES
+        ('r-ws', 'bash', 'ws*', 'allow', 'workspace', NULL, '/tmp/ws-keep', '2026-01-01T00:00:00.000Z'),
+        ('r-project', 'bash', 'proj*', 'deny', 'project', 'ghost-session', NULL, '2026-01-01T00:00:00.000Z');`,
+      4,
+    );
+    const store = new HarnessStore(dbPath);
+    try {
+      const listed = store.listPermissionRules(undefined, '/tmp/ws-keep');
+      expect(listed.map((rule) => rule.pattern)).toEqual(['ws*', 'proj*']);
+      expect(listed[0]).toMatchObject({ scope: 'workspace', workspacePath: '/tmp/ws-keep' });
+      expect(listed[1]).toMatchObject({ scope: 'global', workspacePath: null });
+      const raw = new DatabaseSync(dbPath);
+      try {
+        const fks = raw
+          .prepare('PRAGMA foreign_key_list(permission_rules)')
+          .all() as unknown as Array<{
+          table: string;
+          from: string;
+        }>;
+        expect(fks.some((fk) => fk.table === 'sessions' && fk.from === 'session_id')).toBe(true);
+      } finally {
+        raw.close();
+      }
+    } finally {
+      store.close();
+    }
+  });
+
   it('migrates a v4 table with the FK but no workspace_path column', () => {
     const dbPath = oldDb(
       'forge-s4-v4-',
@@ -123,7 +167,7 @@ describe('permission_rules schema v5 migration', () => {
     );
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(6);
+      expect(store.schemaApplied()).toBe(7);
       const rule = store.listPermissionRules()[0]!;
       expect(rule.scope).toBe('global');
       expect(rule.workspacePath).toBeNull();
@@ -148,10 +192,10 @@ describe('permission_rules schema v5 migration', () => {
     }
   });
 
-  it('creates fresh databases at schema v6 with a trust table', () => {
+  it('creates fresh databases at schema v7 with a trust table', () => {
     const store = new HarnessStore(':memory:');
     try {
-      expect(store.schemaApplied()).toBe(6);
+      expect(store.schemaApplied()).toBe(7);
       store.setWorkspaceTrust('/tmp/somewhere', false);
       expect(store.isWorkspaceTrusted('/tmp/somewhere')).toBe(false);
     } finally {
@@ -349,12 +393,12 @@ describe('permission rule scopes', () => {
 });
 
 describe('workspace trust store', () => {
-  it('defaults to trusted and round-trips explicit decisions', () => {
+  it('defaults to untrusted and round-trips explicit decisions', () => {
     const store = new HarnessStore(':memory:');
     const dir = tempDir('forge-s4-trust-');
     try {
-      expect(store.isWorkspaceTrusted(dir)).toBe(true);
-      expect(isWorkspaceTrusted(store, dir)).toBe(true);
+      expect(store.isWorkspaceTrusted(dir)).toBe(false);
+      expect(isWorkspaceTrusted(store, dir)).toBe(false);
       setWorkspaceTrust(store, dir, false);
       expect(store.isWorkspaceTrusted(dir)).toBe(false);
       expect(isWorkspaceTrusted(store, dir)).toBe(false);
@@ -387,6 +431,7 @@ describe('workspace trust store', () => {
     const b = tempDir('forge-s4-trust-b-');
     try {
       store.setWorkspaceTrust(a, false);
+      store.setWorkspaceTrust(b, true);
       expect(store.isWorkspaceTrusted(a)).toBe(false);
       expect(store.isWorkspaceTrusted(b)).toBe(true);
     } finally {
@@ -400,21 +445,202 @@ describe('workspace trust store', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-trust-key-'));
       try {
         const key = canonicalPathKey(dir);
-        expect(store.isWorkspaceTrustedKey(key)).toBe(true);
+        expect(store.isWorkspaceTrustedKey(key)).toBe(false);
         store.setWorkspaceTrustKey(key, false);
         expect(store.isWorkspaceTrustedKey(key)).toBe(false);
         expect(store.isWorkspaceTrusted(dir)).toBe(false);
         store.deleteWorkspaceTrust(dir);
-        expect(store.isWorkspaceTrustedKey(key)).toBe(true);
-        expect(store.isWorkspaceTrusted(dir)).toBe(true);
+        expect(store.isWorkspaceTrustedKey(key)).toBe(false);
+        expect(store.isWorkspaceTrusted(dir)).toBe(false);
         // Deleting an absent row is a no-op.
         store.deleteWorkspaceTrust(dir);
-        expect(store.isWorkspaceTrustedKey(key)).toBe(true);
+        expect(store.isWorkspaceTrustedKey(key)).toBe(false);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     } finally {
       store.close();
+    }
+  });
+});
+
+describe('schema v7 trust seeding', () => {
+  it('grandfathers known folders once and leaves later folders untrusted', () => {
+    const dir = tempDir('forge-v7-seed-');
+    const dbPath = path.join(dir, 'harness.db');
+    const seed = new DatabaseSync(dbPath);
+    seed.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, workspace_path TEXT, scratch_workspace_path TEXT, scratch_workspace_dev TEXT, scratch_workspace_ino TEXT, created_at TEXT, updated_at TEXT);
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT, updated_at TEXT);
+      CREATE TABLE workspace_trust (workspace_path TEXT PRIMARY KEY, trusted INTEGER NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO projects (id, name, path) VALUES ('p1', 'Known', '/known/project');
+      INSERT INTO sessions VALUES ('s1', '/known/session-folder', NULL, NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions VALUES ('s2', '/explicit/off', NULL, NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions VALUES ('bad/id', NULL, NULL, NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions VALUES ('s3', NULL, '/recorded/scratch-a', '111', '222', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions VALUES ('s4', NULL, NULL, NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO workspace_trust VALUES ('/explicit/off', 0, '2026-01-01T00:00:00.000Z');
+      PRAGMA user_version = 6;
+    `);
+    seed.close();
+
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = dir;
+    const upgraded = new HarnessStore(dbPath);
+    try {
+      expect(upgraded.schemaApplied()).toBe(7);
+      expect(upgraded.isWorkspaceTrustedKey('/known/project')).toBe(true);
+      expect(upgraded.isWorkspaceTrustedKey('/known/session-folder')).toBe(true);
+      // An explicit untrusted decision is never overwritten by seeding.
+      expect(upgraded.isWorkspaceTrustedKey('/explicit/off')).toBe(false);
+      expect(upgraded.isWorkspaceTrustedKey('/never/seen')).toBe(false);
+      // Existing scratch sessions are known folders too. A recorded
+      // scratch path seeds trust for that recorded folder only, never
+      // for a folder derived from the current (possibly retargeted)
+      // workspaces root: s3 stays bound to /recorded/scratch-a, so the
+      // current-root path is not trusted and resolution still refuses.
+      // Unrecorded scratch rows derive their managed path at migration
+      // time. The invalid scratch id seeded before s3/s4 is skipped
+      // fail-closed and does not abort seeding for the rows after it.
+      expect(upgraded.isWorkspaceTrustedKey('/recorded/scratch-a')).toBe(true);
+      expect(upgraded.isWorkspaceTrustedKey(path.join(dir, 's3'))).toBe(false);
+      expect(upgraded.isWorkspaceTrustedKey(path.join(dir, 's4'))).toBe(true);
+      expect(upgraded.isWorkspaceTrustedKey(path.join(dir, 'bad/id'))).toBe(false);
+      expect(() =>
+        resolveWorkspaceForSession(upgraded, { id: 's3' } as unknown as SessionSummary),
+      ).toThrow(/identity no longer matches/);
+      upgraded.createProject({ name: 'Later', path: '/later/project' });
+      expect(upgraded.isWorkspaceTrustedKey(path.join(dir, 'brand-new-scratch'))).toBe(false);
+    } finally {
+      upgraded.close();
+    }
+
+    // Seeding ran only for the v6 upgrade: a folder first registered
+    // after it does not become trusted on the next startup.
+    const reopened = new HarnessStore(dbPath);
+    try {
+      expect(reopened.isWorkspaceTrustedKey('/later/project')).toBe(false);
+      expect(reopened.isWorkspaceTrustedKey('/known/project')).toBe(true);
+    } finally {
+      reopened.close();
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+    }
+  });
+});
+
+describe('schema v7 seeding failure', () => {
+  it('rolls back and rethrows when the trust table cannot accept seeded rows', () => {
+    const dir = tempDir('forge-v7-seed-fail-');
+    const dbPath = path.join(dir, 'harness.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, workspace_path TEXT, created_at TEXT, updated_at TEXT);
+        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT);
+        CREATE TABLE workspace_trust (workspace_path TEXT PRIMARY KEY, updated_at TEXT NOT NULL);
+        INSERT INTO projects (id, name, path) VALUES ('p1', 'Known', '/known/project');
+        PRAGMA user_version = 6;
+      `);
+      expect(() => migrate(db)).toThrow(/trusted/);
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_trust').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('schema v7 scratch seed insert failure', () => {
+  it('aborts and rolls back when a scratch trust insert fails', () => {
+    const dir = tempDir('forge-v7-scratch-seed-fail-');
+    const dbPath = path.join(dir, 'harness.db');
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, workspace_path TEXT, scratch_workspace_path TEXT, workspace_kind TEXT NOT NULL DEFAULT 'scratch', created_at TEXT, updated_at TEXT);
+        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT);
+        CREATE TABLE workspace_trust (workspace_path TEXT PRIMARY KEY, trusted INTEGER NOT NULL, updated_at TEXT NOT NULL);
+        INSERT INTO projects (id, name, path) VALUES ('p1', 'Known', '/known/project');
+        INSERT INTO sessions VALUES ('s3', NULL, '/recorded/scratch-a', 'scratch', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+        CREATE TRIGGER block_scratch_seed BEFORE INSERT ON workspace_trust
+        WHEN NEW.workspace_path = '/recorded/scratch-a'
+        BEGIN SELECT RAISE(ABORT, 'scratch seed blocked'); END;
+        PRAGMA user_version = 6;
+      `);
+      expect(() => migrate(db)).toThrow(/scratch seed blocked/);
+      // The whole seeding transaction rolled back: no partial v7, and
+      // the earlier project seed insert is gone with the scratch one.
+      expect(db.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_trust').get()).toEqual({ n: 0 });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('schema v7 concurrent migrator', () => {
+  it('does not reseed when a concurrent migrator completes v7 first', () => {
+    const dir = tempDir('forge-v7-concurrent-');
+    const dbPath = path.join(dir, 'harness.db');
+    const seed = new DatabaseSync(dbPath);
+    seed.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, workspace_path TEXT, created_at TEXT, updated_at TEXT);
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, created_at TEXT, updated_at TEXT);
+      CREATE TABLE workspace_trust (workspace_path TEXT PRIMARY KEY, trusted INTEGER NOT NULL, updated_at TEXT NOT NULL);
+      INSERT INTO projects (id, name, path) VALUES ('p1', 'Known', '/known/project');
+      INSERT INTO sessions VALUES ('s1', '/known/session-folder', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      PRAGMA user_version = 6;
+    `);
+    seed.close();
+
+    const db1 = new DatabaseSync(dbPath);
+    const db2 = new DatabaseSync(dbPath);
+    const db1SeedInserts: string[] = [];
+    let injected = false;
+    const originalPrepare = db1.prepare.bind(db1);
+    db1.prepare = ((sql: string) => {
+      const stmt = originalPrepare(sql);
+      if (injected && sql.includes('INSERT OR IGNORE INTO workspace_trust')) {
+        db1SeedInserts.push(sql);
+      }
+      return stmt;
+    }) as typeof db1.prepare;
+    const originalExec = db1.exec.bind(db1);
+    let begins = 0;
+    db1.exec = ((sql: string) => {
+      if (sql === 'BEGIN IMMEDIATE') {
+        begins += 1;
+        if (begins === 3 && !injected) {
+          injected = true;
+          // The competing migrator completes the whole v7 upgrade
+          // (seed plus version marker) just before db1 takes its
+          // seeding write lock (the third BEGIN IMMEDIATE in migrate:
+          // workspace_kind backfill, scratch columns, then seeding).
+          migrate(db2);
+        }
+      }
+      return originalExec(sql);
+    }) as typeof db1.exec;
+    try {
+      migrate(db1);
+      expect(injected).toBe(true);
+      // db1 re-read the version under its lock, saw v7 complete, and
+      // ran no seeding inserts of its own.
+      expect(db1SeedInserts).toEqual([]);
+      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 7 });
+      const trust = db1
+        .prepare('SELECT workspace_path, trusted FROM workspace_trust ORDER BY workspace_path')
+        .all() as unknown as Array<{ workspace_path: string; trusted: number }>;
+      expect(trust).toEqual([
+        { workspace_path: '/known/project', trusted: 1 },
+        { workspace_path: '/known/session-folder', trusted: 1 },
+      ]);
+    } finally {
+      db1.prepare = originalPrepare;
+      db1.exec = originalExec;
+      db2.close();
+      db1.close();
     }
   });
 });

@@ -261,6 +261,13 @@ describe('specifierForTool', () => {
     expect(specifierForTool('read_file', {}, workspace)).toBeNull();
   });
 
+  it('rejects a relative workspace instead of anchoring on cwd', () => {
+    expect(() => specifierForTool('write_file', { path: 'docs/a.md' }, 'rel/ws')).toThrow(
+      /must be absolute/,
+    );
+    expect(() => specifierForTool('read_file', { path: 'a.txt' }, '')).toThrow(/must be absolute/);
+  });
+
   it('passes patterns and urls through and returns null for specifier-less tools', () => {
     expect(specifierForTool('glob', { pattern: '**/*.ts' }, workspace)).toBe('**/*.ts');
     expect(specifierForTool('grep', { pattern: 'TODO' }, workspace)).toBe('TODO');
@@ -428,6 +435,9 @@ describe('collectPermissionRules', () => {
   });
 
   it('in an untrusted workspace drops forge.json allows but keeps deny, ask, and stored rules', () => {
+    // Scope split: stored global allows stay as cross-workspace user
+    // policy, stored workspace and session allows drop, and stored ask
+    // and deny from every scope stay.
     fs.writeFileSync(
       path.join(workspace, 'forge.json'),
       JSON.stringify({
@@ -441,12 +451,37 @@ describe('collectPermissionRules', () => {
     );
     const session = store.createSession();
     store.addPermissionRule({ tool: 'bash', pattern: 'ls *', effect: 'allow' });
+    store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'make test*',
+      effect: 'allow',
+      scope: 'workspace',
+      workspacePath: canonicalPathKey(workspace),
+    });
+    store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'make lint*',
+      effect: 'allow',
+      scope: 'session',
+      sessionId: session.id,
+    });
+    store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'sudo *',
+      effect: 'deny',
+      scope: 'workspace',
+      workspacePath: canonicalPathKey(workspace),
+    });
     const rules = collectPermissionRules(workspace, store, session.id, [], { trusted: false });
     expect(rules.map((rule) => `${rule.effect}:${rule.raw}`)).toEqual([
       'deny:bash(rm *)',
       'ask:bash(deploy *)',
       'allow:bash(ls *)',
+      'deny:bash(sudo *)',
     ]);
+    const trustedRulesScoped = collectPermissionRules(workspace, store, session.id);
+    expect(trustedRulesScoped.map((rule) => rule.raw)).toContain('bash(make test*)');
+    expect(trustedRulesScoped.map((rule) => rule.raw)).toContain('bash(make lint*)');
     // Trusted is the default when the option is omitted.
     const trustedRules = collectPermissionRules(workspace, store, session.id);
     expect(trustedRules.map((rule) => rule.raw)).toContain('bash(git status*)');

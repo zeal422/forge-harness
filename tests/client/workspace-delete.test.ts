@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   deleteSessionConfirmMessage,
   isSessionWorkspaceProtected,
+  sessionDeleteFailureMessage,
 } from '@/lib/client/workspace-delete';
 import { EMPTY_STATS, type ProjectRecord, type SessionSummary } from '@/lib/types';
 
@@ -146,5 +147,23 @@ describe('session workspace protection wording', () => {
     expect(
       isSessionWorkspaceProtected(rootScratch, [rootScratch], [project('p', '/anything')], ROOT),
     ).toBe(true);
+  });
+});
+
+describe('session delete failure wording', () => {
+  it('turns a run-stopping 409 into a retry instruction', () => {
+    const error = Object.assign(new Error('The session run is still stopping.'), {
+      status: 409,
+      code: 'run-stopping',
+    });
+    expect(sessionDeleteFailureMessage(error)).toBe(
+      'The session run is still stopping. Delete again in a moment to retry.',
+    );
+  });
+
+  it('passes other errors through and falls back for non-errors', () => {
+    expect(sessionDeleteFailureMessage(new Error('boom'))).toBe('boom');
+    expect(sessionDeleteFailureMessage('nope')).toBe('Failed to delete session.');
+    expect(sessionDeleteFailureMessage({ code: 'other' })).toBe('Failed to delete session.');
   });
 });

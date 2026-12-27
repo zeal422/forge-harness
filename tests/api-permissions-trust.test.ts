@@ -166,14 +166,14 @@ describe('POST /api/permissions scopes and ask effect', () => {
 });
 
 describe('workspace trust API', () => {
-  it('defaults to trusted and reports it from GET trust and GET workspace', async () => {
+  it('defaults to untrusted and reports it from GET trust and GET workspace', async () => {
     const session = getStore().createSession();
     const trustRes = await getTrust(
       new Request(`http://localhost/api/workspace/trust?sessionId=${session.id}`),
     );
     expect(trustRes.status).toBe(200);
     await expect(trustRes.json()).resolves.toEqual({
-      trusted: true,
+      trusted: false,
       workspace: getWorkspacePath(session.id),
     });
 
@@ -182,7 +182,7 @@ describe('workspace trust API', () => {
     );
     expect(wsRes.status).toBe(200);
     const wsBody = (await wsRes.json()) as { trusted: boolean };
-    expect(wsBody.trusted).toBe(true);
+    expect(wsBody.trusted).toBe(false);
   });
 
   it('validates session, body shape, and same-origin on POST', async () => {
@@ -194,6 +194,7 @@ describe('workspace trust API', () => {
     );
     expect(unknown.status).toBe(404);
     const workspace = getWorkspacePath(session.id);
+    getStore().setWorkspaceTrust(workspace, true);
     const crossOrigin = await postTrustBody(
       { sessionId: session.id, trusted: false, workspace },
       { Origin: 'https://evil.example' },
@@ -257,6 +258,8 @@ describe('workspace trust API', () => {
 
     const dirB = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-trust-swap-')));
     dirs.push(dirB);
+    store.setWorkspaceTrust(workspaceA, true);
+    store.setWorkspaceTrust(dirB, true);
     const movedA = path.join(path.dirname(workspaceA), `moved-${session.id}`);
     fs.renameSync(workspaceA, movedA);
     fs.symlinkSync(dirB, workspaceA, 'dir');
@@ -290,6 +293,8 @@ describe('workspace trust API', () => {
     const store = getStore();
     const project = store.createProject({ name: 'Moving', path: folderA });
     const session = store.createSession({ projectId: project.id, workspacePath: folderA });
+    store.setWorkspaceTrust(folderA, true);
+    store.setWorkspaceTrust(folderB, true);
 
     const displayed = (await (
       await getTrust(new Request(`http://localhost/api/workspace/trust?sessionId=${session.id}`))
@@ -332,6 +337,7 @@ describe('workspace trust API', () => {
     const store = getStore();
     const project = store.createProject({ name: 'Keyed', path: folderA });
     const session = store.createSession({ projectId: project.id, workspacePath: folderA });
+    store.setWorkspaceTrust(folderB, true);
 
     const seenKeys: string[] = [];
     const original = store.setWorkspaceTrustKey.bind(store);
@@ -369,6 +375,7 @@ describe('workspace trust API', () => {
     const store = getStore();
     const project = store.createProject({ name: 'Gone', path: folderA });
     const session = store.createSession({ projectId: project.id, workspacePath: folderA });
+    store.setWorkspaceTrustKey(folderA, true);
     fs.rmSync(folderA, { recursive: true, force: true });
 
     const post = await postTrustBody({ sessionId: session.id, trusted: false, workspace: folderA });
@@ -398,6 +405,7 @@ describe('workspace trust API', () => {
       await getTrust(new Request(`http://localhost/api/workspace/trust?sessionId=${session.id}`))
     ).json()) as { workspace: string };
     expect(displayed.workspace).toBe(workspace);
+    store.setWorkspaceTrust(workspace, true);
 
     const aside = `${workspace}-aside`;
     fs.renameSync(workspace, aside);
@@ -423,6 +431,7 @@ describe('workspace trust API', () => {
   it('refuses an aborted trust POST without writing', async () => {
     const session = getStore().createSession();
     const workspace = getWorkspacePath(session.id);
+    getStore().setWorkspaceTrust(workspace, true);
     const controller = new AbortController();
     const fakeReq = {
       method: 'POST',

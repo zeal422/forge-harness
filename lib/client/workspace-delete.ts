@@ -57,6 +57,22 @@ export function isSessionWorkspaceProtected(
   );
 }
 
+/**
+ * User-facing message for a failed session delete. A run that is still
+ * stopping answers 409 `run-stopping`: the row and workspace are kept,
+ * so the clear next step is to delete again once the run finishes.
+ */
+export function sessionDeleteFailureMessage(error: unknown): string {
+  if (
+    error !== null &&
+    typeof error === 'object' &&
+    (error as { code?: unknown }).code === 'run-stopping'
+  ) {
+    return 'The session run is still stopping. Delete again in a moment to retry.';
+  }
+  return error instanceof Error ? error.message : 'Failed to delete session.';
+}
+
 export function deleteSessionConfirmMessage(title: string, workspaceProtected: boolean): string {
   return workspaceProtected
     ? `Delete session "${title}"? Its folder and files stay on disk.`

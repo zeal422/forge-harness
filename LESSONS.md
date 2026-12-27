@@ -425,3 +425,15 @@ Symptom: an unbound legacy project snapshot correctly refused rewind after a fol
 ## 2026-12-23: Compare draft state at completion, not at submission
 
 Symptom: text typed into a project-name, project-path, or API-key draft while its save was in flight was deleted when the save succeeded. Cause: completion handlers cleared the draft unconditionally, assuming the submitted text was still current. Guard: capture the submitted draft, and on success clear it only when the current draft still equals the submitted value; keep request-ownership sequence guards on overlapping refreshes so stale responses cannot overwrite newer state either. Proof: `e2e/settings-races.spec.ts` holds each save in flight, edits during the window, and asserts the newer text survives; it fails when the clear is unconditional.
+
+## 2026-12-27: A size cap after buffering is not a size cap
+
+Symptom: a fast hook endpoint could force the full response body into memory before the 100,000 character check discarded it, and only the fetch abort signal bounded the read time. Cause: `response.text()` materialized the whole body, and the timeout race covered headers rather than the body read. Guard: stream the body with a decoder, cancel the reader past the cap, and race every read against the same timeout so signal-ignoring fetch impls are bounded too. Proof: hook tests cover a cancelled oversized stream, a stalled stream, a signal-ignoring `text()`, split multibyte characters, and status handling on oversized bodies.
+
+## 2026-12-27: Missing rows are security decisions
+
+Symptom: a workspace with no trust row executed project setup commands, MCP servers, and hooks on first sight, and deleting its trust row silently restored that trusted state. Cause: absence of a row was defined as trusted, so every new, moved, or copied folder inherited execution rights. Guard: absence means untrusted, schema v7 seeds trusted rows once for folders known at upgrade time, and clearing a row returns to the untrusted default. Proof: trust store and API tests cover the untrusted default, decision round-trips, delete round-trips, and one-time grandfather seeding that leaves later folders untrusted after reopen.
+
+## 2026-12-27: Startup cleanup must scope every write to the sessions it clears
+
+Symptom: `cleanupStale` preserved a fresh owned running session status while globally interrupting its active tool calls and bumping its `updated_at`. Cause: session updates were selective per clearing set, but the tool_calls update was unscoped. Guard: collect preserved fresh-owned sessions from their tool rows, skip them in touched timestamps, and exclude them from the interrupt update. Proof: the fresh-owned regression test keeps status, `updated_at`, and tool status unchanged while existing stale and tool-only cases still interrupt.

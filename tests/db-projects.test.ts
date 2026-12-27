@@ -133,7 +133,7 @@ describe('schema v6 migration', () => {
 
     const upgraded = new HarnessStore(dbPath);
     expect(upgraded.schemaApplied()).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(6);
+    expect(SCHEMA_VERSION).toBe(7);
     expect(upgraded.getScratchWorkspaceIdentity('v3-session')).toBeNull();
     const session = upgraded.getSession('v3-session')!;
     expect(session.title).toBe('legacy');
@@ -192,7 +192,7 @@ describe('schema v6 migration', () => {
         db1.prepare = originalPrepare;
       }
       expect(injected).toBe(true);
-      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 });
+      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 7 });
     } finally {
       db2.close();
       db1.close();

@@ -550,6 +550,52 @@ describe('approval session and interaction scoping', () => {
     }
   });
 
+  it('does not create a workspace directory for a missing session fallback', async () => {
+    const workspacesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-missing-'));
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = workspacesRoot;
+    const registry = getRunRegistry();
+    try {
+      // No DB session row and no captured run workspace: the old fallback
+      // fabricated the managed path. Allow-once still resolves; nothing
+      // is persisted and no directory is created.
+      registry.start('missing-session-1', 'run-missing');
+      const promise = registry.requestApproval(
+        'missing-session-1',
+        {
+          callId: 'c-missing',
+          interactionId: 'int-missing',
+          toolCallInstanceId: 'inst-missing',
+          tool: 'bash',
+          args: { command: 'ls prod' },
+          ruleArgs: { command: 'ls prod' },
+          reason: 'needs approval',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const res = await resolveApproval(
+        post({
+          sessionId: 'missing-session-1',
+          callId: 'c-missing',
+          interactionId: 'int-missing',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({ ruleSaved: false, savedRule: null });
+      await expect(promise).resolves.toEqual({ decision: 'allow' });
+      expect(fs.existsSync(path.join(workspacesRoot, 'missing-session-1'))).toBe(false);
+      expect(getStore().listPermissionRules()).toEqual([]);
+    } finally {
+      registry.finish('missing-session-1', 'completed');
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+      fs.rmSync(workspacesRoot, { recursive: true, force: true });
+    }
+  });
+
   it('refuses to persist when the captured folder was replaced at the same path (run identity)', async () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-runi-')));
     const folderA = path.join(dir, 'a');

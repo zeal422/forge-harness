@@ -4,15 +4,17 @@ import type { WorkspaceTrustRow } from '../rows';
 
 /**
  * Workspace trust keyed by canonical workspace path. A missing row means
- * trusted: trust is opt-out, so moving a project to a different folder
- * starts trusted again by default. Callers canonicalize through
+ * untrusted: a folder first seen by this install executes no project
+ * config until the user trusts it explicitly, so moving a project to a
+ * different folder starts untrusted again. Schema v7 seeded trusted rows
+ * for folders known before the flip. Callers canonicalize through
  * workspaceTrustKey so aliases of one folder share one row.
  */
 export function getWorkspaceTrust(db: DatabaseSync, workspaceKey: string): boolean {
   const row = db
     .prepare('SELECT * FROM workspace_trust WHERE workspace_path = ?')
     .get(workspaceKey) as unknown as WorkspaceTrustRow | undefined;
-  return row ? mapWorkspaceTrust(row).trusted : true;
+  return row ? mapWorkspaceTrust(row).trusted : false;
 }
 
 export function deleteWorkspaceTrust(db: DatabaseSync, workspaceKey: string): void {

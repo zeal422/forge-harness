@@ -10,7 +10,7 @@ import {
 import { cx } from '@/lib/utils';
 
 const TRUST_TITLE =
-  'Workspace trust is captured when a run starts; changes apply to new runs. Untrusted workspaces skip forge.json setup commands, MCP servers, and HTTP hooks, and forge.json and custom agent allow rules stop applying.';
+  'Workspace trust is captured when a run starts; changes apply to new runs. New or unseen folders start untrusted. Untrusted workspaces skip forge.json setup commands, MCP servers, and HTTP hooks, and forge.json, custom agent, and saved workspace-scope and session-scope allow rules stop applying.';
 
 /**
  * Optimistic trust toggle for one session. `trusted: null` or a null

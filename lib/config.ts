@@ -204,7 +204,15 @@ export function parsePermissionRule(
  * crosses separators, `?` matches one non-separator character and everything
  * else is matched literally.
  */
+const GLOB_REGEXP_CACHE_LIMIT = 512;
+// Generated regexes carry no global or sticky flag, so a cached instance is
+// stateless across tests. The cache is cleared wholesale at the limit
+// instead of growing with attacker-controlled pattern diversity.
+const globRegExpCache = new Map<string, RegExp>();
+
 export function globToRegExp(glob: string): RegExp {
+  const cached = globRegExpCache.get(glob);
+  if (cached) return cached;
   let source = '';
   for (let i = 0; i < glob.length; i += 1) {
     const char = glob[i]!;
@@ -226,7 +234,10 @@ export function globToRegExp(glob: string): RegExp {
       source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
   }
-  return new RegExp(`^${source}$`);
+  const compiled = new RegExp(`^${source}$`);
+  if (globRegExpCache.size >= GLOB_REGEXP_CACHE_LIMIT) globRegExpCache.clear();
+  globRegExpCache.set(glob, compiled);
+  return compiled;
 }
 
 /** True when a parsed rule covers the tool call described by `specifier`. */

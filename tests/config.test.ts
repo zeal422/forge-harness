@@ -175,6 +175,14 @@ describe('globToRegExp', () => {
     expect(globToRegExp('file-?.ts').test('file-ab.ts')).toBe(false);
   });
 
+  it('caches compiled regexes and keeps semantics past the cache limit', () => {
+    expect(globToRegExp('docs/*')).toBe(globToRegExp('docs/*'));
+    for (let i = 0; i < 600; i += 1) globToRegExp(`cache-filler-${i}/*`);
+    expect(globToRegExp('docs/*').test('docs/a.md')).toBe(true);
+    expect(globToRegExp('docs/*').test('docs/sub/a.md')).toBe(false);
+    expect(globToRegExp('cache-filler-599/*').test('cache-filler-599/x')).toBe(true);
+  });
+
   it('escapes regex metacharacters literally', () => {
     const regex = globToRegExp('a.b+c(d)e[f]g$h');
     expect(regex.test('a.b+c(d)e[f]g$h')).toBe(true);

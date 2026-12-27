@@ -467,7 +467,7 @@ describe('workspace identity guard during tool execution', () => {
       requestApproval: async () => ({ decision: 'allow' }),
       askUser: async () => '',
       assertWorkspace: guard,
-      hooks: { preToolUse: [], postToolUse: [], runEnd: ['http://hooks.local/run-end'] },
+      hooks: { preToolUse: [], postToolUse: [], runEnd: ['https://hooks.example/run-end'] },
       hookFetch: hookFetch as never,
       persist: false,
     });

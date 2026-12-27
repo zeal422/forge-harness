@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-27
+
+### Added
+
+- Hardened HTTP hook destinations and responses. Hook destinations are public-only by default: loopback, private, link-local, and cloud-metadata addresses (including redirect hops and hostnames resolving to them) are refused, each connection is pinned to its validated DNS answers, and response bodies stream under the existing 100,000 character cap inside the 5 second deadline instead of buffering whole before the size check. Local hook receivers can opt in with the server-only `FORGE_HOOK_ALLOW_PRIVATE=1` environment variable; workspace `forge.json` config can never enable private destinations.
+- Schema v7 grandfathers known workspace folders for the trust default flip: trusted rows are seeded once for registered project paths, session folder snapshots, and existing scratch session folders already in the database, while folders first seen after the upgrade start untrusted. The migration also adds path indexes for the targeted managed-workspace reference query and a nullable scratch birth-time column.
+
+### Fixed
+
+- Newly seen workspaces now default to untrusted instead of trusted. A missing trust row means untrusted, so a moved, copied, or newly registered folder runs no `forge.json` setup commands, MCP servers, or HTTP hooks until the user trusts it explicitly in the workspace panel.
+- In an untrusted workspace, saved workspace-scope and session-scope allow rules no longer auto-approve work. Stored global allow rules remain as cross-workspace user policy, and stored deny and ask rules from every scope still apply.
+- Startup cleanup no longer interrupts active tool calls or bumps `updated_at` for a fresh owned running session. `cleanupStale` preserves such sessions entirely while still interrupting tool rows for cleared and non-running sessions.
+- Remembered-approval persistence no longer fabricates a managed workspace directory for a session id with no session row. Proposal and persistence fail closed while allow-once resolution still works.
+- Session deletion while a run is still stopping now answers with the structured `run-stopping` code, and the client toast says to delete again in a moment to retry. Rows and workspaces are still never removed under an active run.
+- Scratch workspace identity now also records filesystem birth time where a metadata-change probe proves the filesystem reports genuine creation time, so a same-path replacement is refused even if its device and inode were reused. Ctime-fallback or absent birth times keep the device/inode check only, and the v7 trust seeding uses each scratch session's recorded folder rather than the current workspaces root.
+- Permission glob compilation is cached with a bounded cache, relative workspace paths are rejected for permission specifiers instead of anchoring on the process cwd, and the managed workspace reference check uses targeted indexed prefix queries with canonical verification (including symlink aliases resolving into the managed folder) instead of scanning up to one million sessions.
+
 ## [0.3.3] - 2026-12-26
 
 ### Added

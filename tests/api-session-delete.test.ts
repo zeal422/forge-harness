@@ -65,6 +65,7 @@ describe('guarded DELETE', () => {
       await vi.advanceTimersByTimeAsync(3_100);
       const res = await pending;
       expect(res.status).toBe(409);
+      await expect(res.json()).resolves.toMatchObject({ code: 'run-stopping' });
       expect(getStore().getSession(session.id)).not.toBeNull();
       expect(fs.existsSync(file)).toBe(true);
     } finally {
@@ -309,14 +310,14 @@ describe('guarded DELETE', () => {
   it('clears the trust row when a deletable scratch session is deleted', async () => {
     const { session, workspace } = seedWithWorkspace();
     const store = getStore();
-    store.setWorkspaceTrust(workspace, false);
-    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
+    store.setWorkspaceTrust(workspace, true);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
 
     const res = await deleteRequest(session.id);
     expect(res.status).toBe(200);
     expect(fs.existsSync(workspace)).toBe(false);
-    // The row went with the folder: default trust applies again.
-    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+    // The row went with the folder: the untrusted default applies again.
+    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
   });
 
   it('keeps trust rows for project sessions and referenced scratch folders', async () => {
@@ -353,9 +354,9 @@ describe('guarded DELETE', () => {
     const store = getStore();
     const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-target-'));
     try {
-      store.setWorkspaceTrust(workspace, false);
-      store.setWorkspaceTrust(targetDir, false);
-      expect(store.isWorkspaceTrusted(targetDir)).toBe(false);
+      store.setWorkspaceTrust(workspace, true);
+      store.setWorkspaceTrust(targetDir, true);
+      expect(store.isWorkspaceTrusted(targetDir)).toBe(true);
       const scratchKey = path.join(
         fs.realpathSync(path.dirname(workspace)),
         path.basename(workspace),
@@ -371,10 +372,10 @@ describe('guarded DELETE', () => {
       // target row was not deleted through the symlink.
       expect(fs.lstatSync(workspace).isSymbolicLink()).toBe(true);
       expect(fs.existsSync(targetDir)).toBe(true);
-      expect(store.isWorkspaceTrusted(targetDir)).toBe(false);
-      expect(store.isWorkspaceTrustedKey(fs.realpathSync(targetDir))).toBe(false);
+      expect(store.isWorkspaceTrusted(targetDir)).toBe(true);
+      expect(store.isWorkspaceTrustedKey(fs.realpathSync(targetDir))).toBe(true);
       // The original scratch key row was cleared instead.
-      expect(store.isWorkspaceTrustedKey(scratchKey)).toBe(true);
+      expect(store.isWorkspaceTrustedKey(scratchKey)).toBe(false);
     } finally {
       if (fs.existsSync(workspace) && fs.lstatSync(workspace).isSymbolicLink()) {
         fs.unlinkSync(workspace);
@@ -428,13 +429,13 @@ describe('guarded DELETE', () => {
       const session = store.createSession({ permissionMode: 'auto' });
       const workspace = getWorkspacePath(session.id);
       fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
-      store.setWorkspaceTrust(workspace, false);
+      store.setWorkspaceTrust(workspace, true);
 
       const res = await deleteRequest(session.id);
       expect(res.status).toBe(200);
       expect(store.getSession(session.id)).toBeNull();
       expect(fs.existsSync(workspace)).toBe(false);
-      expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+      expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
     } finally {
       fs.rmSync(rootA, { recursive: true, force: true });
     }
@@ -443,7 +444,7 @@ describe('guarded DELETE', () => {
   it('keeps session and trust when directory removal fails, then succeeds on retry', async () => {
     const { session, workspace, file } = seedWithWorkspace();
     const store = getStore();
-    store.setWorkspaceTrust(workspace, false);
+    store.setWorkspaceTrust(workspace, true);
     const error = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
     error.code = 'EACCES';
     vi.spyOn(fs, 'rmSync').mockImplementation(() => {
@@ -454,7 +455,7 @@ describe('guarded DELETE', () => {
       expect(failed.status).toBe(500);
       expect(store.getSession(session.id)).not.toBeNull();
       expect(fs.existsSync(file)).toBe(true);
-      expect(store.isWorkspaceTrusted(workspace)).toBe(false);
+      expect(store.isWorkspaceTrusted(workspace)).toBe(true);
     } finally {
       vi.restoreAllMocks();
     }
@@ -463,7 +464,7 @@ describe('guarded DELETE', () => {
     expect(retry.status).toBe(200);
     expect(store.getSession(session.id)).toBeNull();
     expect(fs.existsSync(workspace)).toBe(false);
-    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
   });
 
   it('seeded invariant: identity-changed deletions never remove replacement folders or rows', async () => {
@@ -488,11 +489,11 @@ describe('guarded DELETE', () => {
         const session = store.createSession({ permissionMode: 'auto' });
         const workspace = getWorkspacePath(session.id);
         fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
-        store.setWorkspaceTrust(workspace, false);
+        store.setWorkspaceTrust(workspace, true);
         const replacement = path.join(fs.realpathSync(rootB), session.id);
         fs.mkdirSync(replacement, { recursive: true });
         fs.writeFileSync(path.join(replacement, 'marker.txt'), 'replacement');
-        store.setWorkspaceTrust(replacement, false);
+        store.setWorkspaceTrust(replacement, true);
 
         if (mode === 0) {
           seen.retarget += 1;
@@ -503,8 +504,8 @@ describe('guarded DELETE', () => {
           expect(store.getSession(session.id)).not.toBeNull();
           expect(fs.readFileSync(path.join(workspace, 'marker.txt'), 'utf8')).toBe('original');
           expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
-          expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
-          expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
+          expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+          expect(store.isWorkspaceTrustedKey(replacement)).toBe(true);
         } else if (mode === 1) {
           seen.finalSymlink += 1;
           fs.rmSync(workspace, { recursive: true, force: true });
@@ -514,8 +515,8 @@ describe('guarded DELETE', () => {
           expect(store.getSession(session.id)).toBeNull();
           expect(fs.lstatSync(workspace).isSymbolicLink()).toBe(true);
           expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
-          expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
-          expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+          expect(store.isWorkspaceTrustedKey(replacement)).toBe(true);
+          expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
         } else {
           seen.unchanged += 1;
           const res = await deleteRequest(session.id);
@@ -523,7 +524,7 @@ describe('guarded DELETE', () => {
           expect(store.getSession(session.id)).toBeNull();
           expect(fs.existsSync(workspace)).toBe(false);
           expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
-          expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+          expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
         }
       } finally {
         process.env.HARNESS_WORKSPACES = workspacesRoot;
@@ -547,11 +548,11 @@ describe('guarded DELETE', () => {
       const session = store.createSession({ permissionMode: 'auto' });
       const workspace = getWorkspacePath(session.id);
       fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
-      store.setWorkspaceTrust(workspace, false);
+      store.setWorkspaceTrust(workspace, true);
       const replacement = path.join(fs.realpathSync(rootB), session.id);
       fs.mkdirSync(replacement, { recursive: true });
       fs.writeFileSync(path.join(replacement, 'marker.txt'), 'replacement');
-      store.setWorkspaceTrust(replacement, false);
+      store.setWorkspaceTrust(replacement, true);
 
       // Retarget the root at the removal boundary: after validation, when
       // the route opens the canonical parent to pin the delete, the link
@@ -576,8 +577,8 @@ describe('guarded DELETE', () => {
       // The original folder was removed; the replacement survived intact.
       expect(fs.existsSync(workspace)).toBe(false);
       expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
-      expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
-      expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
+      expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
+      expect(store.isWorkspaceTrustedKey(replacement)).toBe(true);
     } finally {
       fs.rmSync(rootA, { recursive: true, force: true });
       fs.rmSync(rootB, { recursive: true, force: true });
@@ -647,13 +648,13 @@ describe('guarded DELETE', () => {
     }
     const { session, workspace, file } = seeded;
     expect(store.getScratchWorkspaceIdentity(session.id)).toBeNull();
-    store.setWorkspaceTrust(workspace, false);
+    store.setWorkspaceTrust(workspace, true);
 
     const res = await deleteRequest(session.id);
     expect(res.status).toBe(200);
     expect(store.getSession(session.id)).toBeNull();
     expect(fs.existsSync(file)).toBe(false);
-    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
   });
 
   it('restores a replacement swapped in after the identity stat and refuses', async () => {

@@ -32,6 +32,7 @@ export interface SessionSubagentDeps {
   assertWorkspace?: () => void;
   dynamicTools: ToolDefinition[];
   hooks: HookConfig;
+  hookFetch?: (input: string, init?: RequestInit) => Promise<Response>;
   sandboxPolicy?: { network: boolean };
   customAgents: AgentConfig[];
   skills: readonly WorkspaceSkill[];
@@ -76,6 +77,7 @@ export function createSessionRunSubagent(deps: SessionSubagentDeps): {
     assertWorkspace: deps.assertWorkspace,
     dynamicTools: deps.dynamicTools,
     hooks: deps.hooks,
+    hookFetch: deps.hookFetch,
     sandbox: deps.sandboxPolicy,
     agents: deps.customAgents,
     skills: deps.skills,

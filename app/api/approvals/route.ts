@@ -1,9 +1,12 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { getRunRegistry } from '@/lib/agent/run-registry';
 import { proposeRule, type PermissionRule } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
-import { getWorkspacePath } from '@/lib/workspace';
+import { canonicalPathOrNull, getWorkspacePath } from '@/lib/workspace';
+import { assertWorkspaceIdentity } from '@/lib/workspace-identity';
 import { resolveWorkspaceForSession } from '@/lib/session-workspace';
 import { isVercelDeployment } from '@/lib/deploy-target';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
@@ -84,14 +87,55 @@ export async function POST(req: Request) {
     // The approval itself already succeeded; neither failure fails it.
     let persisted = false;
     try {
-      getStore().addPermissionRule({
-        tool: proposal.tool,
-        pattern: proposal.specifier ?? '',
-        effect: 'allow',
-        scope: 'project',
-      });
-      persisted = true;
-      ruleSaved = true;
+      // Remembered approvals scope to the workspace captured at run start,
+      // resolved server-side. The captured path is persisted only when it
+      // is still its own canonical identity: if the folder was replaced by
+      // a symlink to somewhere else after the run started, re-resolving
+      // would silently redirect the saved rule to the replacement target,
+      // so the save is skipped instead (the in-run scoped rule from the
+      // approval still applies). A resolution failure skips the save
+      // safely too, rather than widening the rule to every workspace.
+      const captured = path.resolve(workspaceFor(parsed.data.sessionId));
+      // Identity must also still name the captured folder itself: a
+      // same-path replacement directory would otherwise inherit the rule.
+      let identityOk = canonicalPathOrNull(captured) === captured;
+      if (identityOk) {
+        const runIdentity = registry.get(parsed.data.sessionId)?.workspaceIdentity;
+        if (runIdentity) {
+          try {
+            assertWorkspaceIdentity(captured, runIdentity);
+          } catch {
+            identityOk = false;
+          }
+        } else {
+          const stored = getStore().getScratchWorkspaceIdentity(parsed.data.sessionId);
+          if (stored) {
+            try {
+              const stat = fs.statSync(captured, { bigint: true });
+              const lst = fs.lstatSync(captured);
+              identityOk =
+                stored.canonicalPath === captured &&
+                stat.isDirectory() &&
+                !lst.isSymbolicLink() &&
+                stat.dev === stored.dev &&
+                stat.ino === stored.ino;
+            } catch {
+              identityOk = false;
+            }
+          }
+        }
+      }
+      if (identityOk) {
+        getStore().addPermissionRule({
+          tool: proposal.tool,
+          pattern: proposal.specifier ?? '',
+          effect: 'allow',
+          scope: 'workspace',
+          workspacePath: captured,
+        });
+        persisted = true;
+        ruleSaved = true;
+      }
     } catch {
       // Failed save: savedRule stays null below.
     }

@@ -115,6 +115,8 @@ export const readFileTool: ToolDefinition = {
     assertTextFile(target, MAX_READ_FILE_BYTES);
 
     const raw = await fs.promises.readFile(target, 'utf8');
+    // The read awaited: a swap during it must not return replacement content.
+    ctx.assertWorkspace?.();
     const lines = raw.split('\n');
     if (raw.endsWith('\n')) lines.pop();
     const offset = parsed.data.offset ?? 1;
@@ -186,6 +188,8 @@ export const writeFileTool: ToolDefinition = {
     // overwrite itself is still allowed and simply reports no diff.
     const previous =
       existed && previousSize <= MAX_WRITE_BYTES ? await fs.promises.readFile(target, 'utf8') : '';
+    // The read above awaited: recheck identity before creating anything.
+    ctx.assertWorkspace?.();
     const previousSkipped = existed && previousSize > MAX_WRITE_BYTES;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, parsed.data.content, 'utf8');
@@ -237,6 +241,7 @@ export const editFileTool: ToolDefinition = {
     assertTextFile(target, MAX_EDIT_FILE_BYTES);
 
     const content = await fs.promises.readFile(target, 'utf8');
+    ctx.assertWorkspace?.();
     const occurrences = content.split(oldString).length - 1;
     if (occurrences === 0) {
       throw new ToolInputError(
@@ -289,7 +294,10 @@ export const listDirTool: ToolDefinition = {
     },
   },
   async execute(args, ctx: ToolContext): Promise<ToolResult> {
-    const inputPath = typeof args.path === 'string' ? args.path : '.';
+    // Match the permission specifier: the file_path alias resolves exactly
+    // like normalizeFileArgs does for the other file tools.
+    const normalized = normalizeFileArgs(args);
+    const inputPath = typeof normalized.path === 'string' ? normalized.path : '.';
     const showNoise = args.showNoise === true;
     try {
       const entries = listWorkspaceEntries(ctx.workspace, inputPath, { skipNoise: !showNoise });

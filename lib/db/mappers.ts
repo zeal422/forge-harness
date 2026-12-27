@@ -22,6 +22,7 @@ import type {
   SessionRow,
   SnapshotRow,
   ToolRow,
+  WorkspaceTrustRow,
 } from './rows';
 import type { SnapshotFileRecord } from './types';
 import type { PermissionRuleRecord, SnapshotRecord } from './types';
@@ -127,11 +128,19 @@ export function mapPermissionRule(row: PermissionRuleRow): PermissionRuleRecord 
     id: row.id,
     tool: row.tool,
     pattern: row.pattern,
-    effect: row.effect as 'allow' | 'deny',
-    scope: row.scope as 'session' | 'project',
-    sessionId: row.session_id,
+    effect: row.effect as 'allow' | 'ask' | 'deny',
+    // Legacy rows written before schema v5 still say 'project'; migration
+    // rewrites them, and the mapper normalizes defensively for any row
+    // the migration has not seen yet.
+    scope: (row.scope === 'project' ? 'global' : row.scope) as PermissionRuleRecord['scope'],
+    sessionId: row.scope === 'session' ? row.session_id : null,
+    workspacePath: row.scope === 'workspace' ? (row.workspace_path ?? null) : null,
     createdAt: row.created_at,
   };
+}
+
+export function mapWorkspaceTrust(row: WorkspaceTrustRow): { trusted: boolean; updatedAt: string } {
+  return { trusted: row.trusted !== 0, updatedAt: row.updated_at };
 }
 
 export function mapSnapshot(row: SnapshotRow): SnapshotRecord {

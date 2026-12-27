@@ -80,6 +80,8 @@ export async function runBash(options: {
   /** Data root for bash output logs; defaults to the resolved data dir. */
   dataDir?: string;
   sandbox?: { network: boolean };
+  /** Final workspace-identity check; invoked after validation and again before spawn. */
+  assertWorkspace?: () => void;
   /** Configured secret values masked out of captured output and the log file. A getter resolves at redaction time, after the command ran. */
   secrets?: ReadonlyArray<string> | (() => ReadonlyArray<string>);
 }): Promise<BashRunResult> {
@@ -92,6 +94,7 @@ export async function runBash(options: {
   if (options.signal.aborted) {
     throw new ToolInputError('Operation aborted before the command started.');
   }
+  options.assertWorkspace?.();
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let stdout = '';
@@ -122,6 +125,9 @@ export async function runBash(options: {
     stderr += `${target.warning}\n`;
   }
 
+  // Target resolution is synchronous, but recheck at the last moment so a
+  // swap landing during preparation still cannot spawn into a replacement.
+  options.assertWorkspace?.();
   const child = spawn(target.bin, target.args, {
     cwd,
     env: buildEnvironment(),

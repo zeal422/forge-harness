@@ -38,10 +38,11 @@ export const forgeConfigSchema = z.strictObject({
   permissions: z
     .strictObject({
       allow: ruleList.optional().default([]),
+      ask: ruleList.optional().default([]),
       deny: ruleList.optional().default([]),
     })
     .optional()
-    .default({ allow: [], deny: [] }),
+    .default({ allow: [], ask: [], deny: [] }),
   /** Cheaper model used for compaction summaries and other internal calls. */
   smallModel: z.string().trim().min(1).max(200).optional(),
   /** HTTP hooks fired around tool calls and runs. */
@@ -87,7 +88,7 @@ export interface LoadedForgeConfig {
 
 function emptyConfig(): ForgeConfig {
   return {
-    permissions: { allow: [], deny: [] },
+    permissions: { allow: [], ask: [], deny: [] },
     hooks: { preToolUse: [], postToolUse: [], runEnd: [] },
     mcpServers: {},
     sandbox: { mode: 'off', network: false, setup: [] },
@@ -149,7 +150,11 @@ export function loadForgeConfig(
   }
 
   const errors: string[] = [];
-  for (const raw of [...result.data.permissions.allow, ...result.data.permissions.deny]) {
+  for (const raw of [
+    ...result.data.permissions.allow,
+    ...result.data.permissions.ask,
+    ...result.data.permissions.deny,
+  ]) {
     if (!parsePermissionRule(raw, extraTools)) {
       errors.push(`forge.json: unrecognised permission rule "${raw}".`);
     }
@@ -251,14 +256,15 @@ function trailingStarPrefixMatches(specifier: string, candidate: string): boolea
 }
 
 /**
- * Matches a bash rule against a compound command. Deny rules hit when any
- * subcommand matches; allow rules only when every subcommand matches, so a
- * remembered `git status` cannot smuggle `git status && rm -rf /`.
+ * Matches a bash rule against a compound command. Deny and ask rules hit
+ * when any subcommand matches; allow rules only when every subcommand
+ * matches, so a remembered `git status` cannot smuggle
+ * `git status && rm -rf /`.
  */
 export function ruleMatchesBashCommand(
   rule: PermissionRulePattern,
   command: string,
-  effect: 'allow' | 'deny',
+  effect: 'allow' | 'ask' | 'deny',
 ): boolean {
   if (rule.specifier === null) return true;
   const regex = globToRegExp(rule.specifier);
@@ -272,5 +278,5 @@ export function ruleMatchesBashCommand(
     .map((part) => part.trim())
     .filter(Boolean);
   if (parts.length === 0) return matches(command.trim());
-  return effect === 'deny' ? parts.some(matches) : parts.every(matches);
+  return effect === 'allow' ? parts.every(matches) : parts.some(matches);
 }

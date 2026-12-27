@@ -16,6 +16,8 @@ export interface ToolContext {
   toolCallInstanceId: string;
   workspace: string;
   dataDir: string;
+  /** Revalidates the runner-captured workspace identity before mutations; absent for direct tool callers. */
+  assertWorkspace?: () => void;
   signal: AbortSignal;
   todos: TodoItem[];
   /** Namespace sandbox policy for bash; absent means run unsandboxed. */

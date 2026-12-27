@@ -45,9 +45,11 @@ Report findings as a numbered list ordered by severity.
 - `description` is required. It is what the main agent sees when deciding whom to delegate to.
 - `tools` (optional) restricts the subagent to those tools; MCP tools are available when named. Without it the agent gets the default subagent tool set.
 - `maxTurns` (optional, 1-20) overrides the default turn budget of 8.
+- `permissionMode` (optional, also `permission-mode`): `auto`, `default`, or `plan`. The effective subagent mode is the stricter of the parent run mode and this value, so an agent may narrow but never widen.
+- `allow`, `ask`, and `deny` (optional rule lists, dash or inline, or a scalar single rule; at most 100 rules of 1-300 characters each): permission rules that apply only to runs selecting this agent, combined under the parent run rules. An invalid mode or rule skips the agent file with a config error. In an untrusted workspace agent allow grants are ignored while ask/deny and mode narrowing still apply.
 - The Markdown body becomes the agent's system instructions (capped at 16KB).
 
-Agents are loaded once per run; invalid files surface as `config_warning` events and are skipped. The system prompt lists the available agents under "Custom agents", and the `subagent` tool accepts their names. An unknown name is rejected with the list of valid ones. The approval and permission pipeline applies to custom agents exactly as it does to the main loop.
+Agents are loaded once per run (with the run's MCP tool names, so agent rules may reference dynamic tools); invalid files surface as `config_warning` events and are skipped. The system prompt lists the available agents under "Custom agents", and the `subagent` tool accepts their names. An unknown name is rejected with the list of valid ones. The approval and permission pipeline applies to custom agents exactly as it does to the main loop, including under untrusted workspace policy.
 
 ## Runtime skills
 

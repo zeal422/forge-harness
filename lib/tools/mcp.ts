@@ -270,7 +270,18 @@ const MCP_CONNECT_TIMEOUT_MS = 15_000;
  */
 export async function createMcpToolset(
   servers: Record<string, McpServerConfig>,
-  options: { workspace: string; dataDir?: string; signal?: AbortSignal },
+  options: {
+    workspace: string;
+    dataDir?: string;
+    signal?: AbortSignal;
+    /**
+     * Rechecks workspace identity before each server spawn. A throw aborts
+     * the whole toolset creation (started clients are disposed) instead of
+     * being swallowed as a per-server skip, so a folder swapped mid-startup
+     * cannot launch later servers in the replacement.
+     */
+    assertWorkspace?: () => void;
+  },
 ): Promise<McpToolset> {
   const clients: McpClient[] = [];
   const tools: ToolDefinition[] = [];
@@ -278,6 +289,20 @@ export async function createMcpToolset(
 
   for (const [serverName, config] of Object.entries(servers)) {
     if (config.enabled === false) continue;
+    try {
+      options.assertWorkspace?.();
+    } catch (error) {
+      // A throwing dispose must not mask the identity error or strand the
+      // remaining clients: attempt every one, then rethrow the original.
+      for (const started of clients) {
+        try {
+          started.dispose();
+        } catch {
+          // Best effort cleanup; the original error below is what matters.
+        }
+      }
+      throw error;
+    }
     let client: McpClient | null = null;
     try {
       client = new McpClient(config.command, config.args ?? [], config.env ?? {}, {

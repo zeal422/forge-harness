@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -233,6 +233,69 @@ describe('createMcpToolset', () => {
       await expect(boom.execute({}, {} as never)).rejects.toThrow('it broke');
     } finally {
       toolset.dispose();
+    }
+  });
+
+  it('aborts before launching later servers when the workspace assert throws', async () => {
+    const marker = path.join(workspace, 'second-launched.txt');
+    let asserts = 0;
+    await expect(
+      createMcpToolset(
+        {
+          demo: { command: process.execPath, args: [SERVER_SCRIPT], env: {}, enabled: true },
+          second: {
+            command: process.execPath,
+            args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`],
+            env: {},
+            enabled: true,
+          },
+        },
+        {
+          workspace,
+          assertWorkspace: () => {
+            asserts += 1;
+            if (asserts === 2) throw new Error('Workspace path changed during the run');
+          },
+        },
+      ),
+    ).rejects.toThrow('Workspace path changed');
+    expect(asserts).toBe(2);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('preserves the workspace-changed error when a started client dispose throws', async () => {
+    const originalDispose = McpClient.prototype.dispose;
+    let disposeAttempts = 0;
+    const disposeSpy = vi.spyOn(McpClient.prototype, 'dispose').mockImplementation(function (
+      this: McpClient,
+    ) {
+      // Kill for real, then throw: cleanup must still be attempted for
+      // every started client without masking the identity error.
+      originalDispose.call(this);
+      disposeAttempts += 1;
+      throw new Error('dispose boom');
+    });
+    let asserts = 0;
+    try {
+      await expect(
+        createMcpToolset(
+          {
+            demo: { command: process.execPath, args: [SERVER_SCRIPT], env: {}, enabled: true },
+            second: { command: process.execPath, args: [SERVER_SCRIPT], env: {}, enabled: true },
+            third: { command: process.execPath, args: [SERVER_SCRIPT], env: {}, enabled: true },
+          },
+          {
+            workspace,
+            assertWorkspace: () => {
+              asserts += 1;
+              if (asserts === 3) throw new Error('Workspace path changed during the run');
+            },
+          },
+        ),
+      ).rejects.toThrow('Workspace path changed during the run');
+      expect(disposeAttempts).toBe(2);
+    } finally {
+      disposeSpy.mockRestore();
     }
   });
 

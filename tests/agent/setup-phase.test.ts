@@ -37,6 +37,88 @@ describe('runSetupPhase secret freshness', () => {
   });
 });
 
+describe('runSetupPhase workspace assertion', () => {
+  it('rejects before the second command when the assert throws', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-assert-'));
+    let calls = 0;
+    try {
+      await expect(
+        runSetupPhase(
+          ['printf one > one.txt', 'printf two > two.txt'],
+          workspace,
+          workspace,
+          new AbortController().signal,
+          () => undefined,
+          [],
+          () => {
+            calls += 1;
+            // Call 1 is the phase check; runBash rechecks twice more (after
+            // validation and before spawn), so call 4 is command two's check.
+            if (calls === 4) throw new Error('Workspace path changed during the run');
+          },
+        ),
+      ).rejects.toThrow('Workspace path changed');
+      expect(calls).toBe(4);
+      expect(fs.existsSync(path.join(workspace, 'one.txt'))).toBe(true);
+      expect(fs.existsSync(path.join(workspace, 'two.txt'))).toBe(false);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects fatally when the guard throws inside runBash before spawn', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-fatal-'));
+    const events: AgentEvent[] = [];
+    let calls = 0;
+    try {
+      await expect(
+        runSetupPhase(
+          ['printf ran > ran.txt'],
+          workspace,
+          workspace,
+          new AbortController().signal,
+          (event) => events.push(event),
+          [],
+          () => {
+            calls += 1;
+            // Call 1 (phase) passes; runBash's own checks throw from here on.
+            if (calls >= 2) throw new Error('Workspace path changed during the run');
+          },
+        ),
+      ).rejects.toThrow('Workspace path changed');
+      expect(fs.existsSync(path.join(workspace, 'ran.txt'))).toBe(false);
+      const messages = events.flatMap((event) =>
+        event.type === 'subagent_log' ? [event.message] : [],
+      );
+      expect(messages.some((message) => message.includes('the run continues'))).toBe(false);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('still reports and continues after an ordinary command failure', async () => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-continue-'));
+    const events: AgentEvent[] = [];
+    try {
+      await runSetupPhase(
+        ['rm -rf /', 'printf two > two.txt'],
+        workspace,
+        workspace,
+        new AbortController().signal,
+        (event) => events.push(event),
+        [],
+      );
+      const messages = events.flatMap((event) =>
+        event.type === 'subagent_log' ? [event.message] : [],
+      );
+      expect(messages.some((message) => message.includes('the run continues'))).toBe(true);
+      expect(fs.existsSync(path.join(workspace, 'two.txt'))).toBe(true);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('runSetupPhase throwing getter', () => {
   it('masks later setup output with the retained union when the getter throws', async () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-setup-throw-'));

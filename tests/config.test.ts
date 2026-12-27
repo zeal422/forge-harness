@@ -33,7 +33,7 @@ describe('loadForgeConfig', () => {
     expect(loaded.file).toBeNull();
     expect(loaded.errors).toEqual([]);
     expect(loaded.config).toEqual({
-      permissions: { allow: [], deny: [] },
+      permissions: { allow: [], ask: [], deny: [] },
       hooks: { preToolUse: [], postToolUse: [], runEnd: [] },
       mcpServers: {},
       sandbox: { mode: 'off', network: false, setup: [] },
@@ -46,7 +46,7 @@ describe('loadForgeConfig', () => {
     expect(loaded.file).toBe(path.join(workspace, FORGE_CONFIG_FILENAME));
     expect(loaded.errors.join('\n')).toContain('forge.json could not be read:');
     expect(loaded.config.sandbox.mode).toBe('off');
-    expect(loaded.config.permissions).toEqual({ allow: [], deny: [] });
+    expect(loaded.config.permissions).toEqual({ allow: [], ask: [], deny: [] });
   });
 
   it('loads allow and deny rules from a valid file', () => {

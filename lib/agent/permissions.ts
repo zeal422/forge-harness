@@ -9,8 +9,10 @@ import {
   ruleMatchesCall,
 } from '../config';
 import { splitSubcommands } from '../tools/bash';
+import { canonicalPathKey } from '../workspace';
 
 export type PermissionDecision = 'allow' | 'deny' | 'ask';
+export type PermissionEffect = 'allow' | 'ask' | 'deny';
 
 export interface PermissionEvaluation {
   decision: PermissionDecision;
@@ -25,7 +27,7 @@ export interface PermissionEvaluation {
 export interface PermissionRule {
   tool: ToolName;
   specifier: string | null;
-  effect: 'allow' | 'deny';
+  effect: PermissionEffect;
   /** Display form used in decision reasons. */
   raw: string;
 }
@@ -52,6 +54,18 @@ function normalizeWorkspacePath(workspace: string, input: string): string {
   return relative.split(path.sep).join('/');
 }
 
+/**
+ * Reads a file tool's path argument, honoring the `file_path` alias that
+ * tool execution normalizes into `path` only after permission evaluation.
+ * `path` wins whenever it is present, mirroring normalizeFileArgs; the
+ * alias applies only as a string.
+ */
+function toolPathArg(args: Record<string, unknown>): string {
+  const raw =
+    args.path !== undefined ? args.path : typeof args.file_path === 'string' ? args.file_path : '';
+  return String(raw ?? '').trim();
+}
+
 /** Extracts the string a rule's specifier is matched against, per tool. */
 export function specifierForTool(
   tool: ToolName,
@@ -67,7 +81,7 @@ export function specifierForTool(
     case 'write_file':
     case 'edit_file':
     case 'list_dir': {
-      const input = String(args.path ?? '').trim();
+      const input = toolPathArg(args);
       if (!input) return null;
       return normalizeWorkspacePath(workspace, input);
     }
@@ -116,7 +130,7 @@ function ruleApplies(rule: PermissionRule, tool: ToolName, specifier: string | n
 /** Builds a normalized rule from a forge.json rule string. */
 export function ruleFromConfig(
   raw: string,
-  effect: 'allow' | 'deny',
+  effect: PermissionEffect,
   extraTools?: ReadonlySet<string>,
 ): PermissionRule | null {
   const parsed = parsePermissionRule(raw, extraTools);
@@ -128,7 +142,7 @@ export function ruleFromConfig(
 export function ruleFromRecord(
   tool: string,
   pattern: string,
-  effect: 'allow' | 'deny',
+  effect: PermissionEffect,
   extraTools?: ReadonlySet<string>,
 ): PermissionRule | null {
   const parsed = parsePermissionRule(pattern === '' ? tool : `${tool}(${pattern})`, extraTools);
@@ -162,33 +176,75 @@ export function validateRuleInput(
 
 /**
  * Collects the rules that apply to a run: forge.json rules for the workspace
- * plus the persisted rules from the database (project rules and this
- * session's own rules). `dynamicToolNames` carries the run's MCP tool names
- * so rules referencing them validate without global registry state. Invalid
- * entries are skipped; config errors are reported by loadForgeConfig.
+ * plus the persisted rules from the database (global rules, this workspace's
+ * rules, and this session's own rules). `dynamicToolNames` carries the run's
+ * MCP tool names so rules referencing them validate without global registry
+ * state. Invalid entries are skipped; config errors are reported by
+ * loadForgeConfig. forge.json is workspace-controlled policy, so in an
+ * untrusted workspace (`trusted: false`) its allow rules are ignored while
+ * deny and ask still apply; stored rules are user policy and always apply.
  */
 export function collectPermissionRules(
   workspace: string,
   store: HarnessStore,
   sessionId: string,
   dynamicToolNames: readonly string[] = [],
+  options?: { trusted?: boolean },
 ): PermissionRule[] {
   const extraTools = new Set(dynamicToolNames);
   const loaded = loadForgeConfig(workspace, extraTools);
   const rules: PermissionRule[] = [];
-  for (const raw of loaded.config.permissions.allow) {
-    const rule = ruleFromConfig(raw, 'allow', extraTools);
-    if (rule) rules.push(rule);
+  if (options?.trusted !== false) {
+    for (const raw of loaded.config.permissions.allow) {
+      const rule = ruleFromConfig(raw, 'allow', extraTools);
+      if (rule) rules.push(rule);
+    }
   }
   for (const raw of loaded.config.permissions.deny) {
     const rule = ruleFromConfig(raw, 'deny', extraTools);
     if (rule) rules.push(rule);
   }
-  for (const record of store.listPermissionRules(sessionId)) {
+  for (const raw of loaded.config.permissions.ask) {
+    const rule = ruleFromConfig(raw, 'ask', extraTools);
+    if (rule) rules.push(rule);
+  }
+  for (const record of store.listPermissionRules(sessionId, canonicalPathKey(workspace))) {
     const rule = ruleFromRecord(record.tool, record.pattern, record.effect, extraTools);
     if (rule) rules.push(rule);
   }
   return rules;
+}
+
+/** Permission modes ordered loosest to strictest for subagent narrowing. */
+const MODE_RANK: Record<PermissionMode, number> = { auto: 0, default: 1, plan: 2 };
+
+/**
+ * The stricter of a parent run mode and an agent's declared mode: an agent
+ * may narrow its parent (auto under a default parent stays default; a plan
+ * parent stays plan) but never widen it.
+ */
+export function stricterPermissionMode(
+  parent: PermissionMode,
+  agentMode: PermissionMode | null | undefined,
+): PermissionMode {
+  if (!agentMode) return parent;
+  return MODE_RANK[agentMode] > MODE_RANK[parent] ? agentMode : parent;
+}
+
+/**
+ * Combines parent run rules with a custom agent's own rules. Decision order
+ * in evaluatePermission keeps the parent's deny and ask ahead of any allow,
+ * so agent allows only satisfy approvals the parent did not already gate.
+ * In an untrusted workspace agent allow grants are ignored (restriction
+ * only), while agent ask and deny still apply.
+ */
+export function effectiveAgentPermissionRules(
+  parentRules: ReadonlyArray<PermissionRule> | undefined,
+  agentRules: ReadonlyArray<PermissionRule>,
+  trusted: boolean,
+): PermissionRule[] {
+  const applicable = trusted ? agentRules : agentRules.filter((rule) => rule.effect !== 'allow');
+  return [...(parentRules ?? []), ...applicable];
 }
 
 /**
@@ -224,7 +280,7 @@ export function proposeRule(
     }
     case 'write_file':
     case 'edit_file': {
-      const input = String(args.path ?? '').trim();
+      const input = toolPathArg(args);
       if (!input) return null;
       const relative = normalizeWorkspacePath(workspace, input);
       if (relative === '.' || relative.startsWith('..')) return null;
@@ -254,6 +310,13 @@ function splitFirstSubcommand(command: string): string {
   return parts.length > 0 ? parts[0]! : '';
 }
 
+/**
+ * Decision order: deny rules, the plan gate for write/execute risks, ask
+ * rules, risk defaults (interactive/read/network allow), allow rules, the
+ * per-run allowlist, then mode defaults (auto allows, default asks). Ask
+ * therefore always beats allow: "always allow and remember" cannot override
+ * an ask rule, and a plan gate decision never prompts.
+ */
 export function evaluatePermission(input: {
   tool: ToolName;
   risk: ToolRisk;
@@ -271,6 +334,25 @@ export function evaluatePermission(input: {
     return { decision: 'deny', reason: `Blocked by permission rule "${denyRule.raw}".` };
   }
 
+  // The plan gate sits above ask rules: ask and allow cannot widen plan
+  // mode, so write/execute work stays denied without prompting there.
+  if (mode === 'plan' && (risk === 'write' || risk === 'execute')) {
+    return {
+      decision: 'deny',
+      reason: `Plan mode is read-only; ${tool} ${RISK_LABELS[risk]}.`,
+    };
+  }
+
+  // Ask rules force approval ahead of the risk defaults and mode defaults,
+  // which is what lets a rule re-gate normally auto-allowed reads, network
+  // calls, interactive tools, and read-only bash in every mode.
+  const askRule = (rules ?? []).find(
+    (rule) => rule.effect === 'ask' && ruleApplies(rule, tool, specifier),
+  );
+  if (askRule) {
+    return { decision: 'ask', reason: `Approval required by permission rule "${askRule.raw}".` };
+  }
+
   if (risk === 'interactive') {
     return { decision: 'allow', reason: 'Interactive tools run without approval.' };
   }
@@ -279,12 +361,6 @@ export function evaluatePermission(input: {
   }
   if (risk === 'network') {
     return { decision: 'allow', reason: 'Network reads run without approval.' };
-  }
-  if (mode === 'plan') {
-    return {
-      decision: 'deny',
-      reason: `Plan mode is read-only; ${tool} ${RISK_LABELS[risk]}.`,
-    };
   }
 
   const allowRule = (rules ?? []).find(

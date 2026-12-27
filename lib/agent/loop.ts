@@ -10,7 +10,7 @@ import {
 import type { AgentMessage, ProviderToolCall } from './types';
 import { estimateCostUsd } from '../pricing';
 import { captureSnapshotState, diffSnapshot, type SnapshotCapture } from './snapshots';
-import { fireRunEndHooks } from './hooks';
+import { effectiveHooks, fireRunEndHooks } from './hooks';
 import { collectGitInfo, collectProjectInstructions } from './prompts';
 import { getToolsForRun, mergeTools, toProviderTools, toolIndexForPrompt } from '../tools/registry';
 import { historyFromMessages, safeEmit } from './history';
@@ -75,6 +75,8 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
   const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
   const providerTools = toProviderTools(tools);
   const toolIndex = toolIndexForPrompt(tools);
+  // A swapped workspace fails here before git or instruction reads below.
+  deps.assertWorkspace?.();
   const gitInfo = collectGitInfo(deps.workspace);
   const instructions =
     deps.instructions !== undefined
@@ -386,10 +388,13 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
     }
   } finally {
     const durationMs = Math.round(performance.now() - startedAt);
-    if (deps.hooks && deps.hooks.runEnd.length > 0) {
+    const runEndHooks = effectiveHooks(deps.hooks, deps.permissionMode);
+    if (runEndHooks && runEndHooks.runEnd.length > 0) {
       try {
+        // A swap during final work must not fire hooks into the replacement.
+        deps.assertWorkspace?.();
         await fireRunEndHooks(
-          deps.hooks.runEnd,
+          runEndHooks.runEnd,
           {
             status,
             stats: { usage, toolCalls: toolCallCount, turns, durationMs, costUsd },

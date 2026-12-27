@@ -712,3 +712,57 @@ describe('plan mode session runner pins', () => {
     }
   });
 });
+
+describe('startSessionRun pre-loop abort terminal event', () => {
+  it('emits exactly one aborted run_completed when aborted at claim time', async () => {
+    const result = await startSessionRun({
+      sessionId,
+      prompt: 'go',
+      emit,
+      store,
+      workspace,
+      dataDir: path.join(workspace, '.data'),
+      llmFactory: async () => new ScriptedLLM([{ text: 'never' }]),
+      onRunClaimed: (runId) => {
+        abortSessionRun(sessionId, runId);
+      },
+    });
+    expect(result.status).toBe('aborted');
+    const completed = events.filter((event) => event.type === 'run_completed');
+    expect(completed).toHaveLength(1);
+    expect(completed[0]).toMatchObject({
+      status: 'aborted',
+      stats: {
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        toolCalls: 0,
+        turns: 0,
+        durationMs: 0,
+        costUsd: 0,
+      },
+    });
+    expect(events.some((event) => event.type === 'run_started')).toBe(false);
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+    expect(isSessionRunning(sessionId)).toBe(false);
+  });
+
+  it('still releases the claim when the aborted terminal emit throws', async () => {
+    const throwingEmit = (event: AgentEvent): void => {
+      if (event.type === 'run_completed') throw new Error('client gone');
+      events.push(event);
+    };
+    const result = await startSessionRun({
+      sessionId,
+      prompt: 'go',
+      emit: throwingEmit,
+      store,
+      workspace,
+      dataDir: path.join(workspace, '.data'),
+      llmFactory: async () => new ScriptedLLM([{ text: 'never' }]),
+      onRunClaimed: (runId) => {
+        abortSessionRun(sessionId, runId);
+      },
+    });
+    expect(result.status).toBe('aborted');
+    expect(isSessionRunning(sessionId)).toBe(false);
+  });
+});

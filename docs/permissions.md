@@ -14,21 +14,22 @@ The mode is selected per session in the composer and sent with every run. Changi
 
 - `default` is the recommended mode for interactive work: the agent can read, search and browse, but every write or command shows an approval card first.
 - `auto` is for trusted, repetitive tasks where you want zero interruptions.
-- `plan` makes the session read-only, which suits code review, architecture questions and dry-run planning. It also skips `forge.json` setup commands, MCP server startup, and HTTP hooks, because project config is itself code execution; a warning is shown when any of them are skipped. In `default` and `auto` modes those commands and hooks do run from the workspace config, so only send prompts in trusted checkouts. Saved project rules remain untouched in every mode. Hooks in trusted modes are trusted config: they can reach any configured http(s) destination including localhost and private addresses, and payloads carry redacted arguments and output plus non-secret metadata. Restricting hook destinations needs a separate opt-in design.
+- `plan` makes the session read-only, which suits code review, architecture questions and dry-run planning. It also skips `forge.json` setup commands, MCP server startup, and HTTP hooks, because project config is itself code execution; a warning is shown when any of them are skipped. In `default` and `auto` modes those commands and hooks do run from the workspace config in a trusted workspace (see [Workspace trust](#workspace-trust): an untrusted workspace skips them in every mode). Saved rules remain untouched in every mode. Hooks in trusted modes are trusted config: they can reach any configured http(s) destination including localhost and private addresses, and payloads carry redacted arguments and output plus non-secret metadata. Restricting hook destinations needs a separate opt-in design.
 
 ## Decision order
 
 `evaluatePermission` in `lib/agent/permissions.ts` applies, in order:
 
-1. Any matching **deny rule** (from `forge.json` or saved rules) denies, regardless of mode or risk. Deny always wins.
-2. `read`, `interactive` and `network` tools are allowed in every mode.
-3. In `plan` mode, `write` and `execute` are denied outright; allow rules cannot override plan mode.
-4. Any matching **allow rule** allows without prompting.
-5. If the tool is on the run's allowlist (created by "allow once" answers within the same run), allow.
-6. In `auto` mode, allow everything.
-7. Otherwise (`default`), `write` and `execute` require approval.
+1. Any matching **deny rule** (from `forge.json`, saved rules, or a custom agent) denies, regardless of mode or risk. Deny always wins.
+2. In `plan` mode, `write` and `execute` are denied outright; ask and allow rules cannot override the plan gate.
+3. Any matching **ask rule** requires approval, ahead of the risk defaults and mode defaults below. The approval reason names the matching rule. Ask rules therefore re-gate normally auto-allowed read, network, and interactive tools (including read-only bash classifications and the read/network/interactive tools still available in plan mode), and they always beat allow rules, so "always allow and remember" cannot override an ask rule.
+4. `read`, `interactive` and `network` tools are allowed.
+5. Any matching **allow rule** allows without prompting.
+6. If the tool is on the run's allowlist (created by "allow once" answers within the same run), allow.
+7. In `auto` mode, allow everything.
+8. Otherwise (`default`), `write` and `execute` require approval.
 
-Approvals support three answers: **allow once**, **allow and remember (save a rule)** and **deny**. Resolution POSTs require `sessionId`, the provider `callId`, and the server-minted `interactionId` from the pending card. The server registry keys pending entries by `interactionId`, so concurrent interactions in one session (including a main-loop question beside a background-subagent approval) stay independent even when provider call ids repeat, and cleanup only ever removes its own entry. The approvals response reports `ruleSaved` separately from the redacted display `savedRule`: the card confirms a saved rule, confirms generically when no safe display exists, or warns that the approval was allowed but the rule could not be saved. A definitive local 404 (`interaction-not-found`) clears the stale card; a Vercel instance-ambiguous 404 keeps it with a warning, because the interaction may live on another instance. Denials are fed back to the model as a `denied` tool result so it can adapt instead of crashing. The run allowlist covers the rest of the current run; the remembered rule persists across runs and sessions.
+Approvals support three answers: **allow once**, **allow and remember (save a rule)** and **deny**. Resolution POSTs require `sessionId`, the provider `callId`, and the server-minted `interactionId` from the pending card. The server registry keys pending entries by `interactionId`, so concurrent interactions in one session (including a main-loop question beside a background-subagent approval) stay independent even when provider call ids repeat, and cleanup only ever removes its own entry. The approvals response reports `ruleSaved` separately from the redacted display `savedRule`: the card confirms a saved rule, confirms generically when no safe display exists, or warns that the approval was allowed but the rule could not be saved. A definitive local 404 (`interaction-not-found`) clears the stale card; a Vercel instance-ambiguous 404 keeps it with a warning, because the interaction may live on another instance. Denials are fed back to the model as a `denied` tool result so it can adapt instead of crashing. The run allowlist covers the rest of the current run; the remembered rule persists across runs in the same workspace.
 
 ## Rules: forge.json and remembered approvals
 
@@ -40,12 +41,13 @@ Rules are strings of the form `tool` (matches every use) or `tool(specifier)` (g
   {
     "permissions": {
       "allow": ["bash(git status*)", "bash(bun run build*)", "write_file(docs/**)"],
+      "ask": ["bash(deploy *)"],
       "deny": ["fetch_url(domain:internal.example.com)", "bash(rm *)"]
     }
   }
   ```
 
-- The `permission_rules` table in SQLite, written when you click **Always allow and remember**. The proposed pattern is the command prefix for bash (first three words plus `*`), the parent directory for `write_file` / `edit_file` (`dir/**`, `*` for root files), the host for `fetch_url` (`domain:host`), and the bare tool name for everything else. Saved rules apply to all sessions (project scope). One tradeoff to know: a saved pattern keeps its original specifier text in the local database so it can still match, even when the command prefix contained a secret-shaped value. Client-facing displays (approval responses and `GET`/`POST /api/permissions`) redact credential-bearing patterns, including credentials observed earlier in this process, so rotating a credential out of configuration does not unmask a stored pattern; the stored rule itself is not rewritten.
+- The `permission_rules` table in SQLite, written when you click **Always allow and remember**. The proposed pattern is the command prefix for bash (first three words plus `*`), the parent directory for `write_file` / `edit_file` (`dir/**`, `*` for root files), the host for `fetch_url` (`domain:host`), and the bare tool name for everything else. Remembered approvals save as **workspace-scoped** rules (the pending run's canonical workspace path, resolved server-side; if that resolution fails, or the captured folder's current identity no longer matches the identity captured at run start (same-path replacement), the save is skipped and the card reports `ruleSaved: false`). Saved rules carry one of three scopes: `global` applies in every workspace and session, `workspace` applies only when the run's canonical workspace path matches, and `session` applies only to its session. The permissions API accepts `effect: allow | ask | deny` and `scope: global | workspace | session` (default `global`); workspace and session scopes require a `sessionId` naming an existing session, and the workspace path is always resolved from that session server-side, never accepted from the client. Legacy `project` rows migrated to `global` at schema v5 with identical behavior. One tradeoff to know: a saved pattern keeps its original specifier text in the local database so it can still match, even when the command prefix contained a secret-shaped value. Client-facing displays (approval responses and `GET`/`POST /api/permissions`) redact credential-bearing patterns, including credentials observed earlier in this process, so rotating a credential out of configuration does not unmask a stored pattern; the stored rule itself is not rewritten.
 
 Specifier semantics per tool:
 
@@ -57,16 +59,28 @@ Specifier semantics per tool:
 | `fetch_url`                                     | `domain:host` matches that host and subdomains |
 | everything else                                 | bare tool name only                            |
 
-Globs follow `*` (one path segment), `**` (any depth) and `?` (one character); everything else is literal. For bash, deny rules hit when **any** subcommand matches and allow rules require **every** subcommand to match, so a remembered `git status*` never auto-approves `git status && rm -rf build`.
+Globs follow `*` (one path segment), `**` (any depth) and `?` (one character); everything else is literal. For bash, deny and ask rules hit when **any** subcommand matches and allow rules require **every** subcommand to match, so a remembered `git status*` never auto-approves `git status && rm -rf build`.
 
-Manage saved rules through `GET` / `POST` / `DELETE /api/permissions`. A malformed or unreadable `forge.json` never breaks a run: the loader reports the problem in its `errors` list and falls back to defaults. A missing `forge.json` is the ordinary no-config case and reports nothing; any other read error is surfaced as a config warning.
+Custom agents can declare narrower policy in their `.forge/agents/<name>.md` frontmatter: `permissionMode` (also `permission-mode`) of `auto`, `default`, or `plan`, and `allow`/`ask`/`deny` rule lists (dash lists, inline lists, or a scalar single rule). The effective subagent mode is the stricter of the parent run mode and the agent mode, so an agent can narrow but never widen. Agent rules combine under the parent run rules, so an agent allow cannot override a parent deny or ask. Invalid agent permission fields skip the agent file with a config error like other invalid agent fields.
+
+Manage saved rules through `GET` / `POST` / `DELETE /api/permissions`. `GET` with a `sessionId` returns global rules plus that session's workspace and session rules; without one it returns global rules only. A malformed or unreadable `forge.json` never breaks a run: the loader reports the problem in its `errors` list and falls back to defaults. A missing `forge.json` is the ordinary no-config case and reports nothing; any other read error is surfaced as a config warning.
 
 ## Approval UX
 
 - While a tool waits for a decision, the run is parked (the model gets nothing until you answer).
 - Approval cards appear inline in the chat timeline and show tool name, arguments and the reason the gate triggered.
-- "Always allow and remember" saves the proposed rule to the database and reports the saved pattern in the response (`savedRule`).
+- "Always allow and remember" saves the proposed rule to the database as a workspace-scoped rule and reports the saved pattern in the response (`savedRule`). An ask or deny rule still wins over the remembered allow on later runs.
 - Subagent approval requests bubble up to the parent run so they are visible even while the child is streaming.
+
+## Workspace trust
+
+Each workspace folder has a trust decision stored by canonical path (`workspace_trust` table), toggled from the workspace panel or through `GET`/`POST /api/workspace/trust`. The POST is bound to the displayed workspace: it carries the workspace path the client loaded (lexically compared server-side, never realpath-resolved from the client string) and answers 409 `workspace-changed` without writing when the session's folder has moved since load. An aborted POST writes nothing (499), even when the abort lands while the body is being read. `GET` returns `{ trusted, workspace }` with the current workspace. Sessions sharing one workspace reconcile live: a commit published from one session's toggle updates the others without a manual refresh, and concurrent toggles on one workspace are serialized client-side so publication order matches commit order. The default is trusted when no row exists, so moving a project to a different folder starts trusted again. The runner captures trust once at run start, and the capture governs the whole run including subagents; flipping the toggle mid-run only affects later runs. In an untrusted workspace, in every mode:
+
+- `forge.json` setup commands, MCP server startup, and HTTP hooks do not run (a config warning says so, taking precedence over the plan-mode skip warning when both apply).
+- Policy is restriction-only for workspace-controlled config: `forge.json` allow rules are ignored while its deny and ask rules still apply, and custom agent allow grants are ignored while their ask/deny rules and mode narrowing still apply.
+- Saved database rules (global, workspace, and session scopes), user approvals, and the run allowlist stay fully effective, and instructions, skills, commands, and custom agent definitions still load as prompt and tool metadata.
+
+Trust is keyed to the canonical workspace path: symlinked aliases of one folder share a decision. `GET /api/workspace?sessionId=` also reports the current `trusted` value. A managed scratch folder's trust row is cleared only after its deletion is confirmed (or the folder is already gone); a failed removal keeps the row, so an untrusted workspace is never silently re-trusted by a failed delete.
 
 ## Workspace sandboxing
 
@@ -75,7 +89,7 @@ Every session has its own workspace directory under `HARNESS_WORKSPACES/<session
 - All file tool paths are resolved against the workspace root; `..` segments that resolve outside are rejected.
 - Symlinks that point outside the workspace are rejected (the check follows the resolved real path).
 - `list_dir`, `glob` and `grep` operate only inside the workspace.
-- Deleting a session deletes its workspace.
+- Deleting a scratch session deletes its workspace (see Session delete in [Projects](./projects.md) for the recorded-identity and retry rules).
 
 ## Bash hardening
 

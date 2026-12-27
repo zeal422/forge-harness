@@ -305,4 +305,389 @@ describe('guarded DELETE', () => {
       fs.rmSync(projectDir, { recursive: true, force: true });
     }
   });
+
+  it('clears the trust row when a deletable scratch session is deleted', async () => {
+    const { session, workspace } = seedWithWorkspace();
+    const store = getStore();
+    store.setWorkspaceTrust(workspace, false);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
+
+    const res = await deleteRequest(session.id);
+    expect(res.status).toBe(200);
+    expect(fs.existsSync(workspace)).toBe(false);
+    // The row went with the folder: default trust applies again.
+    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+  });
+
+  it('keeps trust rows for project sessions and referenced scratch folders', async () => {
+    const store = getStore();
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-project-'));
+    try {
+      const project = store.createProject({ name: 'Keep', path: projectDir });
+      const projectSession = store.createSession({
+        projectId: project.id,
+        workspacePath: projectDir,
+      });
+      store.setWorkspaceTrust(projectDir, false);
+      const projectRes = await deleteRequest(projectSession.id);
+      expect(projectRes.status).toBe(200);
+      expect(fs.existsSync(projectDir)).toBe(true);
+      expect(store.isWorkspaceTrusted(projectDir)).toBe(false);
+
+      const scratch = seedWithWorkspace();
+      const sibling = store.createSession({ workspacePath: scratch.workspace });
+      store.setWorkspaceTrust(scratch.workspace, false);
+      const scratchRes = await deleteRequest(scratch.session.id);
+      expect(scratchRes.status).toBe(200);
+      // The sibling still references the folder, so it and its row stay.
+      expect(fs.existsSync(scratch.workspace)).toBe(true);
+      expect(store.isWorkspaceTrusted(scratch.workspace)).toBe(false);
+      expect(store.getSession(sibling.id)).not.toBeNull();
+    } finally {
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not delete a symlink target trust row when the scratch workspace was replaced', async () => {
+    const { session, workspace } = seedWithWorkspace();
+    const store = getStore();
+    const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-target-'));
+    try {
+      store.setWorkspaceTrust(workspace, false);
+      store.setWorkspaceTrust(targetDir, false);
+      expect(store.isWorkspaceTrusted(targetDir)).toBe(false);
+      const scratchKey = path.join(
+        fs.realpathSync(path.dirname(workspace)),
+        path.basename(workspace),
+      );
+
+      fs.rmSync(workspace, { recursive: true, force: true });
+      fs.symlinkSync(targetDir, workspace, 'dir');
+
+      const res = await deleteRequest(session.id);
+      expect(res.status).toBe(200);
+      expect(store.getSession(session.id)).toBeNull();
+      // The replacement symlink and its target survive untouched, and the
+      // target row was not deleted through the symlink.
+      expect(fs.lstatSync(workspace).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(targetDir)).toBe(true);
+      expect(store.isWorkspaceTrusted(targetDir)).toBe(false);
+      expect(store.isWorkspaceTrustedKey(fs.realpathSync(targetDir))).toBe(false);
+      // The original scratch key row was cleared instead.
+      expect(store.isWorkspaceTrustedKey(scratchKey)).toBe(true);
+    } finally {
+      if (fs.existsSync(workspace) && fs.lstatSync(workspace).isSymbolicLink()) {
+        fs.unlinkSync(workspace);
+      }
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to delete through a retargeted symlinked workspaces root', async () => {
+    const store = getStore();
+    const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-roota-'));
+    const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-rootb-'));
+    const linkRoot = path.join(workspacesRoot, 'link-root');
+    try {
+      fs.symlinkSync(rootA, linkRoot, 'dir');
+      process.env.HARNESS_WORKSPACES = linkRoot;
+      const session = store.createSession({ permissionMode: 'auto' });
+      const workspace = getWorkspacePath(session.id);
+      expect(workspace).toBe(path.join(fs.realpathSync(rootA), session.id));
+      fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
+      store.setWorkspaceTrust(workspace, false);
+
+      // Retarget the root at a replacement tree holding the same session id.
+      fs.unlinkSync(linkRoot);
+      fs.symlinkSync(rootB, linkRoot, 'dir');
+      const replacement = path.join(fs.realpathSync(rootB), session.id);
+      fs.mkdirSync(replacement, { recursive: true });
+      fs.writeFileSync(path.join(replacement, 'marker.txt'), 'replacement');
+      store.setWorkspaceTrust(replacement, false);
+
+      const res = await deleteRequest(session.id);
+      expect(res.status).toBe(409);
+      expect(store.getSession(session.id)).not.toBeNull();
+      expect(fs.readFileSync(path.join(workspace, 'marker.txt'), 'utf8')).toBe('original');
+      expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
+      expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
+      expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
+    } finally {
+      fs.rmSync(rootA, { recursive: true, force: true });
+      fs.rmSync(rootB, { recursive: true, force: true });
+    }
+  });
+
+  it('still deletes under an unchanged symlinked workspaces root', async () => {
+    const store = getStore();
+    const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-rootok-'));
+    const linkRoot = path.join(workspacesRoot, 'link-root-ok');
+    try {
+      fs.symlinkSync(rootA, linkRoot, 'dir');
+      process.env.HARNESS_WORKSPACES = linkRoot;
+      const session = store.createSession({ permissionMode: 'auto' });
+      const workspace = getWorkspacePath(session.id);
+      fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
+      store.setWorkspaceTrust(workspace, false);
+
+      const res = await deleteRequest(session.id);
+      expect(res.status).toBe(200);
+      expect(store.getSession(session.id)).toBeNull();
+      expect(fs.existsSync(workspace)).toBe(false);
+      expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+    } finally {
+      fs.rmSync(rootA, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps session and trust when directory removal fails, then succeeds on retry', async () => {
+    const { session, workspace, file } = seedWithWorkspace();
+    const store = getStore();
+    store.setWorkspaceTrust(workspace, false);
+    const error = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+    error.code = 'EACCES';
+    vi.spyOn(fs, 'rmSync').mockImplementation(() => {
+      throw error;
+    });
+    try {
+      const failed = await deleteRequest(session.id);
+      expect(failed.status).toBe(500);
+      expect(store.getSession(session.id)).not.toBeNull();
+      expect(fs.existsSync(file)).toBe(true);
+      expect(store.isWorkspaceTrusted(workspace)).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    const retry = await deleteRequest(session.id);
+    expect(retry.status).toBe(200);
+    expect(store.getSession(session.id)).toBeNull();
+    expect(fs.existsSync(workspace)).toBe(false);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+  });
+
+  it('seeded invariant: identity-changed deletions never remove replacement folders or rows', async () => {
+    let state = 0x1234;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let value = state;
+      value = Math.imul(value ^ (value >>> 15), value | 1);
+      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+      return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+    };
+    const store = getStore();
+    const seen = { retarget: 0, finalSymlink: 0, unchanged: 0 };
+    for (let iteration = 0; iteration < 12; iteration += 1) {
+      const mode = Math.floor(random() * 3);
+      const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-inv-a-'));
+      const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-inv-b-'));
+      const linkRoot = path.join(workspacesRoot, `link-inv-${iteration}`);
+      try {
+        fs.symlinkSync(rootA, linkRoot, 'dir');
+        process.env.HARNESS_WORKSPACES = linkRoot;
+        const session = store.createSession({ permissionMode: 'auto' });
+        const workspace = getWorkspacePath(session.id);
+        fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
+        store.setWorkspaceTrust(workspace, false);
+        const replacement = path.join(fs.realpathSync(rootB), session.id);
+        fs.mkdirSync(replacement, { recursive: true });
+        fs.writeFileSync(path.join(replacement, 'marker.txt'), 'replacement');
+        store.setWorkspaceTrust(replacement, false);
+
+        if (mode === 0) {
+          seen.retarget += 1;
+          fs.unlinkSync(linkRoot);
+          fs.symlinkSync(rootB, linkRoot, 'dir');
+          const res = await deleteRequest(session.id);
+          expect(res.status).toBe(409);
+          expect(store.getSession(session.id)).not.toBeNull();
+          expect(fs.readFileSync(path.join(workspace, 'marker.txt'), 'utf8')).toBe('original');
+          expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
+          expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
+          expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
+        } else if (mode === 1) {
+          seen.finalSymlink += 1;
+          fs.rmSync(workspace, { recursive: true, force: true });
+          fs.symlinkSync(replacement, workspace, 'dir');
+          const res = await deleteRequest(session.id);
+          expect(res.status).toBe(200);
+          expect(store.getSession(session.id)).toBeNull();
+          expect(fs.lstatSync(workspace).isSymbolicLink()).toBe(true);
+          expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
+          expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
+          expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+        } else {
+          seen.unchanged += 1;
+          const res = await deleteRequest(session.id);
+          expect(res.status).toBe(200);
+          expect(store.getSession(session.id)).toBeNull();
+          expect(fs.existsSync(workspace)).toBe(false);
+          expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
+          expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+        }
+      } finally {
+        process.env.HARNESS_WORKSPACES = workspacesRoot;
+        fs.rmSync(rootA, { recursive: true, force: true });
+        fs.rmSync(rootB, { recursive: true, force: true });
+      }
+    }
+    expect(seen.retarget).toBeGreaterThan(0);
+    expect(seen.finalSymlink).toBeGreaterThan(0);
+    expect(seen.unchanged).toBeGreaterThan(0);
+  });
+
+  it('removes the original folder when the root retargets during removal', async () => {
+    const store = getStore();
+    const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-race-a-'));
+    const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-race-b-'));
+    const linkRoot = path.join(workspacesRoot, 'link-root-race');
+    try {
+      fs.symlinkSync(rootA, linkRoot, 'dir');
+      process.env.HARNESS_WORKSPACES = linkRoot;
+      const session = store.createSession({ permissionMode: 'auto' });
+      const workspace = getWorkspacePath(session.id);
+      fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
+      store.setWorkspaceTrust(workspace, false);
+      const replacement = path.join(fs.realpathSync(rootB), session.id);
+      fs.mkdirSync(replacement, { recursive: true });
+      fs.writeFileSync(path.join(replacement, 'marker.txt'), 'replacement');
+      store.setWorkspaceTrust(replacement, false);
+
+      // Retarget the root at the removal boundary: after validation, when
+      // the route opens the canonical parent to pin the delete, the link
+      // flips to rootB. The pinned remove must still hit only rootA/<id>.
+      const originalOpenSync = fs.openSync;
+      vi.spyOn(fs, 'openSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+        if (String(target) === fs.realpathSync(rootA)) {
+          fs.unlinkSync(linkRoot);
+          fs.symlinkSync(rootB, linkRoot, 'dir');
+        }
+        return (originalOpenSync as (...args: unknown[]) => unknown)(target, ...rest);
+      }) as typeof fs.openSync);
+      let res: Response;
+      try {
+        res = await deleteRequest(session.id);
+      } finally {
+        vi.restoreAllMocks();
+      }
+
+      expect(res.status).toBe(200);
+      expect(store.getSession(session.id)).toBeNull();
+      // The original folder was removed; the replacement survived intact.
+      expect(fs.existsSync(workspace)).toBe(false);
+      expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
+      expect(store.isWorkspaceTrustedKey(workspace)).toBe(true);
+      expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
+    } finally {
+      fs.rmSync(rootA, { recursive: true, force: true });
+      fs.rmSync(rootB, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses deletion when descriptor verification is unavailable', async () => {
+    const store = getStore();
+    const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-noproc-a-'));
+    const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-delete-noproc-b-'));
+    const linkRoot = path.join(workspacesRoot, 'link-root-noproc');
+    try {
+      fs.symlinkSync(rootA, linkRoot, 'dir');
+      process.env.HARNESS_WORKSPACES = linkRoot;
+      const session = store.createSession({ permissionMode: 'auto' });
+      const workspace = getWorkspacePath(session.id);
+      fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
+      store.setWorkspaceTrust(workspace, false);
+      const replacement = path.join(fs.realpathSync(rootB), session.id);
+      fs.mkdirSync(replacement, { recursive: true });
+      fs.writeFileSync(path.join(replacement, 'marker.txt'), 'replacement');
+      store.setWorkspaceTrust(replacement, false);
+
+      const originalReadlink = fs.readlinkSync;
+      vi.spyOn(fs, 'readlinkSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+        if (String(target).startsWith('/proc/self/fd/')) {
+          // Verification unavailable, and the root retargets meanwhile:
+          // path-based fallback would delete the replacement.
+          fs.unlinkSync(linkRoot);
+          fs.symlinkSync(rootB, linkRoot, 'dir');
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return (originalReadlink as (...args: unknown[]) => unknown)(target, ...rest);
+      }) as typeof fs.readlinkSync);
+      let res: Response;
+      try {
+        res = await deleteRequest(session.id);
+      } finally {
+        vi.restoreAllMocks();
+      }
+
+      expect(res.status).toBe(409);
+      expect(store.getSession(session.id)).not.toBeNull();
+      expect(fs.readFileSync(path.join(workspace, 'marker.txt'), 'utf8')).toBe('original');
+      expect(fs.readFileSync(path.join(replacement, 'marker.txt'), 'utf8')).toBe('replacement');
+      expect(store.isWorkspaceTrustedKey(workspace)).toBe(false);
+      expect(store.isWorkspaceTrustedKey(replacement)).toBe(false);
+    } finally {
+      fs.rmSync(rootA, { recursive: true, force: true });
+      fs.rmSync(rootB, { recursive: true, force: true });
+    }
+  });
+
+  it('initializes a legacy scratch identity at deletion and deletes normally', async () => {
+    const store = getStore();
+    // Simulate a pre-v6 row: creation succeeds with no persisted identity.
+    vi.spyOn(store, 'recordScratchWorkspaceIdentity').mockImplementation(() => ({
+      canonicalPath: '/virtual/not-persisted',
+      dev: 1n,
+      ino: 2n,
+    }));
+    let seeded: ReturnType<typeof seedWithWorkspace>;
+    try {
+      seeded = seedWithWorkspace();
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const { session, workspace, file } = seeded;
+    expect(store.getScratchWorkspaceIdentity(session.id)).toBeNull();
+    store.setWorkspaceTrust(workspace, false);
+
+    const res = await deleteRequest(session.id);
+    expect(res.status).toBe(200);
+    expect(store.getSession(session.id)).toBeNull();
+    expect(fs.existsSync(file)).toBe(false);
+    expect(store.isWorkspaceTrusted(workspace)).toBe(true);
+  });
+
+  it('restores a replacement swapped in after the identity stat and refuses', async () => {
+    const { session, workspace } = seedWithWorkspace();
+    const store = getStore();
+    store.setWorkspaceTrust(workspace, false);
+    const aside = `${workspace}-aside`;
+    fs.writeFileSync(path.join(workspace, 'marker.txt'), 'original');
+    const originalStatSync = fs.statSync;
+    let swapped = false;
+    vi.spyOn(fs, 'statSync').mockImplementation(((target: unknown, ...rest: unknown[]) => {
+      const result = (originalStatSync as (...args: unknown[]) => unknown)(target, ...rest);
+      if (!swapped && String(target).startsWith('/proc/self/fd/')) {
+        swapped = true;
+        fs.renameSync(workspace, aside);
+        fs.mkdirSync(workspace);
+        fs.writeFileSync(path.join(workspace, 'marker.txt'), 'replacement');
+      }
+      return result;
+    }) as typeof fs.statSync);
+    let res: Response;
+    try {
+      res = await deleteRequest(session.id);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    expect(res.status).toBe(409);
+    expect(store.getSession(session.id)).not.toBeNull();
+    expect(fs.readFileSync(path.join(aside, 'marker.txt'), 'utf8')).toBe('original');
+    expect(fs.readFileSync(path.join(workspace, 'marker.txt'), 'utf8')).toBe('replacement');
+    expect(store.isWorkspaceTrusted(workspace)).toBe(false);
+    expect(
+      fs.readdirSync(path.dirname(workspace)).filter((name) => name.startsWith('.forge-delete-')),
+    ).toEqual([]);
+  });
 });

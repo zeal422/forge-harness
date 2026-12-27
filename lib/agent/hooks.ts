@@ -5,8 +5,21 @@
  * Claude Code treats PreToolUse responses. Hook failures never crash the run.
  */
 import type { HookConfig } from '../config';
+import type { PermissionMode } from '../types';
 
 export type { HookConfig };
+
+/**
+ * Project hooks never fire in plan mode: plan is read-only and runs no
+ * project-controlled execution, whoever drives the loop (session runner,
+ * subagent narrowing, or a direct caller). Every other mode keeps hooks.
+ */
+export function effectiveHooks(
+  hooks: HookConfig | undefined,
+  mode: PermissionMode,
+): HookConfig | undefined {
+  return mode === 'plan' ? undefined : hooks;
+}
 
 const HOOK_TIMEOUT_MS = 5_000;
 /** Tool output included in hook payloads is capped so huge results don't fan out. */

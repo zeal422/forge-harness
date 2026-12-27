@@ -4,7 +4,7 @@ import { truncate } from '../utils';
 import type { AgentMessage } from './types';
 import { DEFAULT_TOOL_TIMEOUT_MS, type RunDeps } from './run-types';
 import type { ToolDefinition, ToolResult } from '../tools/types';
-import { firePostToolUseHooks, firePreToolUseHooks } from './hooks';
+import { effectiveHooks, firePostToolUseHooks, firePreToolUseHooks } from './hooks';
 import { evaluatePermission, specifierForTool } from './permissions';
 import {
   hasCredentialPathArg,
@@ -75,7 +75,6 @@ export async function executeToolCall(
   const resolvedSecrets = () => secretState.getSecrets();
   const refreshSecrets = () => secretState.refreshSecrets();
   const refreshSafeArgs = () => secretState.refreshSafeArgs();
-
   // Unknown provider names are untrusted text; registry names pass through.
   const outwardToolName = tool
     ? toolName
@@ -124,7 +123,6 @@ export async function executeToolCall(
     args: safeArgs,
     risk,
   });
-
   if (!tool) {
     const output = `Tool error: unknown tool "${toolName}".`;
     history.push(
@@ -142,7 +140,8 @@ export async function executeToolCall(
     );
     return { aborted: false, counted: false, history };
   }
-
+  // A workspace swapped since run start rejects before rules or prompts.
+  deps.assertWorkspace?.();
   const permission = evaluatePermission({
     tool: toolName,
     risk,
@@ -151,7 +150,6 @@ export async function executeToolCall(
     specifier: specifierForTool(toolName, args, deps.workspace),
     rules: [...(deps.permissionRules ?? []), ...(deps.runScopedRules?.() ?? [])],
   });
-
   if (permission.decision === 'deny') {
     const output = redactText(`Permission denied: ${permission.reason}`, {
       secrets: resolvedSecrets(),
@@ -171,7 +169,6 @@ export async function executeToolCall(
     );
     return { aborted: false, counted: false, history };
   }
-
   if (permission.decision === 'ask') {
     if (persist) {
       deps.store!.updateToolCall(persistId, { status: 'awaiting_approval' });
@@ -249,12 +246,13 @@ export async function executeToolCall(
       approvalNote = `[Note attached to your approval of ${toolName}] ${approval.comment.trim()}`;
     }
   }
-
-  // preToolUse hooks fire last: a call already denied by rules or the
-  // user should not wake external systems, but a hook can still stop it.
+  // Approval wait is a swap window: recheck before any hook request fires.
+  deps.assertWorkspace?.();
+  // preToolUse hooks fire last: denied calls must not wake external systems.
   const hookPayload = { callId, tool: toolName, args: safeArgs };
-  if (deps.hooks && deps.hooks.preToolUse.length > 0) {
-    const verdict = await firePreToolUseHooks(deps.hooks.preToolUse, hookPayload, {
+  const hooks = effectiveHooks(deps.hooks, deps.permissionMode);
+  if (hooks && hooks.preToolUse.length > 0) {
+    const verdict = await firePreToolUseHooks(hooks.preToolUse, hookPayload, {
       signal: deps.signal,
       runId: ctx.runId,
       sessionId: deps.sessionId,
@@ -284,17 +282,16 @@ export async function executeToolCall(
       return { aborted: false, counted: false, history };
     }
   }
-
   pushApprovalNote();
   if (toolName === 'ask_user' && persist) {
     deps.store!.updateToolCall(persistId, { status: 'waiting' });
   }
-
+  // Approval and hook waits are swap windows: recheck before snapshot/execution.
+  deps.assertWorkspace?.();
   // Anything that can mutate the workspace triggers a snapshot capture.
   if ((risk === 'write' || risk === 'execute') && persist) {
     ctx.captureSnapshot();
   }
-
   const toolStartedAt = performance.now();
   let aborted = false;
   let result: ToolResult;
@@ -320,6 +317,7 @@ export async function executeToolCall(
         toolCallInstanceId,
         workspace: deps.workspace,
         dataDir: deps.dataDir,
+        assertWorkspace: deps.assertWorkspace,
         signal: toolController.signal,
         todos: ctx.todos,
         sandbox: deps.sandbox,
@@ -345,7 +343,12 @@ export async function executeToolCall(
       }),
       timeoutPromise,
     ]);
+    // Success-path recheck: a swap during tool work rejects before the
+    // result is persisted, emitted, or offered to postToolUse hooks.
+    deps.assertWorkspace?.();
   } catch (error) {
+    // A swap during the tool's async work is fatal, not a recoverable tool error.
+    deps.assertWorkspace?.();
     resultStatus = 'error';
     const message = error instanceof Error ? error.message : String(error ?? 'Unknown tool error');
     result = { output: `Tool error: ${message}` };
@@ -364,13 +367,11 @@ export async function executeToolCall(
   const finalToolName = redactText(toolName, { secrets: resolvedSecrets() }) as ToolName;
   refreshSafeArgs();
   reRedactApprovalNote();
-  // Redact before anything downstream: the store, the transcript and the model
-  // all receive this text. Explicit file reads are exempt because the user
-  // asked to see exactly that content, unless the file is credential-shaped.
-  // Credential files mask every assignment value: shape patterns alone miss
-  // generic .env keys and credential-bearing URLs when those secrets were
-  // never configured in Forge. Exempt reads keep configured secrets raw but
-  // still mask complete URL userinfo passwords, matching the read-copy path.
+  // Redact before anything downstream: the store, transcript, and model all
+  // receive this text. Explicit reads are exempt unless credential-shaped,
+  // and credential files mask every assignment value (shape patterns alone
+  // miss generic .env keys and credential URLs never configured in Forge).
+  // Exempt reads still mask complete URL userinfo passwords.
   const credentialContext = hasCredentialPathData(result.data) || hasCredentialPathArg(args);
   const redactionOptions = { secrets: resolvedSecrets(), maskAllAssignments: credentialContext };
   const exempt = REDACTION_EXEMPT_TOOLS.has(toolName) && !credentialContext;
@@ -384,7 +385,6 @@ export async function executeToolCall(
       : exempt
         ? maskUrlPasswordsDeep(result.data)
         : redactDeep(result.data, redactionOptions);
-
   if (persist) {
     deps.store!.updateToolCall(persistId, {
       status: resultStatus,
@@ -420,11 +420,10 @@ export async function executeToolCall(
     name: finalToolName,
     content: output,
   });
-
-  if (deps.hooks && deps.hooks.postToolUse.length > 0) {
+  if (hooks && hooks.postToolUse.length > 0) {
     try {
       await firePostToolUseHooks(
-        deps.hooks.postToolUse,
+        hooks.postToolUse,
         {
           ...hookPayload,
           // Rebuilt from originals with the latest set, so credentials added during waits are covered.

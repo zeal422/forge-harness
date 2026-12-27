@@ -61,7 +61,7 @@ describe('HarnessStore', () => {
       scope: 'session',
       sessionId: session.id,
     });
-    store.addPermissionRule({ tool: 'bash', pattern: 'ls *', effect: 'allow', scope: 'project' });
+    store.addPermissionRule({ tool: 'bash', pattern: 'ls *', effect: 'allow', scope: 'global' });
     // Session listing includes project rules plus this session's rules.
     expect(store.listPermissionRules(session.id)).toHaveLength(2);
     expect(store.deleteSession(session.id)).toBe(true);
@@ -417,7 +417,7 @@ describe('HarnessStore permission rules', () => {
       tool: 'bash',
       pattern: 'git status*',
       effect: 'allow',
-      scope: 'project',
+      scope: 'global',
       sessionId: null,
     });
 

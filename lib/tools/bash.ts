@@ -69,6 +69,7 @@ export const bashTool: ToolDefinition = {
       signal: ctx.signal,
       dataDir: ctx.dataDir,
       sandbox: ctx.sandbox,
+      assertWorkspace: ctx.assertWorkspace,
       secrets: ctx.secrets,
     });
     const uiData = {

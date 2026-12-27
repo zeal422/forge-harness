@@ -3,8 +3,12 @@ import type { AgentEvent } from './types';
 import type { AgentConfig } from './agents';
 import type { WorkspaceSkill } from './skills';
 import { findAgent } from './agents';
-import type { HookConfig } from './hooks';
-import type { PermissionRule } from './permissions';
+import { effectiveHooks, type HookConfig } from './hooks';
+import {
+  effectiveAgentPermissionRules,
+  stricterPermissionMode,
+  type PermissionRule,
+} from './permissions';
 import type { Summarizer } from './compaction';
 import type { ToolContext, ToolDefinition } from '../tools/types';
 import type { ProjectInstructions } from './prompts';
@@ -29,6 +33,10 @@ export function createSubagentRunner(base: {
   requestApproval: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>;
   allowedTools?: Set<string>;
   permissionRules?: ReadonlyArray<PermissionRule>;
+  /** Workspace trust captured at run start; defaults to trusted for direct callers. */
+  workspaceTrusted?: boolean;
+  /** Runner-captured workspace identity guard, inherited by subagent loops. */
+  assertWorkspace?: () => void;
   summarizer?: Summarizer;
   maxHistoryChars?: number;
   dynamicTools?: ToolDefinition[];
@@ -49,6 +57,11 @@ export function createSubagentRunner(base: {
       const available = base.agents?.map((item) => item.name).join(', ') || 'none defined';
       return `Unknown agent "${agentName}". Custom agents available: ${available}.`;
     }
+    // An agent may narrow but never widen the parent run mode, and its
+    // allow grants stop applying entirely in an untrusted workspace. A
+    // plan-narrowed agent also inherits no project hooks: plan runs no
+    // project-controlled execution in the main runner either.
+    const effectiveMode = stricterPermissionMode(base.permissionMode, agent?.permissionMode);
     let result: Awaited<ReturnType<typeof runAgentLoop>>;
     try {
       result = await runAgentLoop({
@@ -56,8 +69,9 @@ export function createSubagentRunner(base: {
         prompt: `${description}\n\n${prompt}`,
         llm: base.llm,
         model: agent?.model || base.model,
-        permissionMode: base.permissionMode,
+        permissionMode: effectiveMode,
         workspace: base.workspace,
+        assertWorkspace: base.assertWorkspace,
         dataDir: base.dataDir,
         signal: base.signal,
         emit: (event) => {
@@ -69,15 +83,24 @@ export function createSubagentRunner(base: {
         askUser: async () => '',
         maxTurns: agent?.maxTurns ?? maxTurns,
         isSubagent: true,
-        allowedTools: agent?.tools ? new Set(agent.tools) : base.allowedTools,
+        // The tools list restricts availability only; permission comes
+        // from the parent run allowlist and rules, never from the list.
+        allowedTools: base.allowedTools,
         toolFilter: agent?.tools ? new Set(agent.tools) : undefined,
         agentInstructions: agent?.instructions,
-        permissionRules: base.permissionRules,
+        permissionRules: effectiveAgentPermissionRules(
+          base.permissionRules,
+          agent?.permissionRules ?? [],
+          base.workspaceTrusted ?? true,
+        ),
         summarizer: base.summarizer,
         maxHistoryChars: base.maxHistoryChars,
         persist: false,
         dynamicTools: base.dynamicTools,
-        hooks: base.hooks,
+        // Untrusted workspaces forward no project hooks at all, whoever
+        // built the base; plan narrowing drops them through effectiveHooks.
+        hooks:
+          base.workspaceTrusted === false ? undefined : effectiveHooks(base.hooks, effectiveMode),
         sandbox: base.sandbox,
         skills: base.skills,
         instructions: base.instructions,

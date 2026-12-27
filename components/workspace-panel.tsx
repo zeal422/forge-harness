@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -16,6 +16,8 @@ import { apiFetch } from '@/lib/client/api';
 import type { WorkspaceTreeNode } from '@/lib/workspace';
 import { cx, languageForPath } from '@/lib/utils';
 import { Badge, Button, EmptyState, Spinner } from './ui';
+import { WorkspaceTrustToggle } from './workspace-trust-toggle';
+import { useWorkspacePanelData } from '@/lib/client/use-workspace-panel';
 
 interface FileContent {
   path: string;
@@ -24,19 +26,6 @@ interface FileContent {
   /** Workspace version (and session) the read belongs to. */
   version: number;
   sessionId: string;
-}
-
-interface InstructionsSummary {
-  global: string | null;
-  root: string | null;
-  nested: string[];
-  rules: string[];
-}
-
-interface WorkspaceResponse {
-  tree: WorkspaceTreeNode;
-  instructionsFile: string | null;
-  instructions?: InstructionsSummary;
 }
 
 function TreeRow({
@@ -137,9 +126,6 @@ export function WorkspacePanel({
   /** False while the hosting panel is hidden; defers fetching until shown. */
   enabled?: boolean;
 }) {
-  const [tree, setTree] = useState<WorkspaceTreeNode | null>(null);
-  const [instructionsFile, setInstructionsFile] = useState<string | null>(null);
-  const [instructionsSummary, setInstructionsSummary] = useState<InstructionsSummary | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['.']));
   const [selected, setSelected] = useState<FileContent | null>(null);
   const [previewError, setPreviewError] = useState<{
@@ -148,39 +134,31 @@ export function WorkspacePanel({
     version: number;
     sessionId: string;
   } | null>(null);
-  const [loading, setLoading] = useState(!!sessionId);
-  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const openRequestRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
-    if (!sessionId || !enabled) return;
-    let cancelled = false;
+  const invalidateFileReads = useCallback(() => {
     // Invalidate reads opened for earlier versions at fetch start. Reads
     // opened after this point carry the current version stamp and stay valid
     // when the tree response lands; previous-version previews hide by stamp.
     openRequestRef.current += 1;
-    apiFetch<WorkspaceResponse>(`/api/workspace?sessionId=${encodeURIComponent(sessionId)}`)
-      .then((result) => {
-        if (cancelled) return;
-        setTree(result.tree);
-        setInstructionsFile(result.instructionsFile ?? null);
-        setInstructionsSummary(result.instructions ?? null);
-        setError(null);
-        setExpanded((previous) => new Set(['.', ...previous]));
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : 'Failed to load workspace');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionId, version, enabled]);
+  }, []);
+  const expandRoot = useCallback(() => {
+    setExpanded((previous) => new Set(['.', ...previous]));
+  }, []);
+  const {
+    tree,
+    instructionsFile,
+    instructionsSummary,
+    trusted,
+    workspace,
+    loading,
+    error,
+    refresh,
+    onTrustStart,
+    onTrustSettled,
+  } = useWorkspacePanelData(sessionId, version, enabled, invalidateFileReads, expandRoot);
 
   // Clear the copy-confirmation timer on unmount.
   useEffect(() => {
@@ -315,25 +293,14 @@ export function WorkspacePanel({
             </span>
           ) : null}
         </div>
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => {
-            setLoading(true);
-            apiFetch<WorkspaceResponse>(`/api/workspace?sessionId=${encodeURIComponent(sessionId)}`)
-              .then((result) => {
-                setTree(result.tree);
-                setInstructionsFile(result.instructionsFile ?? null);
-                setInstructionsSummary(result.instructions ?? null);
-              })
-              .catch(() => {
-                // Keep the previous tree on transient failures.
-              })
-              .finally(() => setLoading(false));
-          }}
-          aria-label="Refresh"
-          title="Refresh"
-        >
+        <WorkspaceTrustToggle
+          sessionId={sessionId}
+          trusted={trusted}
+          workspace={workspace}
+          onTrustStart={onTrustStart}
+          onTrustSettled={onTrustSettled}
+        />
+        <Button size="sm" variant="ghost" onClick={refresh} aria-label="Refresh" title="Refresh">
           <RefreshCw className={cx('h-3 w-3', loading && 'animate-spin')} />
         </Button>
       </div>

@@ -255,6 +255,7 @@ export const globTool: ToolDefinition = {
     } catch (error) {
       throw new ToolInputError(`Invalid glob pattern: ${(error as Error).message}`);
     }
+    ctx.assertWorkspace?.();
     // Drop anything the pattern addressed or resolved outside the
     // workspace, including entry through a symlinked pattern component.
     // Broken symlinks get their own count: they resolve nowhere, so
@@ -359,8 +360,9 @@ export const grepTool: ToolDefinition = {
     if (stat.isFile()) {
       files = [base];
     } else if (parsed.data.glob) {
+      let globMatches: string[];
       try {
-        const matches = await fg(parsed.data.glob, {
+        globMatches = await fg(parsed.data.glob, {
           cwd: base,
           dot: true,
           onlyFiles: true,
@@ -369,21 +371,23 @@ export const grepTool: ToolDefinition = {
           followSymbolicLinks: false,
           ignore: ['**/node_modules/**', '**/.git/**', '**/.next/**'],
         });
-        // A glob with `..` segments or a symlinked component would
-        // otherwise read files outside the workspace; silently dropping
-        // them keeps the sandbox intact. A symlinked file is dropped too.
-        files = matches.filter((file) => {
-          if (!isInsideWorkspace(ctx.workspace, file)) return false;
-          if (!isEffectivelyInsideWorkspace(workspaceReal, file)) return false;
-          try {
-            return !fs.lstatSync(file).isSymbolicLink();
-          } catch {
-            return false;
-          }
-        });
       } catch (error) {
         throw new ToolInputError(`Invalid glob filter: ${(error as Error).message}`);
       }
+      // Outside the glob catch: identity errors propagate unchanged.
+      ctx.assertWorkspace?.();
+      // A glob with `..` segments or a symlinked component would
+      // otherwise read files outside the workspace; silently dropping
+      // them keeps the sandbox intact. A symlinked file is dropped too.
+      files = globMatches.filter((file) => {
+        if (!isInsideWorkspace(ctx.workspace, file)) return false;
+        if (!isEffectivelyInsideWorkspace(workspaceReal, file)) return false;
+        try {
+          return !fs.lstatSync(file).isSymbolicLink();
+        } catch {
+          return false;
+        }
+      });
     } else {
       walkTruncated = listFilesRecursive(base, base, files);
     }

@@ -78,18 +78,22 @@ export interface AddPermissionRuleInput {
   tool: string;
   /** Specifier glob; empty string means the rule covers the whole tool. */
   pattern: string;
-  effect: 'allow' | 'deny';
-  scope?: 'session' | 'project';
+  effect: 'allow' | 'ask' | 'deny';
+  scope?: 'global' | 'workspace' | 'session';
+  /** Owning session for session-scoped rules; null for the other scopes. */
   sessionId?: string | null;
+  /** Canonical workspace path for workspace-scoped rules; null otherwise. */
+  workspacePath?: string | null;
 }
 
 export interface PermissionRuleRecord {
   id: string;
   tool: string;
   pattern: string;
-  effect: 'allow' | 'deny';
-  scope: 'session' | 'project';
+  effect: 'allow' | 'ask' | 'deny';
+  scope: 'global' | 'workspace' | 'session';
   sessionId: string | null;
+  workspacePath: string | null;
   createdAt: string;
 }
 

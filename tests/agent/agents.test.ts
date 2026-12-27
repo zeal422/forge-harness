@@ -9,6 +9,7 @@ import {
   findAgent,
   loadCustomAgents,
   parseFrontmatter,
+  splitCommaList,
   type AgentConfig,
 } from '@/lib/agent/agents';
 import { buildSystemPrompt } from '@/lib/agent/prompts';
@@ -218,6 +219,8 @@ describe('loadCustomAgents', () => {
       tools: null,
       model: null,
       maxTurns: null,
+      permissionMode: null,
+      permissionRules: [],
       file: '/x.md',
     };
     expect(findAgent([agent], 'scout')).toBe(agent);
@@ -235,6 +238,8 @@ describe('subagent tool custom agents', () => {
         tools: null,
         model: null,
         maxTurns: null,
+        permissionMode: null,
+        permissionRules: [],
         file: 'x',
       },
     ];
@@ -264,6 +269,8 @@ describe('subagent tool custom agents', () => {
         tools: null,
         model: null,
         maxTurns: null,
+        permissionMode: null,
+        permissionRules: [],
         file: 'x',
       },
     ];
@@ -328,6 +335,8 @@ describe('custom agent runs in the loop', () => {
         tools: null,
         model: 'glm-4-flash',
         maxTurns: null,
+        permissionMode: null,
+        permissionRules: [],
         file: 'x',
       },
     ];
@@ -357,6 +366,8 @@ describe('custom agent runs in the loop', () => {
         tools: null,
         model: null,
         maxTurns: null,
+        permissionMode: null,
+        permissionRules: [],
         file: 'x',
       },
     ];
@@ -388,6 +399,8 @@ describe('custom agents in the system prompt', () => {
         tools: null,
         model: null,
         maxTurns: null,
+        permissionMode: null,
+        permissionRules: [],
         file: 'x',
       },
     ];
@@ -554,6 +567,8 @@ describe('subagent tool scoping', () => {
         tools: ['read_file'],
         model: null,
         maxTurns: null,
+        permissionMode: null,
+        permissionRules: [],
         file: 'x',
       },
     ];
@@ -585,5 +600,194 @@ describe('parseFrontmatter branch arms', () => {
     const parsed = parseFrontmatter('---\nname: first\n  - item-one\n---\nBody');
     expect(parsed).not.toBeNull();
     expect(parsed!.fields.name).toEqual(['item-one']);
+  });
+});
+
+describe('splitCommaList rule boundaries', () => {
+  it('keeps a path specifier with a word after a comma in one item', () => {
+    expect(splitCommaList('read_file(docs/(draft), notes v2.md)')).toEqual([
+      'read_file(docs/(draft), notes v2.md)',
+    ]);
+  });
+
+  it('splits before the next rule, spaced specifiers, and bare tools', () => {
+    expect(splitCommaList('read_file(a), write_file(b)')).toEqual([
+      'read_file(a)',
+      'write_file(b)',
+    ]);
+    expect(splitCommaList('read_file(a), write_file (b)')).toEqual([
+      'read_file(a)',
+      'write_file (b)',
+    ]);
+    expect(splitCommaList('read_file(a), bash, write_file(b)')).toEqual([
+      'read_file(a)',
+      'bash',
+      'write_file(b)',
+    ]);
+    expect(splitCommaList('read_file(a), bash')).toEqual(['read_file(a)', 'bash']);
+  });
+
+  it('does not treat a number after the comma as an item', () => {
+    expect(splitCommaList('read_file(a), 123)')).toEqual(['read_file(a), 123)']);
+  });
+
+  it('loads a frontmatter allow list whose specifier has a comma and word text as one rule', () => {
+    writeAgent(
+      'worker.md',
+      '---\ndescription: does work\nallow: [read_file(docs/(draft), notes v2.md)]\n---\nbody',
+    );
+    const { agents, errors } = loadCustomAgents(workspace);
+    expect(errors).toEqual([]);
+    expect(agents[0]!.permissionRules.map((rule) => rule.raw)).toEqual([
+      'read_file(docs/(draft), notes v2.md)',
+    ]);
+  });
+
+  it('round-trips generated path-specifier lists through the splitter', () => {
+    // Fixed-seed PRNG: the generated cases are deterministic regression
+    // coverage for specifiers mixing parens, commas, spaces, and words,
+    // joined by real rule separators (including bare tools and quotes).
+    let state = 0xc0ffee;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let value = state;
+      value = Math.imul(value ^ (value >>> 15), value | 1);
+      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+      return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+    const tools = ['read_file', 'write_file', 'grep', 'edit_file'];
+    const firstSegments = [
+      'docs/(draft)',
+      'docs/(a, b) final.md',
+      'notes v2.md',
+      'my file.txt',
+      'a/b c.md',
+      'x(y) z.md',
+    ];
+    // Later segments never start with a word-plus-paren shape, which the
+    // splitter would read as the next rule; real continuations here are
+    // words, dotted names, or parenthesized fragments.
+    const laterSegments = [
+      'notes v2.md',
+      'v2.md',
+      'my file.txt',
+      '(draft) notes',
+      'a-b c.d',
+      '(x) y.md',
+    ];
+    for (let iteration = 0; iteration < 60; iteration += 1) {
+      const ruleCount = 1 + Math.floor(random() * 4);
+      const rules: string[] = [];
+      const rendered: string[] = [];
+      for (let index = 0; index < ruleCount; index += 1) {
+        let rule: string;
+        if (random() < 0.15) {
+          rule = 'bash';
+        } else {
+          const segmentCount = 1 + Math.floor(random() * 3);
+          const parts = [pick(firstSegments)];
+          for (let segment = 1; segment < segmentCount; segment += 1)
+            parts.push(pick(laterSegments));
+          rule = `${pick(tools)}(${parts.join(', ')})`;
+        }
+        rules.push(rule);
+        rendered.push(random() < 0.15 ? `"${rule}"` : rule);
+      }
+      expect(splitCommaList(rendered.join(', '))).toEqual(rules);
+    }
+  });
+
+  it('treats quoted parens inside bash rules as literal', () => {
+    expect(splitCommaList('bash(echo prefix"("), write_file(secrets/**)')).toEqual([
+      'bash(echo prefix"(")',
+      'write_file(secrets/**)',
+    ]);
+    expect(splitCommaList("bash(echo prefix'('), write_file(secrets/**)")).toEqual([
+      "bash(echo prefix'(')",
+      'write_file(secrets/**)',
+    ]);
+    // An apostrophe in one bash rule never pairs with one in a later rule.
+    expect(splitCommaList("bash(echo it's), read_file(docs/O'Reilly.md)")).toEqual([
+      "bash(echo it's)",
+      "read_file(docs/O'Reilly.md)",
+    ]);
+  });
+
+  it('loads bash rules with embedded quoted parens from inline and scalar deny lists', () => {
+    writeAgent(
+      'inline.md',
+      '---\ndescription: x\ndeny: [bash(echo prefix"("), write_file(secrets/**)]\n---\nbody',
+    );
+    writeAgent(
+      'scalar.md',
+      '---\ndescription: x\ndeny: bash(echo prefix"("), write_file(secrets/**)\n---\nbody',
+    );
+    const { agents, errors } = loadCustomAgents(workspace);
+    expect(errors).toEqual([]);
+    expect(agents.map((agent) => agent.name)).toEqual(['inline', 'scalar']);
+    for (const agent of agents) {
+      expect(agent.permissionRules.map((rule) => rule.raw)).toEqual([
+        'bash(echo prefix"(")',
+        'write_file(secrets/**)',
+      ]);
+      expect(agent.permissionRules.map((rule) => rule.effect)).toEqual(['deny', 'deny']);
+    }
+  });
+
+  it('round-trips generated bash commands with quoted paren fragments', () => {
+    let state = 0xbeef;
+    const random = (): number => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let value = state;
+      value = Math.imul(value ^ (value >>> 15), value | 1);
+      value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+      return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+    const fragments = ['"("', "'('", '"(x)"', "'(a, b)'", '"p(q)"', 'plain'];
+    for (let iteration = 0; iteration < 40; iteration += 1) {
+      const bashRule = `bash(echo ${pick(['pre', 'x'])}${pick(fragments)})`;
+      const next = `${pick(['write_file', 'read_file'])}(secrets/**)`;
+      expect(splitCommaList(`${bashRule}, ${next}`)).toEqual([bashRule, next]);
+    }
+  });
+});
+
+describe('paired quote stripping', () => {
+  it('preserves unmatched outer quotes in splitCommaList items', () => {
+    expect(splitCommaList('"a\'')).toEqual(['"a\'']);
+    expect(splitCommaList('"read_file(x)", \'bash(y)\'')).toEqual(['read_file(x)', 'bash(y)']);
+  });
+
+  it('preserves unmatched quotes in dash, inline, and scalar rules for error reporting', () => {
+    writeAgent('dash.md', '---\ndescription: x\ndeny:\n  - "bash(rm *)\'\n---\nbody');
+    writeAgent('inline.md', '---\ndescription: x\nallow: ["read_file(x)\']\n---\nbody');
+    writeAgent('scalar.md', '---\ndescription: x\nask: "write_file(y)\'\n---\nbody');
+    const { agents, errors } = loadCustomAgents(workspace);
+    expect(agents).toEqual([]);
+    const joined = errors.join('\n');
+    expect(joined).toContain('"bash(rm *)\'');
+    expect(joined).toContain('"read_file(x)\'');
+    expect(joined).toContain('"write_file(y)\'');
+  });
+});
+
+describe('loadCustomAgents with skipped MCP tools', () => {
+  it('rejects mcp_ rules by default and loads them with allowUnknownMcpTools', () => {
+    writeAgent(
+      'worker.md',
+      '---\ndescription: does work\ndeny: [mcp_db_query(read), bash(rm *)]\n---\nbody',
+    );
+    const strict = loadCustomAgents(workspace);
+    expect(strict.agents).toEqual([]);
+    expect(strict.errors.join('\n')).toContain('invalid deny permission rule "mcp_db_query(read)"');
+
+    const relaxed = loadCustomAgents(workspace, undefined, { allowUnknownMcpTools: true });
+    expect(relaxed.errors).toEqual([]);
+    expect(relaxed.agents[0]!.permissionRules.map((rule) => rule.raw)).toEqual([
+      'mcp_db_query(read)',
+      'bash(rm *)',
+    ]);
   });
 });

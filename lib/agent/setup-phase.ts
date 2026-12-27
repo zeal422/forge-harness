@@ -11,6 +11,10 @@ export async function runSetupPhase(
   signal: AbortSignal,
   emit: (event: AgentEvent) => void,
   secrets: ReadonlyArray<string> | (() => ReadonlyArray<string>),
+  // Rechecked before every command, outside the per-command failure
+  // swallow: a changed workspace identity rejects the phase so later
+  // setup commands never run in a replacement folder.
+  assertWorkspace?: () => void,
 ): Promise<void> {
   // A getter resolves fresh per use: credentials added while a setup
   // command runs must still mask its echoes and failure messages.
@@ -32,6 +36,7 @@ export async function runSetupPhase(
     // An abort landing during an earlier command stops the rest instead
     // of running later setup commands under a dead run signal.
     if (signal.aborted) return;
+    assertWorkspace?.();
     // The command line is echoed to the UI twice (before and after the run);
     // a secret pasted into a forge.json setup line must not survive either
     // echo. The raw command still runs, only displayed forms are masked.
@@ -47,6 +52,7 @@ export async function runSetupPhase(
         dataDir,
         signal,
         timeoutMs: 300_000,
+        assertWorkspace,
         secrets: resolveSecrets,
       });
       const freshSecrets = resolveSecrets();
@@ -60,6 +66,9 @@ export async function runSetupPhase(
         .join('\n');
       emit({ type: 'subagent_log', callId: 'setup', message: summary.slice(0, 4000) });
     } catch (error) {
+      // runBash now asserts before spawn; a workspace change surfaces here
+      // as a command failure, so recheck before reporting it recoverable.
+      assertWorkspace?.();
       const message = redactText(errorMessage(error), { secrets: resolveSecrets() });
       emit({
         type: 'subagent_log',

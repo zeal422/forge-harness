@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HarnessStore } from '@/lib/db';
+import { canonicalPathKey } from '@/lib/workspace';
 import {
   collectPermissionRules,
   evaluatePermission,
@@ -391,18 +392,84 @@ describe('collectPermissionRules', () => {
     ]);
   });
 
-  it('normalizes a project rule sessionId to null so session deletion cannot cascade it', () => {
+  it('skips stored rules whose tool no longer validates', () => {
+    const session = store.createSession();
+    store.addPermissionRule({ tool: 'bogus_tool', pattern: 'x*', effect: 'allow' });
+    expect(collectPermissionRules(workspace, store, session.id)).toEqual([]);
+  });
+
+  it('normalizes a global rule sessionId to null so session deletion cannot cascade it', () => {
     const session = store.createSession();
     const rule = store.addPermissionRule({
       tool: 'bash',
       pattern: 'ls *',
       effect: 'allow',
-      scope: 'project',
+      scope: 'global',
       sessionId: session.id,
     });
     expect(rule.sessionId).toBeNull();
     store.deleteSession(session.id);
     expect(store.listPermissionRules().map((entry) => entry.pattern)).toContain('ls *');
+  });
+
+  it('collects forge.json ask rules and stored ask rules', () => {
+    fs.writeFileSync(
+      path.join(workspace, 'forge.json'),
+      JSON.stringify({ permissions: { ask: ['bash(deploy *)'] } }),
+      'utf8',
+    );
+    const session = store.createSession();
+    store.addPermissionRule({ tool: 'read_file', pattern: '.env*', effect: 'ask' });
+    const rules = collectPermissionRules(workspace, store, session.id);
+    expect(rules.map((rule) => `${rule.effect}:${rule.raw}`)).toEqual([
+      'ask:bash(deploy *)',
+      'ask:read_file(.env*)',
+    ]);
+  });
+
+  it('in an untrusted workspace drops forge.json allows but keeps deny, ask, and stored rules', () => {
+    fs.writeFileSync(
+      path.join(workspace, 'forge.json'),
+      JSON.stringify({
+        permissions: {
+          allow: ['bash(git status*)'],
+          deny: ['bash(rm *)'],
+          ask: ['bash(deploy *)'],
+        },
+      }),
+      'utf8',
+    );
+    const session = store.createSession();
+    store.addPermissionRule({ tool: 'bash', pattern: 'ls *', effect: 'allow' });
+    const rules = collectPermissionRules(workspace, store, session.id, [], { trusted: false });
+    expect(rules.map((rule) => `${rule.effect}:${rule.raw}`)).toEqual([
+      'deny:bash(rm *)',
+      'ask:bash(deploy *)',
+      'allow:bash(ls *)',
+    ]);
+    // Trusted is the default when the option is omitted.
+    const trustedRules = collectPermissionRules(workspace, store, session.id);
+    expect(trustedRules.map((rule) => rule.raw)).toContain('bash(git status*)');
+  });
+
+  it('scopes workspace rules to the canonical workspace path', () => {
+    const session = store.createSession();
+    store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'make test*',
+      effect: 'allow',
+      scope: 'workspace',
+      workspacePath: canonicalPathKey(workspace),
+    });
+    store.addPermissionRule({
+      tool: 'bash',
+      pattern: 'make lint*',
+      effect: 'allow',
+      scope: 'workspace',
+      workspacePath: canonicalPathKey(path.join(workspace, 'other')),
+    });
+    const rules = collectPermissionRules(workspace, store, session.id);
+    expect(rules.map((rule) => rule.raw)).toEqual(['bash(make test*)']);
   });
 
   it('returns an empty list without config or stored rules', () => {
@@ -548,13 +615,15 @@ describe('rule applicability arms', () => {
     expect(result.decision).toBe('allow');
   });
 
-  it('skips invalid forge.json allow and deny entries while collecting', () => {
+  it('skips invalid forge.json allow, ask, and deny entries while collecting', () => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-collect-invalid-'));
     const store = new HarnessStore(':memory:');
     try {
       fs.writeFileSync(
         path.join(workspace, 'forge.json'),
-        JSON.stringify({ permissions: { allow: ['bogus-entry'], deny: ['also-bogus'] } }),
+        JSON.stringify({
+          permissions: { allow: ['bogus-entry'], ask: ['also-bogus-ask'], deny: ['also-bogus'] },
+        }),
         'utf8',
       );
       const session = store.createSession();

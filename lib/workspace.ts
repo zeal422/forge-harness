@@ -84,6 +84,19 @@ export function canonicalPathKey(target: string): string {
   }
 }
 
+/**
+ * Canonical path, or null when resolution fails (missing or dangling):
+ * trust writes fail closed on null instead of blessing the lexical
+ * fallback key canonicalPathKey returns for a folder that is not there.
+ */
+export function canonicalPathOrNull(target: string): string | null {
+  try {
+    return fs.realpathSync(/*turbopackIgnore: true*/ path.resolve(target));
+  } catch {
+    return null;
+  }
+}
+
 export function sameCanonicalPath(left: string, right: string): boolean {
   return canonicalPathKey(left) === canonicalPathKey(right);
 }

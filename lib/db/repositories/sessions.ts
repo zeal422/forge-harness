@@ -205,6 +205,80 @@ export function markSessionErrorIfUnchanged(
   return Number(result.changes) > 0;
 }
 
+export interface ScratchWorkspaceIdentity {
+  canonicalPath: string;
+  dev: bigint;
+  ino: bigint;
+}
+
+export function getScratchWorkspaceIdentity(
+  db: DatabaseSync,
+  sessionId: string,
+): ScratchWorkspaceIdentity | null {
+  const row = db
+    .prepare(
+      'SELECT scratch_workspace_path, scratch_workspace_dev, scratch_workspace_ino FROM sessions WHERE id = ?',
+    )
+    .get(sessionId) as unknown as
+    | {
+        scratch_workspace_path: string | null;
+        scratch_workspace_dev: string | null;
+        scratch_workspace_ino: string | null;
+      }
+    | undefined;
+  if (!row?.scratch_workspace_path || !row.scratch_workspace_dev || !row.scratch_workspace_ino) {
+    return null;
+  }
+  try {
+    return {
+      canonicalPath: row.scratch_workspace_path,
+      dev: BigInt(row.scratch_workspace_dev),
+      ino: BigInt(row.scratch_workspace_ino),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Records the identity once; an existing record is never rebound. */
+export function recordScratchWorkspaceIdentity(
+  db: DatabaseSync,
+  sessionId: string,
+  identity: ScratchWorkspaceIdentity,
+): boolean {
+  const result = db
+    .prepare(
+      `UPDATE sessions SET scratch_workspace_path = ?, scratch_workspace_dev = ?, scratch_workspace_ino = ?
+       WHERE id = ? AND scratch_workspace_path IS NULL`,
+    )
+    .run(identity.canonicalPath, identity.dev.toString(), identity.ino.toString(), sessionId);
+  return Number(result.changes) > 0;
+}
+
+/** Transitions a recorded identity only from the exact expected record. */
+export function transitionScratchWorkspaceIdentity(
+  db: DatabaseSync,
+  sessionId: string,
+  expected: ScratchWorkspaceIdentity,
+  next: ScratchWorkspaceIdentity,
+): boolean {
+  const result = db
+    .prepare(
+      `UPDATE sessions SET scratch_workspace_path = ?, scratch_workspace_dev = ?, scratch_workspace_ino = ?
+       WHERE id = ? AND scratch_workspace_path = ? AND scratch_workspace_dev = ? AND scratch_workspace_ino = ?`,
+    )
+    .run(
+      next.canonicalPath,
+      next.dev.toString(),
+      next.ino.toString(),
+      sessionId,
+      expected.canonicalPath,
+      expected.dev.toString(),
+      expected.ino.toString(),
+    );
+  return Number(result.changes) > 0;
+}
+
 export function deleteSession(db: DatabaseSync, id: string): boolean {
   // permission_rules predates the session foreign key on existing
   // databases, so session-scoped rules are removed explicitly in the

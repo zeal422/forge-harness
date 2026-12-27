@@ -2,6 +2,7 @@ import type { ApprovalRequest, QuestionRequest } from '../types';
 import { toolRequiresScopedRule, type PermissionRule } from './permissions';
 import { redactDeep, redactText } from '../security/redact';
 import { workspacesOverlap } from '../workspace';
+import type { WorkspaceIdentity } from '../workspace-identity';
 
 /** The outcome of an approval prompt: the decision plus an optional comment. */
 export interface ApprovalResponse {
@@ -31,6 +32,8 @@ export interface ActiveRun {
   runId: string;
   /** Resolved workspace this run writes to; lets rewind exclude sibling sessions. */
   workspace?: string;
+  /** Folder identity captured at run start; approval persistence re-verifies against it. */
+  workspaceIdentity?: WorkspaceIdentity;
   controller: AbortController;
   startedAt: number;
   status: 'running' | 'completed' | 'error' | 'aborted';
@@ -56,7 +59,12 @@ export class RunRegistry {
     this.questionTimeoutMs = options.questionTimeoutMs ?? QUESTION_TIMEOUT_MS;
   }
 
-  start(sessionId: string, runId: string, workspace?: string): ActiveRun {
+  start(
+    sessionId: string,
+    runId: string,
+    workspace?: string,
+    workspaceIdentity?: WorkspaceIdentity,
+  ): ActiveRun {
     const existing = this.runs.get(sessionId);
     if (existing && existing.status === 'running') {
       throw new Error('A run is already active for this session.');
@@ -65,6 +73,7 @@ export class RunRegistry {
       sessionId,
       runId,
       workspace,
+      workspaceIdentity,
       controller: new AbortController(),
       startedAt: Date.now(),
       status: 'running',

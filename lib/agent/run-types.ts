@@ -33,6 +33,8 @@ export interface RunDeps {
   permissionMode: PermissionMode;
   workspace: string;
   dataDir: string;
+  /** Revalidates the runner-captured workspace identity; absent for direct loop callers. */
+  assertWorkspace?: () => void;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
   requestApproval: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>;

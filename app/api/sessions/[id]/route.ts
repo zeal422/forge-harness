@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { getStore } from '@/lib/db';
@@ -9,13 +10,17 @@ import {
   reconcileStaleSessionRun,
 } from '@/lib/agent/session-runner';
 import { getProviderPreset } from '@/lib/providers/registry';
-import { managedWorkspacePath } from '@/lib/workspace';
-import { isDeletableScratchWorkspace, isManagedWorkspaceReferenced } from '@/lib/session-workspace';
+import { canonicalPathOrNull, managedWorkspacePath } from '@/lib/workspace';
+import {
+  isDeletableScratchWorkspace,
+  isManagedWorkspaceReferenced,
+  recoverStrandedClaims,
+  resolveWorkspaceForSession,
+} from '@/lib/session-workspace';
 import { fitSessionResponse } from '@/lib/session-response';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
 import { isVercelDeployment } from '@/lib/deploy-target';
 export const maxDuration = 300;
-
 const updateSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   model: z.string().min(1).max(120).optional(),
@@ -23,9 +28,7 @@ const updateSchema = z.object({
   permissionMode: z.enum(['auto', 'default', 'plan']).optional(),
   systemPrompt: z.string().max(20_000).nullable().optional(),
 });
-
 type RouteContext = { params: Promise<{ id: string }> };
-
 export async function GET(req: Request, context: RouteContext) {
   const { id } = await context.params;
   const session = getStore().getSession(id);
@@ -43,7 +46,6 @@ export async function GET(req: Request, context: RouteContext) {
   const pending = getPendingInteractions(id, secrets);
   return json(fitSessionResponse(current, pending, 0, secrets));
 }
-
 export async function PATCH(req: Request, context: RouteContext) {
   const guard = assertSameOrigin(req);
   if (guard) return guard;
@@ -70,7 +72,6 @@ export async function PATCH(req: Request, context: RouteContext) {
   if (!session) return apiError('Session not found', 404);
   return json(fitSessionResponse(session, undefined, 0, collectGuardedSecrets()));
 }
-
 export async function DELETE(req: Request, context: RouteContext) {
   const guard = assertSameOrigin(req);
   if (guard) return guard;
@@ -93,8 +94,6 @@ export async function DELETE(req: Request, context: RouteContext) {
   if (reconcileStaleSessionRun(observed)) {
     return apiError('The session run is still stopping. Try again after it finishes.', 409);
   }
-  const deleted = getStore().deleteSession(id);
-  if (!deleted) return apiError('Session not found', 404);
   // Only a Forge-managed scratch directory is removed, and only when no
   // project or other session still references that folder. Project sessions
   // (attached, or detached by unregistering with a folder snapshot) keep
@@ -105,14 +104,162 @@ export async function DELETE(req: Request, context: RouteContext) {
     isDeletableScratchWorkspace(observed, managed) &&
     !isManagedWorkspaceReferenced(getStore(), managed, id)
   ) {
-    try {
-      const stat = fs.lstatSync(managed);
-      if (stat.isDirectory() && !stat.isSymbolicLink()) {
-        fs.rmSync(managed, { recursive: true, force: true });
+    // Deletion binds to the recorded identity: canonical parent must
+    // match and a real folder must be the recorded directory, else 409.
+    let identity = getStore().getScratchWorkspaceIdentity(id);
+    if (!identity) {
+      // Pre-v6 row: initialize once through normal resolution, then re-read.
+      try {
+        resolveWorkspaceForSession(getStore(), observed);
+      } catch {
+        // Unproven below.
       }
-    } catch {
-      // The scratch directory is already gone; deleting the session stands.
+      identity = getStore().getScratchWorkspaceIdentity(id);
     }
+    const parent = canonicalPathOrNull(path.dirname(managed));
+    if (!identity || parent === null || parent !== path.dirname(identity.canonicalPath)) {
+      return apiError(
+        'The scratch workspace identity no longer matches this session; refusing to delete it.',
+        409,
+        undefined,
+        'workspace-changed',
+      );
+    }
+    // Remove first through the descriptor-pinned parent: only confirmed
+    // removal (or absent folder, or an unfollowed final symlink) may clear
+    // trust/session rows; failures keep both for retry.
+    let removalFailed = false;
+    let identityMismatch = false;
+    let fdParent: number | null = null;
+    let cleanupDir: string | null = null;
+    try {
+      fdParent = fs.openSync(
+        parent,
+        fs.constants.O_RDONLY |
+          fs.constants.O_DIRECTORY |
+          fs.constants.O_NONBLOCK |
+          fs.constants.O_NOFOLLOW,
+      );
+      if (!fs.fstatSync(fdParent).isDirectory()) {
+        identityMismatch = true;
+      }
+      let pinnedPath = identity.canonicalPath;
+      if (!identityMismatch) {
+        try {
+          if (fs.readlinkSync(`/proc/self/fd/${fdParent}`) === parent) {
+            pinnedPath = `/proc/self/fd/${fdParent}/${path.basename(identity.canonicalPath)}`;
+          } else {
+            identityMismatch = true;
+          }
+        } catch {
+          // No readable procfs means no pinned removal can be proven:
+          // fail closed below instead of falling back to path-based
+          // deletion a retarget could redirect.
+          identityMismatch = true;
+        }
+      }
+      if (!identityMismatch) {
+        let stat: fs.Stats | null = null;
+        try {
+          stat = fs.lstatSync(pinnedPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          // Already absent — unless an earlier failed deletion stranded
+          // the claimed folder: recover only dev/ino-verified claims.
+          const recovered = recoverStrandedClaims(fdParent, identity);
+          if (recovered === 'mismatch') identityMismatch = true;
+          else if (recovered === 'failed') removalFailed = true;
+        }
+        if (stat?.isSymbolicLink()) {
+          // Replacement link: never follow it. The target survives; the
+          // original scratch trust key below still clears.
+        } else if (stat?.isDirectory()) {
+          const current = fs.statSync(pinnedPath, { bigint: true });
+          if (current.dev !== identity.dev || current.ino !== identity.ino) {
+            identityMismatch = true;
+          } else {
+            // Claim into an exclusive cleanup dir in the pinned parent,
+            // re-verify there, then remove: a post-stat swap strands the
+            // replacement in the claimed slot, where re-stat catches it.
+            cleanupDir = fs.mkdtempSync(`/proc/self/fd/${fdParent}/.forge-delete-`);
+            const claimedPath = path.join(cleanupDir, path.basename(identity.canonicalPath));
+            fs.renameSync(pinnedPath, claimedPath);
+            let claimedStat: fs.BigIntStats | null = null;
+            try {
+              claimedStat = fs.statSync(claimedPath, { bigint: true });
+            } catch {
+              // Verification failed after the claim rename: roll the
+              // folder back before reporting the removal failure.
+              try {
+                fs.renameSync(claimedPath, pinnedPath);
+              } catch {
+                // Stranded: the next DELETE recovers it via the scan above.
+              }
+              removalFailed = true;
+            }
+            if (claimedStat) {
+              if (claimedStat.dev !== identity.dev || claimedStat.ino !== identity.ino) {
+                try {
+                  fs.renameSync(claimedPath, pinnedPath);
+                } catch {
+                  // Stranded replacement: next attempt fails closed on scan.
+                }
+                identityMismatch = true;
+              } else {
+                try {
+                  fs.rmSync(claimedPath, { recursive: true, force: true });
+                } catch (error) {
+                  try {
+                    fs.renameSync(claimedPath, pinnedPath);
+                  } catch {
+                    // Stranded claimed folder: next DELETE recovers via scan.
+                  }
+                  throw error;
+                }
+              }
+            }
+          }
+        } else if (stat) {
+          removalFailed = true;
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') removalFailed = true;
+    } finally {
+      if (cleanupDir !== null) {
+        try {
+          fs.rmdirSync(cleanupDir);
+        } catch {
+          // Non-empty (stranded claimed folder) or already gone: the
+          // non-recursive rmdir above can never delete unverified content.
+        }
+      }
+      if (fdParent !== null) {
+        try {
+          fs.closeSync(fdParent);
+        } catch {
+          // Best effort: the removal outcome above is what matters.
+        }
+      }
+    }
+    if (identityMismatch) {
+      return apiError(
+        'The scratch workspace identity no longer matches this session; refusing to delete it.',
+        409,
+        undefined,
+        'workspace-changed',
+      );
+    }
+    if (removalFailed) {
+      return apiError(
+        'The scratch workspace could not be removed; the session was kept for retry.',
+        500,
+      );
+    }
+    getStore().deleteWorkspaceTrustKey(identity.canonicalPath);
+    if (!getStore().deleteSession(id)) return apiError('Session not found', 404);
+    return json({ ok: true });
   }
+  if (!getStore().deleteSession(id)) return apiError('Session not found', 404);
   return json({ ok: true });
 }

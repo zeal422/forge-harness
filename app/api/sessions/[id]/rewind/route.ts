@@ -6,7 +6,7 @@ import { getStore } from '@/lib/db';
 import { resolveWorkspaceForSession, snapshotBoundWorkspace } from '@/lib/session-workspace';
 import { fitSessionResponse, sessionWrapperOverheadBytes } from '@/lib/session-response';
 import { collectGuardedSecrets } from '@/lib/agent/run-secrets';
-import { sameWorkspacePath } from '@/lib/workspace';
+import { sameWorkspacePath, WorkspaceError } from '@/lib/workspace';
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -60,8 +60,18 @@ export async function POST(req: Request, context: RouteContext) {
   if (wantsCode) {
     let workspacePath: string;
     try {
-      workspacePath = resolveWorkspaceForSession(store, session);
+      // Deleted-root recovery recreates the folder to restore into it;
+      // an existing replacement/retargeted folder still rejects above.
+      workspacePath = resolveWorkspaceForSession(store, session, {
+        allowMissingScratchFolder: true,
+      });
     } catch (error) {
+      if (error instanceof WorkspaceError && error.code === 'WORKSPACE_CHANGED') {
+        return apiError(
+          'These snapshots were captured in a different workspace folder. Rewinding files would restore them into the wrong folder, so nothing was changed.',
+          409,
+        );
+      }
       return apiError(error instanceof Error ? error.message : 'Workspace unavailable.', 400);
     }
     if (isWorkspaceRunning(workspacePath, id)) {

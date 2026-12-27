@@ -22,6 +22,7 @@ export async function GET(req: Request) {
   return json({
     tree,
     workspace,
+    trusted: getStore().isWorkspaceTrusted(workspace),
     instructionsFile: collected?.file ?? null,
     instructions: {
       global: collected?.global?.path ?? null,

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 /** Bump when SCHEMA_SQL or a migration step changes shape; drives pre-migration backups. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 6;
 
 export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -14,6 +14,9 @@ export const SCHEMA_SQL = `
     project_id TEXT,
     workspace_path TEXT,
     workspace_kind TEXT NOT NULL DEFAULT 'scratch',
+    scratch_workspace_path TEXT,
+    scratch_workspace_dev TEXT,
+    scratch_workspace_ino TEXT,
     system_prompt TEXT,
     todos_json TEXT NOT NULL DEFAULT '[]',
     stats_json TEXT NOT NULL DEFAULT '{}',
@@ -54,9 +57,15 @@ export const SCHEMA_SQL = `
     tool TEXT NOT NULL,
     pattern TEXT NOT NULL DEFAULT '',
     effect TEXT NOT NULL,
-    scope TEXT NOT NULL DEFAULT 'project',
+    scope TEXT NOT NULL DEFAULT 'global',
     session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    workspace_path TEXT,
     created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS workspace_trust (
+    workspace_path TEXT PRIMARY KEY,
+    trusted INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS snapshots (
     id TEXT PRIMARY KEY,
@@ -98,43 +107,66 @@ export const SCHEMA_SQL = `
 `;
 
 /**
- * Rebuilds a pre-FK permission_rules table (created before schema v3,
- * where CREATE TABLE IF NOT EXISTS never adds the constraint) with the
- * cascading session foreign key. Orphan policy: session-scoped rules
- * whose session no longer exists are dropped (they can never apply
- * again), project-scoped rules are kept with session_id normalized to
- * NULL, and session-scoped rules with a valid session keep their
- * reference. Fresh tables already carry the FK and are left untouched.
+ * Brings permission_rules to the current shape: the cascading session
+ * foreign key (schema v3), the workspace_path column (v5), and legacy
+ * scope='project' rows migrated to 'global' with session_id and
+ * workspace_path normalized to NULL, preserving their old behavior of
+ * applying everywhere. Orphan policy: session-scoped rules whose session
+ * no longer exists are dropped (they can never apply again); every other
+ * row is kept. A table that already carries both the FK and the column
+ * only needs the legacy scope rewrite, which is a no-op without such rows.
+ * Shape inspection happens inside the write transaction so a concurrent
+ * migrator cannot change the table between inspection and rebuild.
  */
 function rebuildPermissionRulesWithSessionFk(db: DatabaseSync): void {
-  const foreignKeys = db
-    .prepare('PRAGMA foreign_key_list(permission_rules)')
-    .all() as unknown as Array<{
-    table: string;
-    from: string;
-  }>;
-  if (foreignKeys.some((row) => row.table === 'sessions' && row.from === 'session_id')) return;
+  // Inspect under the write lock: reading the table shape before BEGIN
+  // IMMEDIATE would let another process migrate in between, and the
+  // rebuild would then run against (or copy from) a shape it never saw.
   db.exec('BEGIN IMMEDIATE');
   try {
+    const foreignKeys = db
+      .prepare('PRAGMA foreign_key_list(permission_rules)')
+      .all() as unknown as Array<{
+      table: string;
+      from: string;
+    }>;
+    const hasSessionFk = foreignKeys.some(
+      (row) => row.table === 'sessions' && row.from === 'session_id',
+    );
+    const columns = db.prepare('PRAGMA table_info(permission_rules)').all() as unknown as Array<{
+      name: string;
+    }>;
+    const hasWorkspacePath = columns.some((column) => column.name === 'workspace_path');
+    if (hasSessionFk && hasWorkspacePath) {
+      db.exec(
+        "UPDATE permission_rules SET scope = 'global', session_id = NULL, workspace_path = NULL WHERE scope = 'project'",
+      );
+      db.exec('COMMIT');
+      return;
+    }
+    const workspacePathExpr = hasWorkspacePath ? 'r.workspace_path' : 'NULL';
     db.exec(`
       CREATE TABLE permission_rules_new (
         id TEXT PRIMARY KEY,
         tool TEXT NOT NULL,
         pattern TEXT NOT NULL DEFAULT '',
         effect TEXT NOT NULL,
-        scope TEXT NOT NULL DEFAULT 'project',
+        scope TEXT NOT NULL DEFAULT 'global',
         session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+        workspace_path TEXT,
         created_at TEXT NOT NULL
       );
     `);
     db.exec(`
-      INSERT INTO permission_rules_new (id, tool, pattern, effect, scope, session_id, created_at)
-      SELECT r.id, r.tool, r.pattern, r.effect, r.scope,
+      INSERT INTO permission_rules_new (id, tool, pattern, effect, scope, session_id, workspace_path, created_at)
+      SELECT r.id, r.tool, r.pattern, r.effect,
+        CASE WHEN r.scope = 'project' THEN 'global' ELSE r.scope END,
         CASE WHEN r.scope = 'session' AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id)
           THEN r.session_id ELSE NULL END,
+        CASE WHEN r.scope = 'workspace' THEN ${workspacePathExpr} ELSE NULL END,
         r.created_at
       FROM permission_rules r
-      WHERE r.scope = 'project'
+      WHERE r.scope <> 'session'
         OR EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id);
     `);
     db.exec('DROP TABLE permission_rules');
@@ -213,6 +245,37 @@ export function migrate(db: DatabaseSync): void {
     ]);
   } else {
     db.exec(SESSION_WORKSPACE_KIND_BACKFILL);
+  }
+  // Scratch deletion binds to the folder identity recorded at creation
+  // (canonical path plus bigint dev/ino as text): a retargeted workspaces
+  // root must never redirect deletion to the replacement folder. Legacy
+  // rows stay NULL until first resolution backfills them once. The shape
+  // is re-read inside a write transaction so a concurrent migrator that
+  // already added a column cannot fail startup with a duplicate column.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const lockedColumns = db.prepare('PRAGMA table_info(sessions)').all() as unknown as Array<{
+      name: string;
+    }>;
+    for (const column of [
+      'scratch_workspace_path',
+      'scratch_workspace_dev',
+      'scratch_workspace_ino',
+    ]) {
+      if (!lockedColumns.some((entry) => entry.name === column)) {
+        db.exec(`ALTER TABLE sessions ADD COLUMN ${column} TEXT`);
+      }
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    if (db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // Preserve the original migration error below.
+      }
+    }
+    throw error;
   }
   // Snapshots bind to the workspace they were captured in so a rewind can
   // refuse restoring folder A's files after the project moved to folder B.

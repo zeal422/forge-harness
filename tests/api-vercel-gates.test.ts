@@ -23,11 +23,12 @@ import { POST as abortSession } from '@/app/api/sessions/[id]/abort/route';
 import { POST as resolveApproval } from '@/app/api/approvals/route';
 import { POST as answerQuestion } from '@/app/api/questions/route';
 import { POST as importSession } from '@/app/api/sessions/import/route';
-import { PATCH as patchSession } from '@/app/api/sessions/[id]/route';
+import { DELETE as deleteSessionRoute, PATCH as patchSession } from '@/app/api/sessions/[id]/route';
+import { resolveWorkspaceForSession } from '@/lib/session-workspace';
 import { POST as compactSession } from '@/app/api/sessions/[id]/compact/route';
 import { GET as listPermissions, POST as createPermission } from '@/app/api/permissions/route';
 import { POST as rewindSession } from '@/app/api/sessions/[id]/rewind/route';
-import { getWorkspacePath } from '@/lib/workspace';
+import { canonicalPathKey, getWorkspacePath } from '@/lib/workspace';
 import { isSessionRunning, reconcileStaleSessionRun } from '@/lib/agent/session-runner';
 import { getRunRegistry } from '@/lib/agent/run-registry';
 import { getStore, resetStoreForTests } from '@/lib/db';
@@ -348,7 +349,10 @@ describe('Vercel registry-miss wording', () => {
       expect(body.savedRule).toContain('[redacted] deploy prod*');
       expect(body.savedRule).not.toContain('hunter2secretvalue99');
       // Persistence keeps the original specifier so the rule still matches.
-      const persisted = getStore().listPermissionRules();
+      const persisted = getStore().listPermissionRules(
+        undefined,
+        canonicalPathKey(path.join(workspacesRoot, session.id)),
+      );
       expect(persisted.some((rule) => rule.pattern === 'hunter2secretvalue99 deploy prod*')).toBe(
         true,
       );
@@ -396,7 +400,10 @@ describe('Vercel registry-miss wording', () => {
       const body = (await res.json()) as { savedRule: string | null; ruleSaved: boolean };
       expect(body.ruleSaved).toBe(true);
       expect(body.savedRule).toBeNull();
-      const persisted = getStore().listPermissionRules();
+      const persisted = getStore().listPermissionRules(
+        undefined,
+        canonicalPathKey(path.join(workspacesRoot, session.id)),
+      );
       expect(persisted.some((rule) => rule.pattern === 'domain:hunter2secretvalue99')).toBe(true);
       await expect(promise).resolves.toEqual({ decision: 'allow' });
     } finally {
@@ -602,6 +609,16 @@ describe('code rewind with a deleted workspace root', () => {
       expect(body.restoredFiles).toBe(1);
       expect(body.skippedPaths).toEqual([]);
       expect(fs.readFileSync(path.join(workspace, 'a.txt'), 'utf8')).toBe('captured a');
+      // Recovery transitioned the recorded identity to the recreated
+      // folder: resolution succeeds again and deletion completes normally.
+      expect(resolveWorkspaceForSession(store, store.getSession(session.id)!)).toBe(workspace);
+      const del = await deleteSessionRoute(
+        new Request(`http://localhost/api/sessions/${session.id}`, { method: 'DELETE' }),
+        { params: Promise.resolve({ id: session.id }) },
+      );
+      expect(del.status).toBe(200);
+      expect(store.getSession(session.id)).toBeNull();
+      expect(fs.existsSync(workspace)).toBe(false);
     } finally {
       if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
       else process.env.HARNESS_WORKSPACES = previousWorkspaces;

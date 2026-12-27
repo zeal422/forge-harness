@@ -306,6 +306,18 @@ describe('list_dir', () => {
     const result = await listDirTool.execute({ path: 'empty' }, ctx);
     expect(result.output).toBe('(empty directory)');
   });
+
+  it('honors the file_path alias like the other file tools', async () => {
+    fs.mkdirSync(path.join(workspace, 'aliased'), { recursive: true });
+    fs.writeFileSync(path.join(workspace, 'aliased', 'inside.txt'), 'x');
+    fs.writeFileSync(path.join(workspace, 'root.txt'), 'root');
+    const result = await listDirTool.execute({ file_path: 'aliased' }, ctx);
+    expect(result.output).toContain('inside.txt');
+    expect(result.output).not.toContain('root.txt');
+    // path still wins when both are present.
+    const both = await listDirTool.execute({ path: 'aliased', file_path: 'missing' }, ctx);
+    expect(both.output).toContain('inside.txt');
+  });
 });
 
 describe('edit_file guards', () => {

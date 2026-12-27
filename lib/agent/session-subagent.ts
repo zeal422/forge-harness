@@ -26,6 +26,10 @@ export interface SessionSubagentDeps {
   emit: (event: AgentEvent) => void;
   allowedTools: Set<string>;
   permissionRules: PermissionRule[];
+  /** Workspace trust captured at run start; defaults to trusted for direct callers. */
+  workspaceTrusted?: boolean;
+  /** Runner-captured workspace identity guard, inherited by every subagent. */
+  assertWorkspace?: () => void;
   dynamicTools: ToolDefinition[];
   hooks: HookConfig;
   sandboxPolicy?: { network: boolean };
@@ -68,6 +72,8 @@ export function createSessionRunSubagent(deps: SessionSubagentDeps): {
       registry.requestApproval(deps.sessionId, request, approvalSignal),
     allowedTools: deps.allowedTools,
     permissionRules: deps.permissionRules,
+    workspaceTrusted: deps.workspaceTrusted ?? true,
+    assertWorkspace: deps.assertWorkspace,
     dynamicTools: deps.dynamicTools,
     hooks: deps.hooks,
     sandbox: deps.sandboxPolicy,

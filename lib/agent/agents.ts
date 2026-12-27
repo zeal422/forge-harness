@@ -6,12 +6,14 @@
  *
  * Frontmatter keys: description (required), tools (optional comma list or
  * YAML list of tool names), model (optional model override), maxTurns
- * (optional 1-20). Everything after the second `---` is the agent's extra
- * system instructions.
+ * (optional 1-20), permissionMode (optional auto | default | plan; also
+ * permission-mode), and allow / ask / deny permission rule lists. Everything
+ * after the second `---` is the agent's extra system instructions.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-
+import type { PermissionMode } from '../types';
+import { ruleFromConfig, type PermissionEffect, type PermissionRule } from './permissions';
 export interface AgentConfig {
   name: string;
   description: string;
@@ -23,6 +25,10 @@ export interface AgentConfig {
   model: string | null;
   /** Optional turn budget (1-20). */
   maxTurns: number | null;
+  /** Optional mode ceiling; the effective mode never widens past the parent run. */
+  permissionMode: PermissionMode | null;
+  /** Parsed allow, ask, and deny rules declared by this agent. */
+  permissionRules: PermissionRule[];
   /** Absolute path of the source file, for error messages. */
   file: string;
 }
@@ -32,18 +38,29 @@ export const MAX_AGENTS = 20;
 export const MAX_AGENT_NAME_LENGTH = 64;
 export const MAX_AGENT_INSTRUCTION_BYTES = 16 * 1024;
 export const MAX_AGENT_TURNS = 20;
-
+export const MAX_AGENT_PERMISSION_RULES = 100;
+/**
+ * Hard cap on one permission list's raw text, sized for the valid maximum
+ * (100 rules at the 300-char rule limit plus comma separators is 30099
+ * chars). Anything larger is rejected before the splitter scans it, so a
+ * huge scalar or inline list cannot stall agent loading.
+ */
+export const MAX_AGENT_PERMISSION_LIST_CHARS = 32 * 1024;
+const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'default', 'plan'];
 const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
-
 export interface LoadedAgents {
   agents: AgentConfig[];
   /** Human-readable problems per file; the run continues with the valid ones. */
   errors: string[];
 }
+import { splitCommaList, stripPairedOuterQuotes } from './split-comma-list';
+
+export { splitCommaList };
 
 /** Minimal frontmatter parser: `key: value`, inline lists and `- item` lists. */
 export function parseFrontmatter(
   raw: string,
+  splitOptions?: { extraTools?: ReadonlySet<string>; allowUnknownMcpTools?: boolean },
 ): { fields: Record<string, string | string[]>; body: string } | null {
   if (!raw.startsWith('---')) return null;
   const firstLineEnd = raw.indexOf('\n');
@@ -61,7 +78,7 @@ export function parseFrontmatter(
     if (listItem && currentKey) {
       const existing = fields[currentKey];
       const list = Array.isArray(existing) ? existing : [];
-      list.push(listItem[1]!.trim().replace(/^['"]|['"]$/g, ''));
+      list.push(stripPairedOuterQuotes(listItem[1]!.trim()));
       fields[currentKey] = list;
       continue;
     }
@@ -74,14 +91,29 @@ export function parseFrontmatter(
       continue;
     }
     if (value.startsWith('[') && value.endsWith(']')) {
-      fields[currentKey] = value
-        .slice(1, -1)
-        .split(',')
-        .map((item) => item.trim().replace(/^['"]|['"]$/g, ''))
-        .filter(Boolean);
+      const inner = value.slice(1, -1);
+      const permissionKey = currentKey === 'allow' || currentKey === 'ask' || currentKey === 'deny';
+      // Oversized permission lists are stored raw (unsplit) so the
+      // permission parser can reject them by length without ever running
+      // the splitter over the whole text.
+      fields[currentKey] =
+        permissionKey && inner.length > MAX_AGENT_PERMISSION_LIST_CHARS
+          ? inner
+          : splitCommaList(inner, splitOptions);
       continue;
     }
-    fields[currentKey] = value.replace(/^['"]|['"]$/g, '');
+    // Permission scalars keep matching outer quotes: stripping them here
+    // would expose commas inside the quoted rule to the splitter, while
+    // splitCommaList's own quote handling preserves the span and strips
+    // the quotes at the end. Every other field strips as before.
+    const quoted =
+      value.length >= 2 &&
+      (value.startsWith('"') || value.startsWith("'")) &&
+      value.endsWith(value[0]!);
+    fields[currentKey] =
+      (currentKey === 'allow' || currentKey === 'ask' || currentKey === 'deny') && quoted
+        ? value
+        : stripPairedOuterQuotes(value);
   }
   return { fields, body: body.trim() };
 }
@@ -96,8 +128,73 @@ function parseToolsField(value: string | string[] | undefined): string[] | null 
   return list;
 }
 
-function buildAgent(file: string, raw: string, fallbackName: string): AgentConfig | string {
-  const parsed = parseFrontmatter(raw);
+/** Parses one allow/ask/deny rule list; returns an error string on any bad rule. */
+function parseAgentPermissionRules(
+  file: string,
+  fields: Record<string, string | string[]>,
+  extraTools?: ReadonlySet<string>,
+  options?: { allowUnknownMcpTools?: boolean },
+): PermissionRule[] | string {
+  const rules: PermissionRule[] = [];
+  for (const effect of ['allow', 'ask', 'deny'] as const) {
+    const rawValue = fields[effect];
+    if (rawValue === undefined) continue;
+    const rawLength = Array.isArray(rawValue)
+      ? rawValue.reduce((total, item) => total + item.length + 1, 0)
+      : rawValue.length;
+    if (rawLength > MAX_AGENT_PERMISSION_LIST_CHARS) {
+      return `${file}: the ${effect} permission list exceeds ${MAX_AGENT_PERMISSION_LIST_CHARS} characters.`;
+    }
+    // Array elements are already individual rules from the frontmatter
+    // parser (inline and dash lists); only a scalar value is comma-split,
+    // so a rule containing a top-level comma can never be re-split here.
+    const raws = Array.isArray(rawValue)
+      ? rawValue.map((item) => item.trim()).filter(Boolean)
+      : splitCommaList(rawValue, {
+          extraTools,
+          allowUnknownMcpTools: options?.allowUnknownMcpTools,
+        });
+    if (raws.length > MAX_AGENT_PERMISSION_RULES) {
+      return `${file}: the ${effect} permission list has more than ${MAX_AGENT_PERMISSION_RULES} rules.`;
+    }
+    for (const raw of raws) {
+      let effectiveExtraTools = extraTools;
+      if (options?.allowUnknownMcpTools) {
+        // MCP startup was skipped for this run (plan or untrusted), so its
+        // tool names cannot be validated against the live tool list. Admit
+        // this one mcp_ name temporarily; rule syntax checks still apply.
+        const toolName = raw.match(/^\s*["']?([A-Za-z][A-Za-z0-9_-]*)/)?.[1];
+        if (toolName?.startsWith('mcp_')) {
+          const withTool = new Set(extraTools);
+          withTool.add(toolName);
+          effectiveExtraTools = withTool;
+        }
+      }
+      const rule: PermissionRule | null = ruleFromConfig(
+        raw,
+        effect as PermissionEffect,
+        effectiveExtraTools,
+      );
+      if (!rule) {
+        return `${file}: invalid ${effect} permission rule "${raw}".`;
+      }
+      rules.push(rule);
+    }
+  }
+  return rules;
+}
+
+function buildAgent(
+  file: string,
+  raw: string,
+  fallbackName: string,
+  extraTools?: ReadonlySet<string>,
+  options?: { allowUnknownMcpTools?: boolean },
+): AgentConfig | string {
+  const parsed = parseFrontmatter(raw, {
+    extraTools,
+    allowUnknownMcpTools: options?.allowUnknownMcpTools,
+  });
   if (!parsed) {
     return `${file}: missing or malformed frontmatter (must start with --- and close with ---).`;
   }
@@ -127,6 +224,23 @@ function buildAgent(file: string, raw: string, fallbackName: string): AgentConfi
     maxTurns = parsedTurns;
   }
   const tools = parseToolsField(parsed.fields.tools);
+
+  const modeRaw =
+    parsed.fields.permissionmode !== undefined
+      ? parsed.fields.permissionmode
+      : parsed.fields['permission-mode'];
+  let permissionMode: PermissionMode | null = null;
+  if (modeRaw !== undefined) {
+    const value = String(Array.isArray(modeRaw) ? modeRaw[0] : modeRaw).trim();
+    if (!(PERMISSION_MODES as readonly string[]).includes(value)) {
+      return `${file}: permissionMode must be one of auto, default, plan.`;
+    }
+    permissionMode = value as PermissionMode;
+  }
+
+  const permissionRules = parseAgentPermissionRules(file, parsed.fields, extraTools, options);
+  if (typeof permissionRules === 'string') return permissionRules;
+
   return {
     name,
     description: description.slice(0, 500),
@@ -139,6 +253,8 @@ function buildAgent(file: string, raw: string, fallbackName: string): AgentConfi
           ).trim() || null
         : null,
     maxTurns,
+    permissionMode,
+    permissionRules,
     file,
   };
 }
@@ -147,7 +263,11 @@ function buildAgent(file: string, raw: string, fallbackName: string): AgentConfi
  * Loads every `.forge/agents/*.md` file in the workspace. Invalid files are
  * reported as errors and skipped; a missing directory yields an empty set.
  */
-export function loadCustomAgents(workspace: string): LoadedAgents {
+export function loadCustomAgents(
+  workspace: string,
+  extraTools?: ReadonlySet<string>,
+  options?: { allowUnknownMcpTools?: boolean },
+): LoadedAgents {
   const dir = path.join(workspace, AGENTS_DIRNAME);
   let entries: fs.Dirent[];
   try {
@@ -172,7 +292,7 @@ export function loadCustomAgents(workspace: string): LoadedAgents {
       errors.push(`${entry.name}: unreadable (${(error as Error).message}).`);
       continue;
     }
-    const result = buildAgent(file, raw, entry.name.replace(/\.md$/, ''));
+    const result = buildAgent(file, raw, entry.name.replace(/\.md$/, ''), extraTools, options);
     if (typeof result === 'string') {
       errors.push(result);
       continue;

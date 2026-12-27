@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { ruleFromRecord, validateRuleInput } from '@/lib/agent/permissions';
 import { getStore } from '@/lib/db';
+import { canonicalPathKey } from '@/lib/workspace';
+import { resolveWorkspaceForSession } from '@/lib/session-workspace';
 import { collectConfiguredSecrets, redactText } from '@/lib/security/redact';
 export const maxDuration = 300;
 
@@ -19,8 +21,8 @@ function displaySecrets(store: ReturnType<typeof getStore>): ReadonlyArray<strin
 const addSchema = z.object({
   tool: z.string().min(1).max(64),
   pattern: z.string().max(300).optional().default(''),
-  effect: z.enum(['allow', 'deny']),
-  scope: z.enum(['project', 'session']).optional().default('project'),
+  effect: z.enum(['allow', 'ask', 'deny']),
+  scope: z.enum(['global', 'workspace', 'session']).optional().default('global'),
   sessionId: z.string().min(1).optional(),
 });
 
@@ -29,13 +31,27 @@ export async function GET(req: Request) {
   const sessionId = searchParams.get('sessionId');
   const store = getStore();
   const secrets = displaySecrets(store);
-  const rules = store.listPermissionRules(sessionId).map((record) => ({
+  // With a session, its workspace rules join the global and session rules;
+  // the workspace path resolves server-side from the stored session.
+  let workspacePath: string | undefined;
+  if (sessionId) {
+    const session = store.getSession(sessionId);
+    if (session) {
+      try {
+        workspacePath = canonicalPathKey(resolveWorkspaceForSession(store, session));
+      } catch {
+        workspacePath = undefined;
+      }
+    }
+  }
+  const rules = store.listPermissionRules(sessionId, workspacePath).map((record) => ({
     id: record.id,
     tool: record.tool,
     pattern: redactText(record.pattern, { secrets }),
     effect: record.effect,
     scope: record.scope,
     sessionId: record.sessionId,
+    workspacePath: record.workspacePath,
     createdAt: record.createdAt,
     raw: (() => {
       const raw = ruleFromRecord(record.tool, record.pattern, record.effect)?.raw ?? null;
@@ -58,12 +74,23 @@ export async function POST(req: Request) {
   // Validate the referenced session here so behavior is uniform on every
   // database shape: fresh schemas enforce it with a foreign key, while
   // upgraded pre-FK tables would otherwise silently store an orphan rule.
-  if (parsed.data.scope === 'session') {
+  // Workspace-scoped rules never accept a client workspace path: it
+  // resolves server-side from the referenced session instead.
+  let workspacePath: string | null = null;
+  if (parsed.data.scope === 'session' || parsed.data.scope === 'workspace') {
     if (!parsed.data.sessionId) {
-      return apiError('sessionId is required for session-scoped rules.', 400);
+      return apiError(`sessionId is required for ${parsed.data.scope}-scoped rules.`, 400);
     }
-    if (!store.getSession(parsed.data.sessionId)) {
+    const session = store.getSession(parsed.data.sessionId);
+    if (!session) {
       return apiError('Session not found.', 404);
+    }
+    if (parsed.data.scope === 'workspace') {
+      try {
+        workspacePath = canonicalPathKey(resolveWorkspaceForSession(store, session));
+      } catch {
+        return apiError('Workspace unavailable for this session.', 400);
+      }
     }
   }
   let record;
@@ -74,6 +101,7 @@ export async function POST(req: Request) {
       effect: parsed.data.effect,
       scope: parsed.data.scope,
       sessionId: parsed.data.sessionId ?? null,
+      workspacePath,
     });
   } catch (error) {
     // A session deleted between the check above and the insert trips the

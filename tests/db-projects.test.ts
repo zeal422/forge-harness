@@ -108,7 +108,7 @@ describe('app settings repository', () => {
   });
 });
 
-describe('schema v4 migration', () => {
+describe('schema v6 migration', () => {
   it('upgrades a v3 database, preserving sessions as scratch', () => {
     const dbPath = path.join(dir, 'v3.db');
     const old = new DatabaseSync(dbPath);
@@ -133,7 +133,8 @@ describe('schema v4 migration', () => {
 
     const upgraded = new HarnessStore(dbPath);
     expect(upgraded.schemaApplied()).toBe(SCHEMA_VERSION);
-    expect(SCHEMA_VERSION).toBe(4);
+    expect(SCHEMA_VERSION).toBe(6);
+    expect(upgraded.getScratchWorkspaceIdentity('v3-session')).toBeNull();
     const session = upgraded.getSession('v3-session')!;
     expect(session.title).toBe('legacy');
     expect(session.projectId).toBeNull();
@@ -145,6 +146,57 @@ describe('schema v4 migration', () => {
 
     const backupDir = path.join(dir, 'backups');
     expect(fs.readdirSync(backupDir).filter((name) => name.endsWith('.db'))).toHaveLength(1);
+  });
+
+  it('survives a concurrent migrator adding scratch identity columns mid-read', () => {
+    const dbPath = path.join(dir, 'race.db');
+    const seed = new DatabaseSync(dbPath);
+    seed.exec(`CREATE TABLE sessions (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO sessions (id, title, status, created_at, updated_at)
+      VALUES ('race-session', 'legacy', 'idle', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');`);
+    seed.close();
+
+    const db1 = new DatabaseSync(dbPath);
+    const db2 = new DatabaseSync(dbPath);
+    try {
+      const originalPrepare = db1.prepare.bind(db1);
+      let injected = false;
+      db1.prepare = ((sql: string) => {
+        const stmt = originalPrepare(sql);
+        if (sql.includes('PRAGMA table_info(sessions)') && !injected) {
+          const originalAll = stmt.all.bind(stmt);
+          stmt.all = ((...args: unknown[]) => {
+            const rows = originalAll(...(args as never[]));
+            if (!injected) {
+              injected = true;
+              // The competing migrator lands its columns after db1 has
+              // read its snapshot but before db1 writes anything.
+              db2.exec('ALTER TABLE sessions ADD COLUMN scratch_workspace_path TEXT');
+              db2.exec('ALTER TABLE sessions ADD COLUMN scratch_workspace_dev TEXT');
+              db2.exec('ALTER TABLE sessions ADD COLUMN scratch_workspace_ino TEXT');
+            }
+            return rows;
+          }) as typeof stmt.all;
+        }
+        return stmt;
+      }) as typeof db1.prepare;
+      try {
+        migrate(db1);
+      } finally {
+        db1.prepare = originalPrepare;
+      }
+      expect(injected).toBe(true);
+      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 6 });
+    } finally {
+      db2.close();
+      db1.close();
+    }
   });
 
   it('adds the snapshot workspace path column unbound and backfills session kinds', () => {

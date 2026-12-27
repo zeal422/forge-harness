@@ -105,7 +105,7 @@ describe('permission rule session validation', () => {
     );
     expect(scoped.status).toBe(201);
     const project = await postPermissions(
-      postRule({ tool: 'bash', pattern: 'ls *', effect: 'allow', scope: 'project' }),
+      postRule({ tool: 'bash', pattern: 'ls *', effect: 'allow', scope: 'global' }),
     );
     expect(project.status).toBe(201);
   });

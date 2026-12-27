@@ -57,7 +57,14 @@ export interface PermissionRuleRow {
   effect: string;
   scope: string;
   session_id: string | null;
+  workspace_path: string | null;
   created_at: string;
+}
+
+export interface WorkspaceTrustRow {
+  workspace_path: string;
+  trusted: number;
+  updated_at: string;
 }
 
 export interface ProjectRow {

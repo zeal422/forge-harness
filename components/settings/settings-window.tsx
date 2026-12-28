@@ -228,7 +228,7 @@ export function SettingsWindow({
         role="dialog"
         aria-modal="true"
         aria-label={`Settings, ${active.label} section`}
-        className="border-line-strong bg-surface relative flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border shadow-2xl outline-none"
+        className="border-line-strong bg-surface relative flex h-[92dvh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border shadow-2xl outline-none"
       >
         <div className="border-line flex items-center gap-2 border-b px-4 py-3">
           <Settings2 className="text-lime h-4 w-4" />
@@ -247,7 +247,7 @@ export function SettingsWindow({
             aria-label="Settings sections"
             className="border-line shrink-0 border-b md:w-56 md:border-r md:border-b-0"
           >
-            <div className="p-3 pb-1">
+            <div className="p-3 pb-2 md:p-4 md:pb-2">
               <label className="border-line focus-within:border-lime/60 focus-within:ring-lime/40 flex h-8 items-center gap-2 rounded-lg border bg-[#0b0f14] px-2.5 focus-within:ring-2">
                 <Search className="text-muted-2 h-3.5 w-3.5" />
                 <input
@@ -282,7 +282,7 @@ export function SettingsWindow({
               </label>
             </div>
             {needle ? (
-              <div className="p-3 pt-2 md:max-h-[70vh] md:overflow-y-auto">
+              <div className="p-3 pt-2 md:max-h-[70vh] md:overflow-y-auto md:p-4 md:pt-3">
                 {results.length === 0 ? (
                   <p className="text-muted-2 px-2 py-3 text-[11px]">
                     No settings match &quot;{query.trim()}&quot;.
@@ -292,7 +292,7 @@ export function SettingsWindow({
                     id="settings-search-results"
                     role="listbox"
                     aria-label="Settings search results"
-                    className="space-y-0.5"
+                    className="space-y-1.5"
                   >
                     {results.map((item, index) => {
                       const sectionLabel =
@@ -308,10 +308,10 @@ export function SettingsWindow({
                             onMouseEnter={() => setActiveResult(index)}
                             onClick={() => selectResult(item)}
                             className={cx(
-                              'w-full rounded-lg px-2.5 py-1.5 text-left transition-colors',
+                              'w-full rounded-lg px-3 py-2 text-left transition-colors',
                               index === Math.min(activeResult, results.length - 1)
-                                ? 'border-lime/25 bg-lime/[0.07] border'
-                                : 'hover:bg-surface-3 border border-transparent',
+                                ? 'bg-lime/[0.07] ring-lime/25 ring-1'
+                                : 'hover:bg-surface-3',
                             )}
                           >
                             <span className="text-fg block truncate text-xs">{item.label}</span>
@@ -327,30 +327,30 @@ export function SettingsWindow({
                 )}
               </div>
             ) : (
-              <div className="flex gap-1 overflow-x-auto p-3 pt-2 md:max-h-[70vh] md:flex-col md:overflow-x-visible md:overflow-y-auto">
+              <div className="flex gap-1 overflow-x-auto p-3 pt-2 md:max-h-[70vh] md:w-full md:flex-col md:gap-4 md:overflow-x-visible md:overflow-y-auto md:p-4 md:pt-3">
                 {GROUP_ORDER.map((group) => {
                   const groupSections = visibleSections.filter((item) => item.group === group);
                   if (groupSections.length === 0) return null;
                   return (
-                    <div key={group} className="shrink-0 md:shrink">
-                      <p className="text-muted-2 px-2 pt-1 pb-1.5 font-mono text-[9px] tracking-widest uppercase">
+                    <div key={group} className="shrink-0 md:w-full md:shrink">
+                      <p className="text-muted-2 px-3 pt-1 pb-2 font-mono text-[9px] tracking-widest uppercase">
                         {group}
                       </p>
-                      <ul className="flex gap-1 md:block md:space-y-0.5">
+                      <ul className="flex gap-1 md:block md:w-full md:space-y-1.5">
                         {groupSections.map((item) => {
                           const Icon = item.icon;
                           const isActive = item.id === section;
                           return (
-                            <li key={item.id}>
+                            <li key={item.id} className="md:w-full">
                               <button
                                 type="button"
                                 aria-current={isActive ? 'page' : undefined}
                                 onClick={() => onSelectSection(item.id)}
                                 className={cx(
-                                  'flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs whitespace-nowrap transition-colors',
+                                  'flex items-center justify-start gap-2.5 rounded-lg px-3 py-2 text-xs whitespace-nowrap transition-colors md:w-full',
                                   isActive
-                                    ? 'border-lime/25 bg-lime/[0.07] text-lime border'
-                                    : 'text-muted hover:bg-surface-3 hover:text-fg border border-transparent',
+                                    ? 'bg-lime/[0.07] text-lime ring-lime/25 ring-1'
+                                    : 'text-muted hover:bg-surface-3 hover:text-fg',
                                 )}
                               >
                                 <Icon className="h-3.5 w-3.5" /> {item.label}
@@ -369,7 +369,7 @@ export function SettingsWindow({
             )}
           </nav>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto p-4">
             {section === 'providers' ? (
               <SettingsProviders
                 onChanged={onConfigChanged}

@@ -1,6 +1,6 @@
 import { json } from '@/lib/api';
 import { getStore } from '@/lib/db';
-import { isAnyProviderConfigured } from '@/lib/providers/credentials';
+import { isAnyProviderConfigured, listConfiguredProviderIds } from '@/lib/providers/credentials';
 import { listProviderPresets } from '@/lib/providers/registry';
 import { isOAuthConfigured } from '@/lib/providers/oauth';
 import { resolveWorkspacesRoot } from '@/lib/workspace';
@@ -34,12 +34,13 @@ export async function GET() {
     oauthNotes: preset.oauth?.notes,
   }));
   // Stored Settings defaults win over the FORGE_DEFAULT_PROVIDER env
-  // fallback, which wins over the catalog default (see lib/app-settings).
+  // fallback, then the first configured provider, then the catalog
+  // default (see lib/app-settings).
   const store = getStore();
   const effective = resolveEffectiveDefaults(
     store.getAppSettings(),
     process.env.FORGE_DEFAULT_PROVIDER,
-    { hosted: isVercelDeployment() },
+    { hosted: isVercelDeployment(), configuredProviderIds: listConfiguredProviderIds(store) },
   );
   const fallback =
     providers.find((provider) => provider.id === effective.providerId) ?? providers[0]!;

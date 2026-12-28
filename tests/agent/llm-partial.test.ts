@@ -16,7 +16,7 @@ function sse(rawLines: string[]): Response {
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-function requestWith(messages: AgentMessage[], model = 'deepseek-chat'): LLMRequest {
+function requestWith(messages: AgentMessage[], model = 'deepseek-flash'): LLMRequest {
   return { model, messages, tools: [], signal: new AbortController().signal };
 }
 

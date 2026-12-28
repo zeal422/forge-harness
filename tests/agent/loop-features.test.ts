@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { HarnessStore } from '@/lib/db';
-import { runAgentLoop, type RunDeps } from '@/lib/agent/loop';
+import { historyFromMessages, runAgentLoop, type RunDeps } from '@/lib/agent/loop';
+import { toProviderMessages } from '@/lib/agent/llm/shared';
 import type { ToolDefinition } from '@/lib/tools/types';
 import { BackgroundTaskQueue } from '@/lib/agent/background';
 import type {
@@ -16,6 +17,7 @@ import type {
 import type { TokenUsage, ToolName } from '@/lib/types';
 
 interface ScriptedResponse {
+  reasoning?: string;
   text?: string;
   calls?: ProviderToolCall[];
   usage?: TokenUsage;
@@ -31,6 +33,7 @@ class ScriptedLLM implements LLMClient {
     this.requests.push({ ...request, messages: [...request.messages] });
     const response = this.responses[this.index] ?? { text: 'done' };
     this.index += 1;
+    if (response.reasoning) yield { type: 'reasoning', delta: response.reasoning };
     if (response.text) yield { type: 'text', delta: response.text };
     for (const call of response.calls ?? []) yield { type: 'tool_call', call };
     yield {
@@ -327,12 +330,14 @@ describe('cost tracking (gap 8)', () => {
         usage: { promptTokens: 1_000_000, completionTokens: 1_000_000, totalTokens: 2_000_000 },
       },
     ]);
-    const result = await runAgentLoop(deps({ providerId: 'openai', model: 'gpt-4o-mini' }));
-    expect(result.costUsd).toBeCloseTo(0.15 + 0.6, 10);
-    expect(store.getSession(sessionId)!.stats.costUsd).toBeCloseTo(0.75, 10);
+    const result = await runAgentLoop(deps({ providerId: 'openai', model: 'gpt-6.2-sol' }));
+    // 1M prompt tokens crosses the GPT-6.2 Sol long-context threshold, so
+    // the whole request bills at the long-context rates (4 in, 15 out).
+    expect(result.costUsd).toBeCloseTo(4 + 15, 10);
+    expect(store.getSession(sessionId)!.stats.costUsd).toBeCloseTo(19, 10);
 
     const completed = events.find((event) => event.type === 'run_completed');
-    expect((completed as { stats: { costUsd: number } }).stats.costUsd).toBeCloseTo(0.75, 10);
+    expect((completed as { stats: { costUsd: number } }).stats.costUsd).toBeCloseTo(19, 10);
   });
 
   it('stays at zero when pricing is unknown', async () => {
@@ -363,14 +368,14 @@ describe('cost tracking (gap 8)', () => {
       deps({
         llm: tracked,
         summarizer: undefined,
-        smallModel: 'glm-4-flash',
+        smallModel: 'glm-5.3-flash',
         maxHistoryChars: 5500,
       }),
     );
     expect(result.status).toBe('completed');
     // The first call was the summarizer using the cheap model, before the
     // main call with the session model.
-    expect(seenModels[0]).toBe('glm-4-flash');
+    expect(seenModels[0]).toBe('glm-5.3-flash');
     expect(seenModels).toContain('test-model');
   });
 });
@@ -726,5 +731,49 @@ describe('persist without a store', () => {
     expect(result.status).toBe('error');
     expect(events.filter((event) => event.type === 'error')).toHaveLength(1);
     expect(events.filter((event) => event.type === 'run_completed')).toHaveLength(0);
+  });
+});
+
+describe('provider reasoning replay (DeepSeek reasoning_content)', () => {
+  it('carries streamed reasoning into the next request, persists it redacted, and never emits it', async () => {
+    const secret = 'loopreasoningsecret99';
+    const reasoning = `plan the ls run with ${secret} noted`;
+    llm = new ScriptedLLM([
+      { reasoning, text: 'working', calls: [call('c1', 'bash', { command: 'ls' })] },
+      { text: 'done' },
+    ]);
+    const result = await runAgentLoop(
+      deps({ providerId: 'deepseek', model: 'deepseek-flash', secrets: [secret] }),
+    );
+    expect(result.status).toBe('completed');
+
+    // In-run history keeps the original reasoning on the assistant
+    // tool_calls message, ahead of its tool result.
+    const secondRequest = llm.requests[1]!;
+    const assistantIndex = secondRequest.messages.findIndex(
+      (message) => message.role === 'assistant' && message.toolCalls?.length,
+    );
+    expect(secondRequest.messages[assistantIndex]).toMatchObject({ reasoningContent: reasoning });
+    expect(secondRequest.messages[assistantIndex + 1]).toMatchObject({ role: 'tool' });
+    const serialized = toProviderMessages(secondRequest.messages, { echoReasoningContent: true });
+    expect(serialized[assistantIndex]).toMatchObject({ reasoning_content: reasoning });
+    expect(serialized[assistantIndex]!.tool_calls?.[0]!.id).toBe('c1');
+
+    // The persisted copy is redacted at the same boundary as visible text.
+    const stored = store.getSession(sessionId)!;
+    const persisted = stored.messages.find((message) => message.meta.reasoningContent);
+    expect(persisted?.meta.reasoningContent).toContain('[redacted]');
+    expect(persisted?.meta.reasoningContent).not.toContain(secret);
+    expect(persisted?.content).toBe('working');
+
+    // Reload rebuild carries the persisted (redacted) reasoning forward.
+    const rebuilt = historyFromMessages(stored.messages, [secret]);
+    const rebuiltAssistant = rebuilt.find((message) => message.reasoningContent);
+    expect(rebuiltAssistant?.reasoningContent).toBe(persisted?.meta.reasoningContent);
+
+    // Reasoning never reaches events or visible text.
+    expect(JSON.stringify(events)).not.toContain('plan the ls run');
+    expect(JSON.stringify(events)).not.toContain('reasoningContent');
+    expect(result.finalText).toBe('done');
   });
 });

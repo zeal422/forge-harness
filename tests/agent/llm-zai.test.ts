@@ -34,7 +34,7 @@ function hangingResponse(): Response {
 
 function makeRequest(): LLMRequest {
   return {
-    model: 'glm-4-plus',
+    model: 'glm-5.4',
     messages: [
       { role: 'system', content: 'sys' },
       { role: 'user', content: 'hello world' },
@@ -113,7 +113,7 @@ describe('ZaiLLMClient', () => {
       thinking: { type: string };
     };
     expect(body.stream).toBe(true);
-    expect(body.model).toBe('glm-4-plus');
+    expect(body.model).toBe('glm-5.4');
     expect(body.thinking).toEqual({ type: 'disabled' });
   });
 
@@ -127,6 +127,24 @@ describe('ZaiLLMClient', () => {
     const client = new ZaiLLMClient(zai, AUTH, fetchImpl);
     await collect(client, makeRequest());
     expect(capturedBody.thinking).toEqual({ type: 'enabled' });
+  });
+
+  it('keeps the thinking toggle while preserving streamed reasoning_content', async () => {
+    let capturedBody: { thinking?: { type: string }; messages?: Array<Record<string, unknown>> } =
+      {};
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body));
+      return sseResponse([
+        { choices: [{ delta: { reasoning_content: 'glm thought' } }] },
+        { choices: [{ delta: { content: 'ok' } }] },
+      ]);
+    });
+    const client = new ZaiLLMClient(zai, AUTH, fetchImpl);
+    const chunks = await collect(client, makeRequest());
+    expect(chunks[0]).toEqual({ type: 'reasoning', delta: 'glm thought' });
+    // The toggle is untouched, and nothing provided means nothing echoed.
+    expect(capturedBody.thinking).toEqual({ type: 'disabled' });
+    expect(capturedBody.messages![0]).not.toHaveProperty('reasoning_content');
   });
 
   it('retries rate limits and keeps yielding after them', async () => {

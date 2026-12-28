@@ -54,7 +54,7 @@ test('shows the skipped-hooks warning toast for a plan-mode run', async ({ page 
       type: 'run_started',
       runId: 'run-plan',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'plan',
     },
     {

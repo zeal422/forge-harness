@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { clickNewSession } from './new-session';
-import { mockSettingsServer } from './settings-mock';
+import { MOCK_PROVIDERS, mockSettingsServer } from './settings-mock';
+
+// Derived from the mock fixture so provider-default changes in the fixture
+// flow through instead of breaking hardcoded expectations here.
+const ANTHROPIC_MOCK = MOCK_PROVIDERS.find((provider) => provider.id === 'anthropic')!;
+const ANTHROPIC_DEFAULT_MODEL = ANTHROPIC_MOCK.models.find(
+  (model) => model.id === ANTHROPIC_MOCK.defaultModel,
+)!;
 
 async function openSettings(page: Page): Promise<Page> {
   await page.goto('/');
@@ -14,6 +21,14 @@ async function openSettings(page: Page): Promise<Page> {
 
 function settingsDialog(page: Page) {
   return page.getByRole('dialog', { name: /Settings/ });
+}
+
+// The shared themed Select exposes its trigger by "<value>: <label>" and
+// its rows as role=option buttons; drive it that way instead of the
+// native <select> that selectOption/HTMLSelectElement targeted.
+async function pickThemedOption(page: Page, trigger: RegExp, optionName: string) {
+  await page.getByLabel(trigger).click();
+  await page.getByRole('option', { name: optionName, exact: true }).click();
 }
 
 test.describe.serial('settings window', () => {
@@ -29,6 +44,15 @@ test.describe.serial('settings window', () => {
     await dialog.getByRole('button', { name: 'Models', exact: true }).click();
     await expect(page).toHaveURL(/settings=models/);
     await expect(page.getByLabel('Default provider')).toBeVisible();
+    // Section buttons fill the nav column: no dead strip right of the
+    // labels, and the selected button's background spans the full row.
+    const navBox = await dialog.locator('nav[aria-label="Settings sections"]').boundingBox();
+    const modelsButton = dialog.getByRole('button', { name: 'Models', exact: true });
+    const buttonBox = await modelsButton.boundingBox();
+    expect(navBox).not.toBeNull();
+    expect(buttonBox).not.toBeNull();
+    expect(buttonBox!.width).toBeGreaterThanOrEqual(navBox!.width - 36);
+    await expect(modelsButton).toHaveClass(/bg-lime/);
 
     // Search shows indexed results (OAuth is a provider row, not a section name).
     await page.getByLabel('Search settings').fill('oauth');
@@ -89,11 +113,9 @@ test.describe.serial('settings window', () => {
     await openSettings(page);
     const dialog = settingsDialog(page);
     await dialog.getByRole('button', { name: 'Models', exact: true }).click();
-    await page.getByLabel('Default provider').selectOption('anthropic');
-    const modelValue = await page
-      .getByLabel('Default model')
-      .evaluate((el) => (el as HTMLSelectElement).value);
-    expect(modelValue).not.toBe('');
+    await pickThemedOption(page, /: Default provider$/, 'Anthropic');
+    await expect(page.getByLabel(`${ANTHROPIC_DEFAULT_MODEL.label}: Default model`)).toBeVisible();
+    const modelValue = ANTHROPIC_DEFAULT_MODEL.id;
     await page.getByRole('button', { name: 'Save defaults' }).click();
     await expect(dialog.getByText(/Default provider and model saved/)).toBeVisible();
     expect(state.patches).toContainEqual({
@@ -121,11 +143,10 @@ test.describe.serial('settings window', () => {
     await openSettings(page);
     const dialog = settingsDialog(page);
     await dialog.getByRole('button', { name: 'General', exact: true }).click();
-    const modes = await page
-      .getByLabel('Default permission mode')
-      .evaluate((el) => [...(el as HTMLSelectElement).options].map((option) => option.value));
-    test.skip(!modes.includes('plan'), 'plan mode unavailable on this deployment');
-    await page.getByLabel('Default permission mode').selectOption('plan');
+    await page.getByLabel(/: Default permission mode$/).click();
+    const modes = (await page.getByRole('option').allTextContents()).map((text) => text.trim());
+    test.skip(!modes.includes('Plan'), 'plan mode unavailable on this deployment');
+    await page.getByRole('option', { name: 'Plan', exact: true }).click();
     await page.getByRole('button', { name: 'Save mode default' }).click();
     await expect(dialog.getByText(/Default permission mode saved/)).toBeVisible();
     expect(state.patches).toContainEqual({ defaultPermissionMode: 'plan' });
@@ -249,15 +270,13 @@ test.describe.serial('settings window', () => {
     const dialog = settingsDialog(page);
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Models', exact: true }).click();
-    await page.getByLabel('Default provider').selectOption('anthropic');
-    const savedModel = await page
-      .getByLabel('Default model')
-      .evaluate((el) => (el as HTMLSelectElement).value);
-    expect(savedModel).not.toBe('');
+    await pickThemedOption(page, /: Default provider$/, 'Anthropic');
+    await expect(page.getByLabel(`${ANTHROPIC_DEFAULT_MODEL.label}: Default model`)).toBeVisible();
+    const savedModel = ANTHROPIC_DEFAULT_MODEL.id;
     await page.getByRole('button', { name: 'Save defaults' }).click();
     await expect(dialog.getByText(/Default provider and model saved/)).toBeVisible();
     await dialog.getByRole('button', { name: 'General', exact: true }).click();
-    await page.getByLabel('Default permission mode').selectOption('plan');
+    await pickThemedOption(page, /: Default permission mode$/, 'Plan');
     await page.getByRole('button', { name: 'Save mode default' }).click();
     await expect(dialog.getByText(/Default permission mode saved/)).toBeVisible();
     await page.keyboard.press('Escape');
@@ -266,7 +285,7 @@ test.describe.serial('settings window', () => {
     // The original session keeps its own provider, model, and mode in the
     // UI before any new session is created.
     await expect(page.locator('header')).toContainText('openai');
-    await expect(page.locator('header')).toContainText('gpt-4o-mini');
+    await expect(page.locator('header')).toContainText('gpt-6.2-sol');
     await expect(page.locator('header')).toContainText('auto mode');
     const createdResponse = page.waitForResponse(
       (response) =>
@@ -293,7 +312,7 @@ test.describe.serial('settings window', () => {
     // Reopening the original session shows the same values again in the UI.
     await page.locator(`button:has-text("${sourceTitle}")`).first().click();
     await expect(page.locator('header')).toContainText('openai');
-    await expect(page.locator('header')).toContainText('gpt-4o-mini');
+    await expect(page.locator('header')).toContainText('gpt-6.2-sol');
     await expect(page.locator('header')).toContainText('auto mode');
   });
 
@@ -304,18 +323,18 @@ test.describe.serial('settings window', () => {
         json: {
           providers: [
             {
-              id: 'zai',
-              label: 'Z.AI',
-              models: [{ id: 'glm-4-plus', label: 'GLM-4 Plus' }],
-              defaultModel: 'glm-4-plus',
+              id: 'openai',
+              label: 'OpenAI',
+              models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }],
+              defaultModel: 'gpt-6.2-sol',
               authMethods: ['api-key'],
               requiresAuth: true,
               oauthAvailable: false,
             },
           ],
-          defaultProvider: 'zai',
-          models: ['glm-4-plus'],
-          defaultModel: 'glm-4-plus',
+          defaultProvider: 'openai',
+          models: ['gpt-6.2-sol'],
+          defaultModel: 'gpt-6.2-sol',
           defaultPermissionMode: 'plan',
           permissionModes: ['auto', 'default', 'plan'],
           workspaceRoot: '/tmp/forge-boot-ws',
@@ -736,8 +755,8 @@ test.describe.serial('settings window', () => {
     await picker.getByRole('button', { name: 'Start session' }).click();
     await expect.poll(() => state.posts.length).toBe(1);
     expect(state.posts[0]).toMatchObject({
-      providerId: 'zai',
-      model: 'glm-4-plus',
+      providerId: 'openai',
+      model: 'gpt-6.2-sol',
       permissionMode: 'default',
     });
   });
@@ -750,8 +769,8 @@ test.describe.serial('settings window', () => {
     await page.getByRole('option', { name: 'Anthropic' }).click();
     await expect(page.getByLabel(/Anthropic: Provider/)).toBeVisible();
     await page.getByLabel(/: Model$/).click();
-    await page.getByRole('option', { name: 'Claude Haiku 4.5' }).click();
-    await expect(page.getByLabel(/Claude Haiku 4.5: Model/)).toBeVisible();
+    await page.getByRole('option', { name: 'Claude Haiku 5.5' }).click();
+    await expect(page.getByLabel(/Claude Haiku 5.5: Model/)).toBeVisible();
     await page.getByLabel(/: Permission mode$/).click();
     await page.getByRole('option', { name: /^Plan/ }).click();
     await expect(page.getByLabel(/Plan: Permission mode/)).toBeVisible();
@@ -759,7 +778,7 @@ test.describe.serial('settings window', () => {
     await page.locator('button:has-text("Settings")').first().click();
     const dialog = settingsDialog(page);
     await dialog.getByRole('button', { name: 'Models', exact: true }).click();
-    await page.getByLabel('Default provider').selectOption('openai');
+    await pickThemedOption(page, /: Default provider$/, 'Z.AI');
     const configRefreshed = page.waitForResponse(
       (response) => response.url().endsWith('/api/config') && response.request().method() === 'GET',
     );
@@ -768,7 +787,7 @@ test.describe.serial('settings window', () => {
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     await expect(page.getByLabel(/Anthropic: Provider/)).toBeVisible();
-    await expect(page.getByLabel(/Claude Haiku 4.5: Model/)).toBeVisible();
+    await expect(page.getByLabel(/Claude Haiku 5.5: Model/)).toBeVisible();
     await expect(page.getByLabel(/Plan: Permission mode/)).toBeVisible();
   });
 });

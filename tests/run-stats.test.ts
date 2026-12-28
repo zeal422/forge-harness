@@ -10,7 +10,7 @@ beforeEach(() => {
 describe('run stats recording', () => {
   it('accumulates counters across runs but replaces run identity', () => {
     const store = new HarnessStore(':memory:');
-    const sessionId = store.createSession({ model: 'glm-4.6' }).id;
+    const sessionId = store.createSession({ model: 'glm-5.4' }).id;
     try {
       store.mergeStats(sessionId, {
         promptTokens: 100,
@@ -21,7 +21,7 @@ describe('run stats recording', () => {
         durationMs: 1200,
         costUsd: 0.01,
         providerId: 'zai',
-        model: 'glm-4.6',
+        model: 'glm-5.4',
       });
       store.mergeStats(sessionId, {
         promptTokens: 10,
@@ -32,7 +32,7 @@ describe('run stats recording', () => {
         durationMs: 300,
         costUsd: 0.002,
         providerId: 'deepseek',
-        model: 'deepseek-chat',
+        model: 'deepseek-flash',
       });
 
       const session = store.getSession(sessionId)!;
@@ -44,7 +44,7 @@ describe('run stats recording', () => {
       expect(session.stats.durationMs).toBe(1500);
       // Identity describes the most recent run and replaces, never sums.
       expect(session.stats.providerId).toBe('deepseek');
-      expect(session.stats.model).toBe('deepseek-chat');
+      expect(session.stats.model).toBe('deepseek-flash');
     } finally {
       store.close();
     }
@@ -66,11 +66,11 @@ describe('run stats recording', () => {
     const store = new HarnessStore(':memory:');
     const sessionId = store.createSession().id;
     try {
-      store.mergeStats(sessionId, { providerId: 'zai', model: 'glm-4.6', toolCalls: 1 });
+      store.mergeStats(sessionId, { providerId: 'zai', model: 'glm-5.4', toolCalls: 1 });
       store.mergeStats(sessionId, { toolCalls: 1 });
       const session = store.getSession(sessionId)!;
       expect(session.stats.providerId).toBe('zai');
-      expect(session.stats.model).toBe('glm-4.6');
+      expect(session.stats.model).toBe('glm-5.4');
       expect(session.stats.toolCalls).toBe(2);
     } finally {
       store.close();
@@ -88,9 +88,9 @@ describe('context meter inputs', () => {
 
   it('documents context windows only where they are actually known', () => {
     const zai = PROVIDER_PRESETS.find((preset) => preset.id === 'zai')!;
-    expect(zai.models.find((model) => model.id === 'glm-4-plus')?.contextWindow).toBe(128_000);
+    expect(zai.models.find((model) => model.id === 'glm-5.4')?.contextWindow).toBe(1_000_000);
     const zhipu = PROVIDER_PRESETS.find((preset) => preset.id === 'zhipu')!;
-    expect(zhipu.models.find((model) => model.id === 'glm-4.6')?.contextWindow).toBe(200_000);
+    expect(zhipu.models.find((model) => model.id === 'glm-5.4')?.contextWindow).toBe(1_000_000);
     // Models without a documented window stay honest: no invented limit.
     const custom = PROVIDER_PRESETS.find((preset) => preset.id === 'custom')!;
     expect(custom.models.every((model) => model.contextWindow === undefined)).toBe(true);

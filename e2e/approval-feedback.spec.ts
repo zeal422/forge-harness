@@ -91,7 +91,7 @@ async function setupApproval(page: Page, handler: (route: Route) => Promise<void
       type: 'run_started',
       runId: 'run-6',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'default',
     },
     { type: 'assistant_start', messageId, turn: 1 },

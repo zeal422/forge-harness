@@ -70,9 +70,9 @@ describe('parseSlashCommand', () => {
   });
 
   it('keeps multi-word arguments intact', () => {
-    const model = parseSlashCommand('/model glm-4-plus  ');
+    const model = parseSlashCommand('/model glm-5.4  ');
     // Trailing whitespace is part of the typed arguments and survives.
-    expect(model).toMatchObject({ kind: 'command', args: 'glm-4-plus  ' });
+    expect(model).toMatchObject({ kind: 'command', args: 'glm-5.4  ' });
     expect(parseSlashCommand('/compact   ')).toEqual({
       kind: 'command',
       command: expect.objectContaining({ name: 'compact' }),

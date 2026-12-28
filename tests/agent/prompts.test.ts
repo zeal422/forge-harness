@@ -231,7 +231,7 @@ describe('buildSystemPrompt', () => {
         { id: 't1', content: 'inspect repo', status: 'completed' },
         { id: 't2', content: 'write tests', status: 'in_progress' },
       ],
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       toolIndex: toolIndexForPrompt(tools),
       git: { branch: 'main', status: ['M a.ts'], recentCommits: ['abc first'], isRepo: true },
     });

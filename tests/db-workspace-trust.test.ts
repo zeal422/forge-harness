@@ -27,6 +27,7 @@ function oldDb(name: string, permissionRulesSql: string, inserts: string, versio
   const dir = tempDir(name);
   const dbPath = path.join(dir, 'harness.db');
   const db = new DatabaseSync(dbPath);
+  // Legacy fixture: historical column defaults are the migration input.
   db.exec(`
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,

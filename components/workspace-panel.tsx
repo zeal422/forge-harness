@@ -120,11 +120,16 @@ export function WorkspacePanel({
   sessionId,
   version,
   enabled = true,
+  displayPath,
+  displayProjectName,
 }: {
   sessionId: string | null;
   version: number;
   /** False while the hosting panel is hidden; defers fetching until shown. */
   enabled?: boolean;
+  /** Folder shown before/without a loaded session workspace. */
+  displayPath?: string;
+  displayProjectName?: string | null;
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set(['.']));
   const [selected, setSelected] = useState<FileContent | null>(null);
@@ -261,7 +266,11 @@ export function WorkspacePanel({
       <EmptyState
         icon={<Folder className="h-4 w-4" />}
         title="No workspace"
-        description="Create or select a session to inspect its files."
+        description={
+          displayPath
+            ? `${displayProjectName ? `${displayProjectName} · ` : ''}${displayPath}. Create or select a session to inspect its files.`
+            : 'Create or select a session to inspect its files.'
+        }
       />
     );
   }
@@ -280,6 +289,13 @@ export function WorkspacePanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <p
+        className="border-line text-muted-2 truncate border-b px-3 py-1.5 font-mono text-[9px]"
+        title={displayPath ?? workspace ?? undefined}
+      >
+        {displayProjectName ? `${displayProjectName} · ` : ''}
+        {displayPath ?? workspace}
+      </p>
       <div className="border-line flex items-center justify-between border-b px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="text-muted-2 font-mono text-[9px] tracking-widest uppercase">

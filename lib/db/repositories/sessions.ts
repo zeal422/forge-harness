@@ -14,6 +14,7 @@ import {
 } from '../mappers';
 import type { MessageRow, SessionRow, ToolRow } from '../rows';
 import type { CreateSessionInput, UpdateSessionInput } from '../types';
+import { listProviderPresets } from '../../providers/registry';
 
 const SESSION_WITH_COUNT = `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS message_count`;
 
@@ -21,17 +22,21 @@ export function createSession(db: DatabaseSync, input: CreateSessionInput = {}):
   const id = randomUUID();
   const timestamp = now();
   const title = input.title?.trim() || 'New session';
-  // Any project link or folder snapshot marks a project-owned workspace,
-  // including sessions that were later detached by unregistering.
+  // Any project link or folder snapshot marks a project-owned workspace.
   const workspaceKind = input.projectId || input.workspacePath ? 'project' : 'scratch';
+  // Direct callers omitting provider/model land on the first catalog preset.
+  const presets = listProviderPresets();
+  const providerId = input.providerId ?? presets[0]!.id;
+  const resolved = presets.find((p) => p.id === providerId) ?? presets[0]!;
+  const model = input.model ?? resolved.defaultModel;
   db.prepare(
     `INSERT INTO sessions (id, title, status, model, provider_id, permission_mode, project_id, workspace_path, workspace_kind, system_prompt, todos_json, stats_json, created_at, updated_at)
      VALUES (?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, '[]', '{}', ?, ?)`,
   ).run(
     id,
     title,
-    input.model ?? 'glm-4-plus',
-    input.providerId ?? 'zai',
+    model,
+    providerId,
     input.permissionMode ?? 'default',
     input.projectId ?? null,
     input.workspacePath ?? null,

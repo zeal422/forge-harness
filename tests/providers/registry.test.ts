@@ -37,6 +37,17 @@ describe('provider registry', () => {
     }
   });
 
+  it('leads with first-party providers and keeps Z.AI in the regional group', () => {
+    const presets = listProviderPresets();
+    expect(presets[0]!.id).toBe('openai');
+    const ids = presets.map((preset) => preset.id);
+    expect(ids.indexOf('zai')).toBeGreaterThan(ids.indexOf('zhipu'));
+    expect(ids.indexOf('zai')).toBeLessThan(ids.indexOf('moonshot'));
+    const zai = requireProviderPreset('zai');
+    expect(zai.defaultModel).toBe('glm-5.4');
+    expect(zai.models.map((model) => model.id)).toEqual(['glm-5.4', 'glm-5.3', 'glm-5.3-flash']);
+  });
+
   it('gives every preset the fields the UI needs', () => {
     for (const preset of listProviderPresets()) {
       expect(preset.label.length).toBeGreaterThan(0);
@@ -77,7 +88,7 @@ describe('provider registry', () => {
 
   it('looks up presets by id and throws for unknown ids', () => {
     expect(getProviderPreset('deepseek')?.label).toBe('DeepSeek');
-    expect(requireProviderPreset('deepseek').defaultModel).toBe('deepseek-chat');
+    expect(requireProviderPreset('deepseek').defaultModel).toBe('deepseek-flash');
     expect(() => requireProviderPreset('does-not-exist')).toThrow(/Unknown provider/);
     expect(providerKind('anthropic')).toBe('anthropic');
     expect(providerKind('deepseek')).toBe('openai-compatible');

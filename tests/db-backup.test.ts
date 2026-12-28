@@ -54,6 +54,7 @@ describe('pre-migration database backup', () => {
     fs.mkdirSync(v1Dir, { recursive: true });
     // The 0.1.0 sessions shape: every column except run_owner, stamped 1.
     const old = new DatabaseSync(dbPath);
+    // Legacy fixture: historical column defaults are the migration input.
     old.exec(`CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -115,6 +116,7 @@ describe('pre-migration database backup', () => {
     fs.mkdirSync(v1Dir, { recursive: true });
     // The 0.1.5 shape: run_owner present, but still stamped version 1.
     const current = new DatabaseSync(dbPath);
+    // Legacy fixture: historical column defaults are the migration input.
     current.exec(`CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,
@@ -170,6 +172,7 @@ describe('pre-migration database backup', () => {
     fs.mkdirSync(v2Dir, { recursive: true });
     const dbPath = path.join(v2Dir, 'harness.db');
     const old = new DatabaseSync(dbPath);
+    // Legacy fixture: historical column defaults are the migration input.
     old.exec(`CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,

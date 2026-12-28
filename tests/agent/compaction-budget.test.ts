@@ -382,3 +382,64 @@ describe('manual compaction provider-creation errors', () => {
     }
   });
 });
+
+describe('replay-state accounting', () => {
+  it('counts reasoningContent toward the budget even when visible text is tiny', async () => {
+    const messages: AgentMessage[] = [
+      system(),
+      user('hi'),
+      { role: 'assistant', content: 'ok', reasoningContent: 'r'.repeat(500) },
+    ];
+    expect(historyChars(messages)).toBeGreaterThan(500);
+    const summarizer = vi.fn(async () => 'summary');
+    const result = await compactHistory(messages, { maxChars: 100, keepRecent: 2, summarizer });
+    // Reasoning is never trimmed or edited; with nothing droppable the only
+    // protocol-preserving outcome is over-budget.
+    expect(result.status).toBe('over-budget');
+    expect(result.charsAfter).toBeGreaterThan(100);
+    expect(result.charsAfter).toBe(historyChars(result.messages));
+    expect(result.messages.at(-1)?.reasoningContent).toBe('r'.repeat(500));
+  });
+
+  it('brings a reasoning-heavy history under budget by dropping older turns whole', async () => {
+    const messages: AgentMessage[] = [
+      system(),
+      user('old question'),
+      { role: 'assistant', content: 'old answer', reasoningContent: 'r'.repeat(5_000) },
+      user('recent question'),
+      { role: 'assistant', content: 'recent answer' },
+      user('latest question'),
+    ];
+    const summarizer = vi.fn(async () => 'summary');
+    const result = await compactHistory(messages, { maxChars: 1000, keepRecent: 2, summarizer });
+    expect(result.status).toBe('compacted');
+    expect(summarizer).toHaveBeenCalledTimes(1);
+    expect(historyChars(result.messages)).toBeLessThanOrEqual(1000);
+    expect(result.messages.some((m) => m.reasoningContent)).toBe(false);
+  });
+
+  it('counts thinking blocks and Responses output items at serialized length', () => {
+    const messages: AgentMessage[] = [
+      system(),
+      {
+        role: 'assistant',
+        content: '',
+        thinkingBlocks: [
+          {
+            type: 'thinking',
+            thinking: 't'.repeat(40),
+            signature: 's'.repeat(10),
+            afterBlocks: 0,
+            prefixHash: 'h'.repeat(12),
+          },
+          { type: 'redacted_thinking', data: 'd'.repeat(30), afterBlocks: 1 },
+        ],
+        responsesOutput: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'e'.repeat(60) }],
+      },
+    ];
+    const base = historyChars([system(), { role: 'assistant', content: '' }]);
+    expect(historyChars(messages)).toBe(
+      base + 40 + 10 + 12 + 30 + JSON.stringify(messages[1]!.responsesOutput![0]).length,
+    );
+  });
+});

@@ -6,7 +6,7 @@ import { requireProviderPreset } from '@/lib/providers/registry';
 const anthropic = requireProviderPreset('anthropic');
 const zai = requireProviderPreset('zai');
 
-function requestWith(messages: AgentMessage[], model = 'deepseek-chat'): LLMRequest {
+function requestWith(messages: AgentMessage[], model = 'deepseek-flash'): LLMRequest {
   return { model, messages, tools: [], signal: new AbortController().signal };
 }
 
@@ -33,7 +33,7 @@ describe('mid-stream aborts and remaining fallbacks', () => {
     );
     const chunks = await collect(
       client,
-      requestWith([{ role: 'assistant', content: 'plain text' }], 'claude-sonnet-4-5'),
+      requestWith([{ role: 'assistant', content: 'plain text' }], 'claude-sonnet-5-6'),
     );
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'stop' });
   });
@@ -61,7 +61,7 @@ describe('mid-stream aborts and remaining fallbacks', () => {
           { role: 'assistant', content: '', toolCalls: [{ id: 'c', name: 'bash', arguments: '' }] },
           { role: 'user', content: 'go' },
         ],
-        'claude-sonnet-4-5',
+        'claude-sonnet-5-6',
       ),
     );
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'stop' });
@@ -83,7 +83,7 @@ describe('mid-stream aborts and remaining fallbacks', () => {
     });
     const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
     for (let index = 0; index < 2; index += 1) {
-      await collect(client, requestWith(userOnly, 'glm-4-plus'));
+      await collect(client, requestWith(userOnly, 'glm-5.4'));
     }
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
@@ -91,7 +91,7 @@ describe('mid-stream aborts and remaining fallbacks', () => {
   it('surfaces fetch failures for Z.AI', async () => {
     const fetchImpl = vi.fn(async () => Promise.reject(new Error('sdk hard fail')));
     const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
-    await expect(collect(client, requestWith(userOnly, 'glm-4-plus'))).rejects.toThrow(
+    await expect(collect(client, requestWith(userOnly, 'glm-5.4'))).rejects.toThrow(
       /sdk hard fail/,
     );
   });

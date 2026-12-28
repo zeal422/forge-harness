@@ -63,7 +63,7 @@ let events: AgentEvent[];
 beforeEach(() => {
   workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-runner-'));
   store = new HarnessStore(':memory:');
-  sessionId = store.createSession({ model: 'glm-4-plus' }).id;
+  sessionId = store.createSession({ model: 'glm-5.4' }).id;
   events = [];
 });
 
@@ -106,7 +106,7 @@ describe('startSessionRun', () => {
       sessionId,
       prompt: 'use another provider',
       providerId: 'deepseek',
-      model: 'deepseek-chat',
+      model: 'deepseek-flash',
       emit,
       store,
       workspace,
@@ -114,7 +114,7 @@ describe('startSessionRun', () => {
     });
     const session = store.getSession(sessionId)!;
     expect(session.providerId).toBe('deepseek');
-    expect(session.model).toBe('deepseek-chat');
+    expect(session.model).toBe('deepseek-flash');
   });
 
   it('emits a clear failure when the provider is not authenticated', async () => {

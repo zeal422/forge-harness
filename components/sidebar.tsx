@@ -291,13 +291,12 @@ export function Sidebar({
         <button
           type="button"
           onClick={(event) => onOpenSettings(event.currentTarget)}
-          className="border-line bg-surface-2 hover:border-lime/40 hover:text-lime mb-2.5 flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[11px] text-[#cfdae4] transition-colors"
+          className="border-line bg-surface-2 hover:border-lime/40 hover:text-lime mb-2.5 flex w-full items-center rounded-lg border px-2.5 py-1.5 text-[11px] text-[#cfdae4] transition-colors"
           title="Open Settings: providers, models, projects, and runtime"
         >
           <span className="flex items-center gap-1.5">
             <Settings className="h-3 w-3" /> Settings
           </span>
-          <span className="text-muted-2 font-mono text-[9px]">providers · models · projects</span>
         </button>
         <div className="text-muted-2 flex items-center justify-between font-mono text-[9px] tracking-widest uppercase">
           <span>local runtime</span>

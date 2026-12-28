@@ -102,11 +102,23 @@ export async function resolveProviderAuth(
  * Backs the health and config endpoints.
  */
 export function isAnyProviderConfigured(store: HarnessStore): boolean {
-  for (const preset of listProviderPresets()) {
-    if (preset.envKeys.some((key) => process.env[key]?.trim())) return true;
-    if (store.getProviderCredential(preset.id)) return true;
-  }
-  return false;
+  return listConfiguredProviderIds(store).length > 0;
+}
+
+/**
+ * Preset ids with a credential right now, in preset order: a BYOK env var
+ * set, or a stored credential row. Credential-free presets (no env keys
+ * and no stored row) never appear, so local runtimes are not preferred
+ * merely for needing no key. Backs the first-configured default fallback.
+ */
+export function listConfiguredProviderIds(store: HarnessStore): string[] {
+  return listProviderPresets()
+    .filter(
+      (preset) =>
+        preset.envKeys.some((key) => process.env[key]?.trim()) ||
+        store.getProviderCredential(preset.id),
+    )
+    .map((preset) => preset.id);
 }
 
 export function summarizeCredentials(store: HarnessStore): ProviderCredentialSummary[] {

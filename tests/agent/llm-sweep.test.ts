@@ -21,7 +21,7 @@ function sse(rawLines: string[]): Response {
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-function requestWith(messages: AgentMessage[], model = 'deepseek-chat'): LLMRequest {
+function requestWith(messages: AgentMessage[], model = 'deepseek-flash'): LLMRequest {
   return {
     model,
     messages,
@@ -176,7 +176,7 @@ describe('llm micro-branches', () => {
     );
     const chunks = await collect(
       client,
-      requestWith([{ role: 'user', content: 'hi' }], 'claude-sonnet-4-5'),
+      requestWith([{ role: 'user', content: 'hi' }], 'claude-sonnet-5-6'),
     );
     expect(chunks.find((chunk) => chunk.type === 'tool_call')).toBeUndefined();
     expect(chunks.at(-2)).toMatchObject({ type: 'usage', usage: { completionTokens: 3 } });
@@ -192,7 +192,7 @@ describe('llm micro-branches', () => {
       { kind: 'oauth', accessToken: 'oauth-access-token' },
       fetchMock,
     );
-    const chunks = await collect(client, requestWith([], 'claude-sonnet-4-5'));
+    const chunks = await collect(client, requestWith([], 'claude-sonnet-5-6'));
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'stop' });
   });
 
@@ -218,7 +218,7 @@ describe('llm micro-branches', () => {
     const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
     const chunks = await collect(
       client,
-      requestWith([{ role: 'user', content: 'hello' }], 'glm-4-plus'),
+      requestWith([{ role: 'user', content: 'hello' }], 'glm-5.4'),
     );
     expect(chunks[0]).toEqual({ type: 'text', delta: 'z' });
     expect(chunks.at(-2)).toMatchObject({ type: 'usage', usage: { promptTokens: 2 } });
@@ -242,10 +242,7 @@ describe('llm micro-branches', () => {
         }),
       );
     const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
-    const chunks = await collect(
-      client,
-      requestWith([{ role: 'user', content: 'x' }], 'glm-4-plus'),
-    );
+    const chunks = await collect(client, requestWith([{ role: 'user', content: 'x' }], 'glm-5.4'));
     expect(chunks.find((chunk) => chunk.type === 'tool_call')).toMatchObject({
       call: { id: 'z1', name: 'bash', arguments: '{"command":"pwd"}' },
     });

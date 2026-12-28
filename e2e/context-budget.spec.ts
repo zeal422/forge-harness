@@ -22,7 +22,7 @@ async function importSession(
     data: {
       format: 'forge-session',
       version: 1,
-      session: { title, model: 'llama3.1', providerId: 'ollama' },
+      session: { title, model: 'qwen4', providerId: 'ollama' },
       messages: contents.map((content) => ({ role: 'user', content })),
       todos: [],
     },

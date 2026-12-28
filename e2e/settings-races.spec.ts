@@ -13,6 +13,12 @@ function settingsDialog(page: Page) {
   return page.getByRole('dialog', { name: /Settings/ });
 }
 
+// Drive the shared themed Select by trigger label and role=option rows.
+async function pickThemedOption(page: Page, trigger: RegExp, optionName: string) {
+  await page.getByLabel(trigger).click();
+  await page.getByRole('option', { name: optionName, exact: true }).click();
+}
+
 test.describe.serial('settings window races', () => {
   test('search provider jumps preserve unsaved API key drafts', async ({ page }) => {
     await mockSettingsServer(page);
@@ -29,7 +35,8 @@ test.describe.serial('settings window races', () => {
     // Narrow the provider list so Anthropic is filtered out, then a global
     // search jump must clear those filters to reveal it.
     await dialog.getByLabel('Search providers').fill('OpenAI');
-    await dialog.getByLabel('Filter providers by status').selectOption('connected');
+    await page.getByLabel(/: Filter providers by status$/).click();
+    await page.getByRole('option', { name: 'connected', exact: true }).click();
 
     await page.getByLabel('Search settings').fill('Anthropic');
     await dialog
@@ -38,7 +45,7 @@ test.describe.serial('settings window races', () => {
       .click();
     await expect(dialog.getByLabel('Anthropic API key', { exact: true })).toBeVisible();
     await expect(dialog.getByLabel('Search providers')).toHaveValue('');
-    await expect(dialog.getByLabel('Filter providers by status')).toHaveValue('all');
+    await expect(page.getByLabel(/all statuses: Filter providers by status/)).toBeVisible();
     await expect(dialog.getByRole('button', { name: /Anthropic/ }).first()).toBeVisible();
 
     await page.getByLabel('Search settings').fill('OpenAI');
@@ -75,8 +82,8 @@ test.describe.serial('settings window races', () => {
           heldBody = {
             providers: MOCK_PROVIDERS,
             defaultProvider: 'openai',
-            models: ['gpt-4o-mini'],
-            defaultModel: 'gpt-4o-mini',
+            models: ['gpt-6.2-sol'],
+            defaultModel: 'gpt-6.2-sol',
             defaultPermissionMode: 'default',
             permissionModes: ['auto', 'default', 'plan'],
             workspaceRoot: '/tmp/forge-settings-ws',
@@ -102,17 +109,17 @@ test.describe.serial('settings window races', () => {
       const dialog = settingsDialog(page);
       await dialog.getByRole('button', { name: 'Models', exact: true }).click();
       armHold = true;
-      await page.getByLabel('Default provider').selectOption('openai');
+      await pickThemedOption(page, /: Default provider$/, 'Z.AI');
       await page.getByRole('button', { name: 'Save defaults' }).click();
       await firstStarted;
-      await page.getByLabel('Default provider').selectOption('anthropic');
+      await pickThemedOption(page, /: Default provider$/, 'Anthropic');
       await page.getByRole('button', { name: 'Save defaults' }).click();
       await expect(page.getByLabel(/Anthropic: Provider/)).toBeVisible();
       releaseFirst();
       await heldFulfilled;
       await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
       await expect(page.getByLabel(/Anthropic: Provider/)).toBeVisible();
-      await expect(page.getByLabel(/Claude Sonnet 4.5: Model/)).toBeVisible();
+      await expect(page.getByLabel(/Claude Sonnet 5.6: Model/)).toBeVisible();
     } finally {
       releaseFirst();
     }
@@ -153,7 +160,7 @@ test.describe.serial('settings window races', () => {
       await page.locator('button:has-text("Settings")').first().click();
       const dialog = settingsDialog(page);
       await dialog.getByRole('button', { name: 'Models', exact: true }).click();
-      await page.getByLabel('Default provider').selectOption('anthropic');
+      await pickThemedOption(page, /: Default provider$/, 'Anthropic');
       await page.getByRole('button', { name: 'Save defaults' }).click();
       await expect(dialog.getByText(/Default provider and model saved/)).toBeVisible();
       await page.keyboard.press('Escape');
@@ -163,7 +170,7 @@ test.describe.serial('settings window races', () => {
         .poll(() => page.locator('button[aria-label="Delete Source session"]').count())
         .toBe(0);
       await expect(page.getByLabel(/Anthropic: Provider/)).toBeVisible();
-      await expect(page.getByLabel(/Claude Sonnet 4.5: Model/)).toBeVisible();
+      await expect(page.getByLabel(/Claude Sonnet 5.6: Model/)).toBeVisible();
     } finally {
       releaseDelete();
     }
@@ -232,7 +239,7 @@ test.describe.serial('settings window races', () => {
             json: {
               settings: {
                 defaultProviderId: 'zai',
-                defaultModel: 'glm-4-plus',
+                defaultModel: 'glm-5.3-flash',
                 defaultPermissionMode: 'default',
                 lastProjectId: 'p-alpha',
               },
@@ -314,7 +321,7 @@ test.describe.serial('settings window races', () => {
             json: {
               settings: {
                 defaultProviderId: 'zai',
-                defaultModel: 'glm-4-plus',
+                defaultModel: 'glm-5.3-flash',
                 defaultPermissionMode: 'default',
                 lastProjectId: 'p-beta',
               },
@@ -395,7 +402,7 @@ test.describe.serial('settings window races', () => {
       id,
       title,
       status: 'idle',
-      model: 'gpt-4o-mini',
+      model: 'gpt-6.2-sol',
       providerId: 'openai',
       permissionMode: 'auto',
       projectId: null,
@@ -431,8 +438,8 @@ test.describe.serial('settings window races', () => {
     await expect(page.locator('header')).toContainText('openai');
     page.once('dialog', (browserDialog) => void browserDialog.accept());
     await page.locator('button[aria-label="Delete Source session"]').click();
-    await expect(page.getByLabel(/Z\.AI: Provider/)).toBeVisible();
-    await expect(page.getByLabel(/GLM-4 Plus: Model/)).toBeVisible();
+    await expect(page.getByLabel(/OpenAI: Provider/)).toBeVisible();
+    await expect(page.getByLabel(/GPT-6.2 Sol: Model/)).toBeVisible();
   });
 
   test('a superseded settings refresh does not overwrite saved defaults', async ({ page }) => {
@@ -459,7 +466,7 @@ test.describe.serial('settings window races', () => {
             json: {
               settings: {
                 defaultProviderId: 'zai',
-                defaultModel: 'glm-4-plus',
+                defaultModel: 'glm-5.3-flash',
                 defaultPermissionMode: 'default',
                 lastProjectId: null,
               },
@@ -482,9 +489,9 @@ test.describe.serial('settings window races', () => {
       armHold = true;
       await dialog.getByRole('button', { name: 'Models', exact: true }).click();
       // Both initial GETs are still pending, yet the seeded form is usable.
-      await expect(page.getByLabel('Default provider')).toHaveValue('zai');
+      await expect(page.getByLabel(/OpenAI: Default provider/)).toBeVisible();
       await expect(page.getByText('Loading defaults\u2026')).toHaveCount(0);
-      await page.getByLabel('Default provider').selectOption('anthropic');
+      await pickThemedOption(page, /: Default provider$/, 'Anthropic');
       await page.getByRole('button', { name: 'Save defaults' }).click();
       // The save completes (PATCH plus its refresh) before any held GET lands.
       await expect(dialog.getByText(/Default provider and model saved/)).toBeVisible();
@@ -744,5 +751,36 @@ test.describe.serial('settings window races', () => {
       'aria-checked',
       'false',
     );
+  });
+  test('settings dialog footprint is stable across sections and selects are themed', async ({
+    page,
+  }) => {
+    await mockSettingsServer(page);
+    await openSettings(page);
+    const dialog = settingsDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('select')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Models', exact: true }).click();
+    await page.getByLabel(/: Default provider$/).click();
+    await expect(page.locator('[data-selected="true"]')).toHaveClass(/bg-lime/);
+    await page.locator('[data-selected="true"]').click();
+    const sections = ['Providers', 'Models', 'General', 'Projects', 'Runtime'];
+    const measureAll = async () => {
+      const boxes = [];
+      for (const label of sections) {
+        await dialog.getByRole('button', { name: label, exact: true }).click();
+        await expect(dialog).toHaveAttribute('aria-label', `Settings, ${label} section`);
+        boxes.push((await dialog.boundingBox())!);
+      }
+      return boxes;
+    };
+    const assertStable = (boxes: Array<{ width: number; height: number }>) => {
+      const spread = (values: number[]) => Math.max(...values) - Math.min(...values);
+      expect(spread(boxes.map((b) => b.width))).toBeLessThanOrEqual(1);
+      expect(spread(boxes.map((b) => b.height))).toBeLessThanOrEqual(1);
+    };
+    assertStable(await measureAll());
+    await page.setViewportSize({ width: 390, height: 844 });
+    assertStable(await measureAll());
   });
 });

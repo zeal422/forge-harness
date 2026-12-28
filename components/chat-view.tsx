@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUpRight, LoaderCircle } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUpRight, FolderGit2, LoaderCircle } from 'lucide-react';
 import type { ApprovalRequest, ChatMessage, QuestionRequest } from '@/lib/types';
 import type { RunState } from '@/lib/client/types';
 import { cx } from '@/lib/utils';
@@ -44,6 +44,8 @@ export interface ChatViewProps {
   onRewind?:
     ((messageId: string, mode: 'code' | 'conversation' | 'both') => void | Promise<void>) | null;
   canRewind?: boolean;
+  /** Folder the next message works in; shown on the empty state. */
+  workspacePath?: string;
 }
 
 export function ChatView({
@@ -59,6 +61,7 @@ export function ChatView({
   onSuggestion,
   onRewind,
   canRewind,
+  workspacePath,
 }: ChatViewProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
@@ -108,6 +111,15 @@ export function ChatView({
             An LLM harness with real tools: it reads your workspace, writes code, runs commands and
             tests, and shows every action for approval.
           </p>
+          {workspacePath ? (
+            <p
+              className="border-line bg-surface/70 text-muted mt-5 inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10px]"
+              title={workspacePath}
+            >
+              <FolderGit2 className="text-lime h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 truncate">{workspacePath}</span>
+            </p>
+          ) : null}
           <div className="mt-6 flex flex-wrap justify-center gap-1.5">
             <Badge variant="accent">13 tools</Badge>
             <Badge variant="neutral">streaming runs</Badge>

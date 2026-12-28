@@ -29,7 +29,7 @@ function targets() {
 
 const defaults = {
   providerId: 'zai',
-  model: 'glm-4-plus',
+  model: 'glm-5.4',
   permissionMode: 'plan' as const,
 };
 
@@ -37,7 +37,7 @@ describe('no-session composer defaults', () => {
   it('applies saved defaults when nothing was explicitly edited', () => {
     const { calls, targets: t } = targets();
     applyNoSessionDefaults(createNoSessionEdits(), defaults, t, { activeSession: false });
-    expect(calls).toEqual({ provider: 'zai', model: 'glm-4-plus', mode: 'plan' });
+    expect(calls).toEqual({ provider: 'zai', model: 'glm-5.4', mode: 'plan' });
   });
 
   it('preserves an explicit provider and its model choice', () => {
@@ -55,7 +55,7 @@ describe('no-session composer defaults', () => {
     const { calls, targets: t } = targets();
     applyNoSessionDefaults(
       edits,
-      { providerId: 'anthropic', model: 'claude-sonnet-4-5', permissionMode: 'plan' },
+      { providerId: 'anthropic', model: 'claude-sonnet-5-6', permissionMode: 'plan' },
       t,
       { activeSession: false },
     );
@@ -68,7 +68,7 @@ describe('no-session composer defaults', () => {
     const { calls, targets: t } = targets();
     applyNoSessionDefaults(
       edits,
-      { providerId: 'zai', model: 'claude-sonnet-4-5', permissionMode: 'plan' },
+      { providerId: 'zai', model: 'claude-sonnet-5-6', permissionMode: 'plan' },
       t,
       { activeSession: false },
     );
@@ -80,7 +80,7 @@ describe('no-session composer defaults', () => {
     markNoSessionEdit(edits, 'mode');
     const { calls, targets: t } = targets();
     applyNoSessionDefaults(edits, defaults, t, { activeSession: false });
-    expect(calls).toEqual({ provider: 'zai', model: 'glm-4-plus', mode: undefined });
+    expect(calls).toEqual({ provider: 'zai', model: 'glm-5.4', mode: undefined });
   });
 
   it('only updates the starting mode while a session is active', () => {
@@ -91,14 +91,14 @@ describe('no-session composer defaults', () => {
 
   it('skips mode updates when no permission mode default is present', () => {
     const { calls, targets: t } = targets();
-    applyNoSessionDefaults(createNoSessionEdits(), { providerId: 'zai', model: 'glm-4-plus' }, t, {
+    applyNoSessionDefaults(createNoSessionEdits(), { providerId: 'zai', model: 'glm-5.4' }, t, {
       activeSession: false,
     });
-    expect(calls).toEqual({ provider: 'zai', model: 'glm-4-plus', mode: undefined });
+    expect(calls).toEqual({ provider: 'zai', model: 'glm-5.4', mode: undefined });
     const active = targets();
     applyNoSessionDefaults(
       createNoSessionEdits(),
-      { providerId: 'zai', model: 'glm-4-plus' },
+      { providerId: 'zai', model: 'glm-5.4' },
       active.targets,
       { activeSession: true },
     );

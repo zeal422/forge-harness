@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { apiError, assertSameOrigin, json, safeJsonBody, validate } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { resolveEffectiveDefaults } from '@/lib/app-settings';
+import { listConfiguredProviderIds } from '@/lib/providers/credentials';
 import { getProviderPreset } from '@/lib/providers/registry';
 import { isVercelDeployment } from '@/lib/deploy-target';
 import type { AppSettings } from '@/lib/types';
@@ -19,6 +20,7 @@ function settingsResponse(): Response {
   const settings = store.getAppSettings();
   const effective = resolveEffectiveDefaults(settings, process.env.FORGE_DEFAULT_PROVIDER, {
     hosted: isVercelDeployment(),
+    configuredProviderIds: listConfiguredProviderIds(store),
   });
   return json({
     settings: {
@@ -72,13 +74,17 @@ export async function PATCH(req: Request) {
     // omitted provider resolves through the same effective fallback as GET
     // (an obsolete stored provider must not skip the env or catalog
     // fallback), and a cleared provider falls back to the env provider.
+    const configuredProviderIds = listConfiguredProviderIds(store);
     const proposedProviderId =
       patch.defaultProviderId === undefined
-        ? resolveEffectiveDefaults(current, process.env.FORGE_DEFAULT_PROVIDER).providerId
+        ? resolveEffectiveDefaults(current, process.env.FORGE_DEFAULT_PROVIDER, {
+            configuredProviderIds,
+          }).providerId
         : (nextProviderId ??
           resolveEffectiveDefaults(
             { ...current, defaultProviderId: null, defaultModel: null },
             process.env.FORGE_DEFAULT_PROVIDER,
+            { configuredProviderIds },
           ).providerId);
     const pairPreset = getProviderPreset(proposedProviderId);
     if (patch.defaultProviderId !== undefined && nextProviderId !== null && !pairPreset) {

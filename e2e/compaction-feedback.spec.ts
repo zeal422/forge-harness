@@ -13,7 +13,7 @@ async function importSession(
     data: {
       format: 'forge-session',
       version: 1,
-      session: { title, model: 'llama3.1', providerId: 'ollama' },
+      session: { title, model: 'qwen4', providerId: 'ollama' },
       messages: [{ role: 'user', content: 'hello there' }],
       todos: [],
     },
@@ -109,7 +109,7 @@ test('shows a single not-shown suffix on a truncated diff', async ({ page, reque
     data: {
       format: 'forge-session',
       version: 1,
-      session: { title: 'Truncated diff check', model: 'llama3.1', providerId: 'ollama' },
+      session: { title: 'Truncated diff check', model: 'qwen4', providerId: 'ollama' },
       messages: [
         { role: 'user', content: 'make the big edit' },
         {

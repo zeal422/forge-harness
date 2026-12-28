@@ -1,4 +1,9 @@
-import { AnthropicClient, OpenAICompatibleClient, ZaiLLMClient } from '../agent/llm';
+import {
+  AnthropicClient,
+  OpenAICompatibleClient,
+  OpenAIResponsesClient,
+  ZaiLLMClient,
+} from '../agent/llm';
 import type { LLMClient } from '../agent/types';
 import { resolveProviderAuth } from './credentials';
 import { requireProviderPreset } from './registry';
@@ -24,6 +29,11 @@ export async function createLLMClientFor(
   }
   if (preset.kind === 'anthropic') {
     return new AnthropicClient(preset, auth);
+  }
+  // GPT-6.x tool calling goes through the Responses API; the client itself
+  // delegates text-only requests back to Chat Completions.
+  if (preset.id === 'openai') {
+    return new OpenAIResponsesClient(preset, auth);
   }
   return new OpenAICompatibleClient(preset, auth);
 }

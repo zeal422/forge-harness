@@ -72,6 +72,7 @@ export interface SelectProps {
   menuClassName?: string;
   title?: string;
   ariaLabel?: string;
+  id?: string;
   size?: 'sm' | 'md';
   align?: 'left' | 'right';
 }
@@ -85,6 +86,7 @@ export function Select({
   menuClassName,
   title,
   ariaLabel,
+  id,
   size = 'sm',
   align = 'left',
 }: SelectProps) {
@@ -288,6 +290,7 @@ export function Select({
   return (
     <div ref={rootRef} className={cx('relative', className)}>
       <button
+        id={id}
         ref={triggerRef}
         type="button"
         disabled={disabled}

@@ -542,7 +542,7 @@ test('deleting a session with an in-flight load does not resurrect it', async ({
     title: 'Fake Keep A',
     status: 'idle',
     providerId: 'zai',
-    model: 'glm-4-plus',
+    model: 'glm-5.4',
     permissionMode: 'default',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),

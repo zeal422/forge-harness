@@ -17,7 +17,7 @@ test.describe('run transparency', () => {
       data: {
         format: 'forge-session',
         version: 1,
-        session: { title: 'Transparency checks', model: 'glm-4-plus', providerId: 'zai' },
+        session: { title: 'Transparency checks', model: 'qwen-3.8-27b', providerId: 'cerebras' },
         messages: [
           {
             role: 'user',
@@ -64,7 +64,7 @@ test.describe('run transparency', () => {
     await expect(page.getByText('shipped the doctor command')).toBeVisible();
 
     // Context meter near the composer: size estimate plus the documented
-    // glm-4-plus window (128k).
+    // Qwen3.8 27B window (128k).
     await expect(page.getByText(/ctx ~\d/)).toBeVisible();
     await expect(page.getByText(/128\.0k limit · \d+%/)).toBeVisible();
 

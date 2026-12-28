@@ -1,4 +1,12 @@
-import type { TokenUsage, TodoItem, ToolName, ToolRisk, ToolStatus } from '../types';
+import type {
+  ResponsesOutputItemRecord,
+  ThinkingBlockRecord,
+  TokenUsage,
+  TodoItem,
+  ToolName,
+  ToolRisk,
+  ToolStatus,
+} from '../types';
 
 export interface ProviderToolCall {
   id: string;
@@ -27,6 +35,16 @@ export interface AgentMessage {
   content: string;
   /** Images attached to a user message (vision input); ignored on other roles. */
   images?: AgentImage[];
+  /**
+   * Provider reasoning/thinking text for an assistant turn. Some endpoints
+   * (DeepSeek) require it echoed verbatim on later requests after a tool
+   * call; it is never rendered as visible assistant text.
+   */
+  reasoningContent?: string;
+  /** Anthropic thinking blocks for this turn, replayed verbatim ahead of tool results. */
+  thinkingBlocks?: ThinkingBlockRecord[];
+  /** Completed Responses output items for this turn, replayed verbatim on later tool requests. */
+  responsesOutput?: ResponsesOutputItemRecord[];
   toolCalls?: ProviderToolCall[];
   toolCallId?: string;
   name?: string;
@@ -34,6 +52,9 @@ export interface AgentMessage {
 
 export type LLMChunk =
   | { type: 'text'; delta: string }
+  | { type: 'reasoning'; delta: string }
+  | { type: 'thinking_block'; block: ThinkingBlockRecord }
+  | { type: 'responses_output'; item: ResponsesOutputItemRecord }
   | { type: 'tool_call'; call: ProviderToolCall }
   | { type: 'usage'; usage: TokenUsage }
   | { type: 'finish'; reason: string };

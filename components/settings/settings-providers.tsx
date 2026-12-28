@@ -5,6 +5,7 @@ import { Search } from 'lucide-react';
 import { apiFetch } from '@/lib/client/api';
 import { cx } from '@/lib/utils';
 import { Button, Spinner } from '../ui';
+import { Select } from '../ui/select';
 import {
   SettingsProviderDetail,
   SOURCE_LABELS,
@@ -304,19 +305,23 @@ export function SettingsProviders({
               className="text-fg placeholder:text-muted-2 w-full bg-transparent text-xs focus:outline-none"
             />
           </label>
-          <label className="text-muted-2 mt-2 block font-mono text-[9px] tracking-widest uppercase">
-            status
-            <select
+          <div className="mt-2">
+            <span className="text-muted-2 block font-mono text-[9px] tracking-widest uppercase">
+              status
+            </span>
+            <Select
+              ariaLabel="Filter providers by status"
+              size="md"
+              className="mt-1 w-full"
               value={statusFilter}
-              onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
-              aria-label="Filter providers by status"
-              className="border-line-strong text-fg mt-1 h-8 w-full rounded-md border bg-[#0a0e13] px-2 font-mono text-[11px] focus:outline-none"
-            >
-              <option value="all">all statuses</option>
-              <option value="connected">connected</option>
-              <option value="missing">not connected</option>
-            </select>
-          </label>
+              onChange={(next) => setStatusFilter(next as typeof statusFilter)}
+              options={[
+                { value: 'all', label: 'all statuses' },
+                { value: 'connected', label: 'connected' },
+                { value: 'missing', label: 'not connected' },
+              ]}
+            />
+          </div>
           <ul className="mt-3 max-h-56 space-y-1 overflow-y-auto lg:max-h-[52vh]">
             {filtered.map((provider) => {
               const isConnected = provider.credential.source !== 'none';

@@ -163,4 +163,68 @@ describe('read-time legacy row redaction', () => {
     expect(mdText).toContain('note [redacted]');
     expect(mdText).toContain('http://redis:6379');
   });
+
+  it('strips persisted reasoning from client copies, fitted responses, and exports', async () => {
+    const store = getStore();
+    const session = store.createSession({});
+    store.appendMessage(session.id, 'assistant', 'visible answer', {
+      reasoningContent: 'raw provider reasoning',
+      thinkingBlocks: [
+        {
+          type: 'thinking',
+          thinking: 'signed thought',
+          signature: 'sig-abc',
+          afterBlocks: 0,
+          prefixHash: 'hashvalue123',
+        },
+      ],
+      responsesOutput: [{ type: 'reasoning', id: 'rs_1', encrypted_content: 'enc-blob' }],
+    });
+    const detail = store.getSession(session.id)!;
+    // The stored row keeps replay state for server-side protocol replay.
+    expect(detail.messages[0]!.meta.reasoningContent).toBe('raw provider reasoning');
+    expect(detail.messages[0]!.meta.thinkingBlocks).toHaveLength(1);
+    expect(detail.messages[0]!.meta.responsesOutput).toHaveLength(1);
+
+    const copy = redactedSessionCopy(detail, []);
+    expect(copy.messages[0]!.meta.reasoningContent).toBeUndefined();
+    expect(copy.messages[0]!.meta.thinkingBlocks).toBeUndefined();
+    expect(copy.messages[0]!.meta.responsesOutput).toBeUndefined();
+    expect(JSON.stringify(copy)).not.toContain('raw provider reasoning');
+    expect(JSON.stringify(copy)).not.toContain('signed thought');
+    expect(JSON.stringify(copy)).not.toContain('hashvalue123');
+    expect(JSON.stringify(copy)).not.toContain('enc-blob');
+    const fitted = fitSessionResponse(detail, undefined, 0, []);
+    expect(fitted.session.messages[0]!.meta.reasoningContent).toBeUndefined();
+    expect(fitted.session.messages[0]!.meta.thinkingBlocks).toBeUndefined();
+    expect(fitted.session.messages[0]!.meta.responsesOutput).toBeUndefined();
+
+    const jsonRes = await exportSession(
+      new Request(`http://localhost/api/sessions/${session.id}/export?format=json`),
+      { params: Promise.resolve({ id: session.id }) },
+    );
+    const jsonText = await jsonRes.text();
+    expect(jsonText).not.toContain('raw provider reasoning');
+    expect(jsonText).not.toContain('signed thought');
+    expect(jsonText).not.toContain('hashvalue123');
+    expect(jsonText).not.toContain('enc-blob');
+    expect(jsonText).toContain('visible answer');
+    // Still stored after every client-facing serialization.
+    expect(store.getSession(session.id)!.messages[0]!.meta.reasoningContent).toBe(
+      'raw provider reasoning',
+    );
+  });
+
+  it('strips reasoning even when the same meta needed error redaction', () => {
+    const store = getStore();
+    const session = store.createSession({});
+    store.appendMessage(session.id, 'assistant', 'answer', {
+      error: `boom ${SECRET}`,
+      reasoningContent: 'raw provider reasoning',
+    });
+    const copy = redactedSessionCopy(store.getSession(session.id)!, [SECRET]);
+    expect(copy.messages[0]!.meta.error).not.toContain(SECRET);
+    expect(copy.messages[0]!.meta.reasoningContent).toBeUndefined();
+    expect(JSON.stringify(copy)).not.toContain('raw provider reasoning');
+  });
 });

@@ -105,6 +105,8 @@ export function RightPanel({
             sessionId={session?.id ?? null}
             version={workspaceVersion}
             enabled={visible}
+            displayPath={workspacePath}
+            displayProjectName={projectName}
           />
         ) : rightTab === 'todos' ? (
           sessionId ? (

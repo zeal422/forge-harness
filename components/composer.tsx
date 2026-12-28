@@ -11,7 +11,7 @@ import {
   type ClipboardEvent,
   type DragEvent,
 } from 'react';
-import { ArrowUp, CornerDownRight, ImagePlus, Square, X } from 'lucide-react';
+import { ArrowUp, CornerDownRight, FolderGit2, ImagePlus, Square, X } from 'lucide-react';
 import type { PermissionMode } from '@/lib/types';
 import type { ConfigProviderSummary } from '@/lib/client/types';
 import { parseSlashCommand, type SlashCommand } from '@/lib/client/slash';
@@ -30,12 +30,13 @@ const MODE_HINTS: Record<PermissionMode, string> = {
   default: 'Default: writes and shell need approval',
   plan: 'Plan: read-only research',
 };
-const noop = () => {};
 export interface ComposerProps {
   value: string;
   onChange: Dispatch<SetStateAction<string>>;
   /** Session this composer belongs to; scopes drafts and attachments. */
   sessionId?: string | null;
+  /** Active folder, shown in the footer so the working directory is clear. */
+  workspacePath?: string;
   /** Attachments for the current session scope, owned by the shell. */
   images: ComposerImage[];
   onImagesChange: Dispatch<SetStateAction<ComposerImage[]>>;
@@ -89,6 +90,7 @@ export function Composer({
   value,
   onChange,
   sessionId = null,
+  workspacePath,
   images,
   onImagesChange,
   restoreToSessionScope,
@@ -114,7 +116,7 @@ export function Composer({
   contextInfo,
   messageBodyLimitBytes,
   helpOpen = false,
-  onCloseHelp = noop,
+  onCloseHelp = () => {},
   customSlashCommands = [],
   onSend,
   onStop,
@@ -189,16 +191,15 @@ export function Composer({
     element.style.height = `${Math.min(element.scrollHeight, 240)}px`;
   }, [value]);
 
+  useEffect(() => {
+    if (!window.matchMedia('(pointer: coarse)').matches) textareaRef.current?.focus();
+  }, [sessionId]);
+
   const submit = () => {
     const content = value.trim();
-    // While a run is active the message still goes through: the server queues
-    // it and the agent receives it at the next turn boundary (steering).
-    // Steering is text-only, so attached images stay attached for the next
-    // fresh message instead of being silently dropped with the steer.
+    // Running text steers between turns; images stay attached for the next
+    // fresh message, and image-only Enter (an empty steer) is blocked here.
     if (!content && images.length === 0) return;
-    // Image-only Enter during a run would post an empty steer (the server
-    // 400s it) and clear the attachments into a request that never lands.
-    // Block it here and keep the attachments for the next fresh message.
     if (running && !content) {
       if (images.length > 0) {
         setImageError('Add text to steer the run; images stay attached for your next message.');
@@ -206,22 +207,15 @@ export function Composer({
       return;
     }
     const steering = running && content.length > 0;
-    // Custom commands keep the untrimmed draft so trailing spaces and
-    // newlines reach expansion and exact restoration; others stay trimmed.
+    // Custom commands keep the untrimmed draft for expansion/restoration.
     const rawParsed = parseSlashCommand(value, customSlashCommands);
     const effectiveContent = rawParsed?.kind === 'custom' ? value : content;
-    // Slash commands never consume attachments either: local commands
-    // are pure UI actions, and /init and custom expansions send text
-    // only, so clearing here
-    // would discard images into a record that settles silently or
-    // persists without them. Keep them attached like steering does;
-    // the record then carries no images, so a failed /init restores
-    // its text without duplicating attachments that never left.
+    // Slash commands never consume attachments either (pure UI / text-only
+    // expansions), so they stay attached like steering instead of vanishing.
     const slashCommand = !steering && rawParsed !== null;
     const keepImages = steering || slashCommand;
     const submissionId = recordSubmit(effectiveContent, keepImages ? [] : images, steering);
-    // Clear before onSend: a guard rejection settles the submission
-    // synchronously and restores into the cleared draft.
+    // Clear before onSend so a guard rejection restores into the cleared draft.
     onChange('');
     if (keepImages) {
       if (images.length > 0) {
@@ -245,29 +239,24 @@ export function Composer({
     label: provider.label,
     hint: provider.requiresAuth ? undefined : 'local',
   }));
-  const modelOptions = models.map((modelOption) => ({
-    value: modelOption.id,
-    label: modelOption.label,
-  }));
+  const modelOptions = models.map((m) => ({ value: m.id, label: m.label }));
   const modeOptions = (permissionModes ?? ['auto', 'default', 'plan']).map((option) => ({
     value: option,
     label: MODE_LABELS[option],
     tooltip: MODE_TOOLTIPS[option],
   }));
-  const displayMode = modeOptions.some((option) => option.value === mode)
-    ? mode
-    : (modeOptions[0]?.value ?? mode);
+  const displayMode =
+    modeOptions.find((o) => o.value === mode)?.value ?? modeOptions[0]?.value ?? mode;
 
   return (
-    // z-30 sits above chat content (z-10/z-20) but below drawers (z-50),
-    // toast (z-60), and the providers modal (z-70). Without it, backdrop-blur
-    // traps the dock at z-auto and menus inside cannot paint over the chat.
+    // z-30 paints above chat (z-10/z-20) but below drawers/toast/modal; without
+    // it, backdrop-blur traps the dock at z-auto and menus cannot paint over.
     <div className="border-line bg-surface/80 relative z-30 border-t px-3 pt-2 pb-3 backdrop-blur">
       {slashPalette.node}
       <div className="w-full">
         <div
           className={cx(
-            'focus-within:border-lime/40 rounded-xl border bg-[#0b0f14] transition-colors',
+            'focus-within:border-lime/50 focus-within:ring-lime/25 rounded-xl border bg-[#0d131b] transition-colors focus-within:ring-2',
             dragging ? 'border-lime/60' : running ? 'border-blue/30' : 'border-line-strong',
           )}
           onDragOver={(event: DragEvent<HTMLDivElement>) => {
@@ -341,7 +330,7 @@ export function Composer({
                 : 'Describe a coding task, paste an error, or drop in a screenshot…'
             }
             rows={1}
-            className="text-fg placeholder:text-muted-2 max-h-60 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[13.5px] leading-relaxed focus:outline-none"
+            className="text-fg max-h-60 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[15px] leading-relaxed placeholder:text-[#9aa9b8] focus:outline-none"
           />
           <div
             data-testid="composer-row"
@@ -426,7 +415,7 @@ export function Composer({
                 type="button"
                 onClick={submit}
                 disabled={!value.trim() && images.length === 0}
-                className="bg-lime hover:bg-lime-dim ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#0b0e05] transition-colors disabled:bg-[#2c3520] disabled:text-[#6f7a5a]"
+                className="bg-lime hover:bg-lime-dim disabled:border-lime/30 ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#0b0e05] transition-colors disabled:bg-[#39451f] disabled:text-[#b7c48a]"
                 aria-label="Send message"
                 title="Send message"
               >
@@ -436,6 +425,15 @@ export function Composer({
           </div>
         </div>
         <p className="text-muted-2 mt-1.5 flex flex-wrap items-center gap-x-2 pl-[17px] font-mono text-[9px]">
+          {workspacePath ? (
+            <span
+              className="hidden max-w-full min-w-0 items-center gap-1 sm:inline-flex"
+              title={workspacePath}
+            >
+              <FolderGit2 className="text-lime h-3 w-3 shrink-0" />
+              <span className="min-w-0 truncate">{workspacePath}</span>
+            </span>
+          ) : null}
           {contextInfo ? <ContextMeter info={contextInfo} /> : null}
           <span>
             {MODE_HINTS[mode]} · <Kbd>/</Kbd>help for commands · Forge can read, write and execute

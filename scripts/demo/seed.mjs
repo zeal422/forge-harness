@@ -33,7 +33,7 @@ const now = iso(0);
 const sessionId = randomUUID();
 db.prepare(
   `INSERT INTO sessions (id, title, status, model, provider_id, permission_mode, created_at, updated_at)
-   VALUES (?, ?, 'idle', 'glm-4.6', 'zai', 'default', ?, ?)`,
+   VALUES (?, ?, 'idle', 'glm-5.4', 'zai', 'default', ?, ?)`,
 ).run(sessionId, 'Fix e2e accent flake and commit', iso(900), now);
 
 const insertMessage = db.prepare(
@@ -105,7 +105,7 @@ const narration = message(
     '',
     'Reinstalling the Chromium binary first — the recycled sandbox lost it again — then re-running the suite:',
   ].join('\n'),
-  { model: 'glm-4.6' },
+  { model: 'glm-5.4' },
   iso(870),
 );
 
@@ -141,7 +141,7 @@ tool(
 const editNarration = message(
   'assistant',
   "All green. Committing the fix with the widened hook pattern (which will itself be exercised by this commit's hook):",
-  { model: 'glm-4.6' },
+  { model: 'glm-5.4' },
   iso(820),
 );
 tool(
@@ -198,7 +198,7 @@ message(
     'Anything else you want hardened while I am in here?',
   ].join('\n'),
   {
-    model: 'glm-4.6',
+    model: 'glm-5.4',
     usage: { promptTokens: 18_402, completionTokens: 512, totalTokens: 18_914 },
     durationMs: 61_400,
   },

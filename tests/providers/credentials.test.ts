@@ -3,6 +3,7 @@ import { HarnessStore } from '@/lib/db';
 import {
   assertCredentialShape,
   isAnyProviderConfigured,
+  listConfiguredProviderIds,
   resolveProviderAuth,
   summarizeCredentials,
   testProviderConnection,
@@ -109,6 +110,31 @@ describe('resolveProviderAuth', () => {
       expect(isAnyProviderConfigured(fresh)).toBe(true);
       fresh.deleteProviderCredential('deepseek');
       expect(isAnyProviderConfigured(fresh)).toBe(false);
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      fresh.close();
+    }
+  });
+
+  it('lists configured providers in preset order, excluding credential-free presets', () => {
+    const fresh = new HarnessStore(':memory:');
+    const saved = new Map<string, string | undefined>();
+    for (const key of listProviderPresets().flatMap((preset) => preset.envKeys)) {
+      saved.set(key, process.env[key]);
+      delete process.env[key];
+    }
+    try {
+      // No env keys and no stored rows: ollama/custom need no credential
+      // and must not count as configured.
+      expect(listConfiguredProviderIds(fresh)).toEqual([]);
+      process.env.ZAI_API_KEY = 'zai-env-key-123456';
+      fresh.setProviderCredential('deepseek', { kind: 'api-key', apiKey: 'sk-stored-12345678' });
+      // Preset order (deepseek first-party before regional zai), not the
+      // order credentials were provided in.
+      expect(listConfiguredProviderIds(fresh)).toEqual(['deepseek', 'zai']);
     } finally {
       for (const [key, value] of saved) {
         if (value === undefined) delete process.env[key];
@@ -278,7 +304,7 @@ describe('testProviderConnection', () => {
     process.env.ZAI_API_KEY = 'zai-env-key-123456';
     const fetchMock = vi.fn(async (url: string) => {
       expect(url).toBe('https://api.z.ai/api/paas/v4/models');
-      return new Response(JSON.stringify({ data: [{ id: 'glm-4-plus' }] }), { status: 200 });
+      return new Response(JSON.stringify({ data: [{ id: 'glm-5.3-flash' }] }), { status: 200 });
     });
     vi.stubGlobal('fetch', fetchMock);
     const ok = await testProviderConnection(store, 'zai');
@@ -301,7 +327,7 @@ describe('testProviderConnection', () => {
     store.setProviderCredential('deepseek', { kind: 'api-key', apiKey: 'sk-valid-key-123' });
     const fetchMock = vi.fn(async (url: string) => {
       expect(url).toBe('https://api.deepseek.com/v1/models');
-      return new Response(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }), { status: 200 });
+      return new Response(JSON.stringify({ data: [{ id: 'deepseek-flash' }] }), { status: 200 });
     });
     vi.stubGlobal('fetch', fetchMock);
     const result = await testProviderConnection(store, 'deepseek');
@@ -374,7 +400,7 @@ describe('testProviderConnection', () => {
       const headers = new Headers(init?.headers);
       expect(headers.get('Authorization')).toBe('Bearer access-token-123456');
       expect(headers.get('x-api-key')).toBeNull();
-      return new Response(JSON.stringify({ data: [{ id: 'claude-sonnet-4-5' }] }), { status: 200 });
+      return new Response(JSON.stringify({ data: [{ id: 'claude-sonnet-5-6' }] }), { status: 200 });
     });
     vi.stubGlobal('fetch', fetchMock);
     const result = await testProviderConnection(store, 'anthropic');

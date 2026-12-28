@@ -66,11 +66,31 @@ export interface CompactOptions {
   force?: boolean;
 }
 
+/**
+ * Serialized history size for budget decisions. Reasoning and provider
+ * replay state count at full transmitted length: they are never trimmed
+ * (verbatim/signed replay), so a turn carrying only replay state must be
+ * able to push the history over budget on its own. Such turns leave only
+ * by whole-turn compaction drops or an over-budget error.
+ */
 export function historyChars(messages: AgentMessage[]): number {
   return messages.reduce(
     (sum, message) =>
       sum +
       message.content.length +
+      (message.reasoningContent?.length ?? 0) +
+      (message.thinkingBlocks ?? []).reduce(
+        (blockSum, block) =>
+          blockSum +
+          (block.type === 'thinking'
+            ? block.thinking.length + block.signature.length + (block.prefixHash?.length ?? 0)
+            : block.data.length + (block.prefixHash?.length ?? 0)),
+        0,
+      ) +
+      (message.responsesOutput ?? []).reduce(
+        (itemSum, item) => itemSum + JSON.stringify(item).length,
+        0,
+      ) +
       (message.toolCalls ?? []).reduce(
         (callSum, call) => callSum + call.arguments.length + call.name.length,
         0,

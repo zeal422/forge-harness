@@ -319,15 +319,15 @@ test('run panel resets the model when the provider changes', async ({ page, requ
   const config = (await (await request.get('/api/config')).json()) as {
     providers: Array<{ id: string; defaultModel: string }>;
   };
-  const openai = config.providers.find((provider) => provider.id === 'openai');
-  expect(openai).toBeDefined();
+  const anthropic = config.providers.find((provider) => provider.id === 'anthropic');
+  expect(anthropic).toBeDefined();
 
   const modelInput = page.locator('label:has-text("Model") input');
   const before = await modelInput.inputValue();
   await page.locator('label:has-text("Provider") button').first().click();
-  await page.getByRole('option', { name: 'OpenAI' }).click();
+  await page.getByRole('option', { name: 'Anthropic' }).click();
 
-  await expect(modelInput).toHaveValue(openai!.defaultModel);
+  await expect(modelInput).toHaveValue(anthropic!.defaultModel);
   expect(await modelInput.inputValue()).not.toBe(before);
 });
 

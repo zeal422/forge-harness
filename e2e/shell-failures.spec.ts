@@ -122,7 +122,7 @@ test('a failed session load shows an alert with retry instead of an empty state'
   await page.reload();
   const banner = page.locator('[role="alert"]:has-text("Failed to load this session")');
   await expect(banner).toBeVisible();
-  await expect(page.locator('header p').nth(1)).toHaveText('Failed to load session');
+  await expect(page.locator('header p').nth(1)).toHaveText(/Failed to load session/);
   // A failed load is not an empty session: no hero or suggestions below.
   await expect(page.getByText('local coding harness')).toHaveCount(0);
   await expect(page.getByText('Scaffold a TypeScript CLI with unit tests')).toHaveCount(0);
@@ -662,7 +662,7 @@ test('a first send that creates its session restores text and image exactly once
     title: 'Fake First Send',
     status: 'idle',
     providerId: 'zai',
-    model: 'glm-4-plus',
+    model: 'glm-5.4',
     permissionMode: 'default',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),

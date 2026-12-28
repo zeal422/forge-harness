@@ -110,8 +110,8 @@ const deepseek: ProviderPreset = {
   kind: 'openai-compatible',
   baseUrl: 'https://api.deepseek.test',
   docsUrl: 'https://example.test',
-  models: [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }],
-  defaultModel: 'deepseek-chat',
+  models: [{ id: 'deepseek-flash', label: 'DeepSeek Flash' }],
+  defaultModel: 'deepseek-flash',
   envKeys: ['DEEPSEEK_API_KEY'],
   requiresAuth: true,
   authMethods: ['api-key'],
@@ -136,7 +136,7 @@ async function collect(
 
 describe('SSE tail flush', () => {
   const request: LLMRequest = {
-    model: 'deepseek-chat',
+    model: 'deepseek-flash',
     messages: [{ role: 'user', content: 'hi' }],
     tools: [],
     signal: new AbortController().signal,
@@ -195,7 +195,7 @@ describe('SSE tail flush', () => {
 
 describe('stream_options usage handling', () => {
   const request: LLMRequest = {
-    model: 'deepseek-chat',
+    model: 'deepseek-flash',
     messages: [{ role: 'user', content: 'hi' }],
     tools: [],
     signal: new AbortController().signal,
@@ -255,7 +255,7 @@ describe('image passthrough per adapter', () => {
       fetchMock,
     );
     await collect(client, {
-      model: 'deepseek-chat',
+      model: 'deepseek-flash',
       messages: [{ role: 'user', content: 'what is this?', images: [PNG] }],
       tools: [],
       signal: new AbortController().signal,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { AnthropicClient } from '@/lib/agent/llm';
 import type { LLMChunk, LLMRequest } from '@/lib/agent/types';
@@ -20,7 +21,7 @@ function sseResponse(events: unknown[]): Response {
 
 function makeRequest(): LLMRequest {
   return {
-    model: 'claude-sonnet-4-5',
+    model: 'claude-sonnet-5-6',
     messages: [
       { role: 'system', content: 'system prompt' },
       { role: 'user', content: 'hello' },
@@ -39,6 +40,24 @@ function makeRequest(): LLMRequest {
     ],
     signal: new AbortController().signal,
   };
+}
+
+function expectedPrefixHash(
+  model: string,
+  system: string,
+  tools: unknown[],
+  messages: unknown[],
+): string {
+  return createHash('sha256')
+    .update(JSON.stringify({ model, system, tools, messages }))
+    .digest('hex');
+}
+
+interface CapturedBody {
+  model: string;
+  system?: string;
+  tools: unknown[];
+  messages: Array<{ role: string; content: Array<Record<string, unknown>> }>;
 }
 
 async function collect(client: AnthropicClient, request: LLMRequest): Promise<LLMChunk[]> {
@@ -134,6 +153,319 @@ describe('AnthropicClient', () => {
       usage: { promptTokens: 42, completionTokens: 17, totalTokens: 59 },
     });
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'tool_calls' });
+  });
+
+  it('captures thinking and redacted_thinking blocks in streamed order', async () => {
+    let captured: CapturedBody | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      captured = JSON.parse(String(init?.body)) as CapturedBody;
+      return sseResponse([
+        { type: 'message_start', message: { usage: { input_tokens: 42 } } },
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'thinking', thinking: '', signature: '' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'plan ' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'hard' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'signature_delta', signature: 'sig-abc' },
+        },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'content_block_start', index: 1, content_block: { type: 'text' } },
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'working' } },
+        { type: 'content_block_stop', index: 1 },
+        {
+          type: 'content_block_start',
+          index: 2,
+          content_block: { type: 'redacted_thinking', data: 'opaque-blob' },
+        },
+        { type: 'content_block_stop', index: 2 },
+        {
+          type: 'content_block_start',
+          index: 3,
+          content_block: { type: 'tool_use', id: 'call-9', name: 'bash' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 3,
+          delta: { type: 'input_json_delta', partial_json: '{"command":"ls"}' },
+        },
+        { type: 'content_block_stop', index: 3 },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 9 } },
+        { type: 'message_stop' },
+      ]);
+    });
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    const expectedHash = expectedPrefixHash(
+      captured!.model,
+      captured!.system ?? '',
+      captured!.tools,
+      captured!.messages,
+    );
+    expect(expectedHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(chunks.filter((chunk) => chunk.type === 'thinking_block')).toEqual([
+      {
+        type: 'thinking_block',
+        block: {
+          type: 'thinking',
+          thinking: 'plan hard',
+          signature: 'sig-abc',
+          afterBlocks: 0,
+          prefixHash: expectedHash,
+        },
+      },
+      {
+        type: 'thinking_block',
+        block: {
+          type: 'redacted_thinking',
+          data: 'opaque-blob',
+          afterBlocks: 1,
+          prefixHash: expectedHash,
+        },
+      },
+    ]);
+    expect(chunks.find((chunk) => chunk.type === 'tool_call')).toMatchObject({
+      call: { id: 'call-9', name: 'bash', arguments: '{"command":"ls"}' },
+    });
+  });
+
+  it('withholds buffered thinking when the turn streamed more than one text block', async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        { type: 'message_start', message: { usage: { input_tokens: 3 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'A' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'content_block_start', index: 1, content_block: { type: 'text' } },
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'B' } },
+        { type: 'content_block_stop', index: 1 },
+        { type: 'content_block_start', index: 2, content_block: { type: 'citations' } },
+        { type: 'content_block_stop', index: 2 },
+        {
+          type: 'content_block_start',
+          index: 3,
+          content_block: { type: 'thinking', thinking: '', signature: '' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 3,
+          delta: { type: 'thinking_delta', thinking: 'plan hard' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 3,
+          delta: { type: 'signature_delta', signature: 'sig-abc' },
+        },
+        { type: 'content_block_stop', index: 3 },
+        {
+          type: 'content_block_start',
+          index: 4,
+          content_block: { type: 'tool_use', id: 'call-9', name: 'bash' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 4,
+          delta: { type: 'input_json_delta', partial_json: '{"command":"ls"}' },
+        },
+        { type: 'content_block_stop', index: 4 },
+        { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 9 } },
+        { type: 'message_stop' },
+      ]),
+    );
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    // Reconstruction merges the two text blocks into one content string,
+    // so the signed set is withheld rather than replayed after a merge.
+    expect(chunks.filter((chunk) => chunk.type === 'thinking_block')).toEqual([]);
+    expect(
+      chunks
+        .filter((chunk) => chunk.type === 'text')
+        .map((chunk) => (chunk.type === 'text' ? chunk.delta : '')),
+    ).toEqual(['A', 'B']);
+    expect(chunks.find((chunk) => chunk.type === 'tool_call')).toMatchObject({
+      call: { id: 'call-9', name: 'bash', arguments: '{"command":"ls"}' },
+    });
+  });
+
+  it('yields buffered thinking unchanged for a single text block turn', async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        { type: 'message_start', message: { usage: { input_tokens: 3 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'only' } },
+        { type: 'content_block_stop', index: 0 },
+        {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'thinking', thinking: 'plan hard', signature: 'sig-abc' },
+        },
+        { type: 'content_block_stop', index: 1 },
+        {
+          type: 'content_block_start',
+          index: 2,
+          content_block: { type: 'redacted_thinking', data: 'opaque-blob' },
+        },
+        { type: 'content_block_stop', index: 2 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 4 } },
+        { type: 'message_stop' },
+      ]),
+    );
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    const blocks = chunks.flatMap((chunk) =>
+      chunk.type === 'thinking_block' ? [chunk.block] : [],
+    );
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toMatchObject({
+      type: 'thinking',
+      thinking: 'plan hard',
+      signature: 'sig-abc',
+      afterBlocks: 1,
+    });
+    expect(blocks[1]).toMatchObject({ type: 'redacted_thinking', data: 'opaque-blob' });
+    expect(blocks[0]).toMatchObject({ prefixHash: expect.any(String) });
+  });
+
+  it('replays thinking blocks unchanged in original order and never sends a thinking parameter', async () => {
+    let capturedBody: Record<string, unknown> = {};
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return sseResponse([{ type: 'message_start', message: { usage: { input_tokens: 1 } } }]);
+    });
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const request = makeRequest();
+    request.messages = [
+      { role: 'user', content: 'hello' },
+      {
+        role: 'assistant',
+        content: 'working',
+        reasoningContent: 'deepseek-field-must-not-appear',
+        thinkingBlocks: [
+          { type: 'thinking', thinking: 'plan hard', signature: 'sig-abc', afterBlocks: 0 },
+          { type: 'redacted_thinking', data: 'opaque-blob', afterBlocks: 1 },
+          { type: 'thinking', thinking: '', signature: 'onlysig', afterBlocks: 99 },
+        ],
+        toolCalls: [{ id: 'call-1', name: 'bash', arguments: '{"command":"ls"}' }],
+      },
+      { role: 'tool', toolCallId: 'call-1', name: 'bash', content: 'file.txt' },
+    ];
+    await collect(client, request);
+    expect(capturedBody).not.toHaveProperty('thinking');
+    expect(JSON.stringify(capturedBody)).not.toContain('deepseek-field-must-not-appear');
+    const messages = capturedBody.messages as Array<{
+      role: string;
+      content: Array<Record<string, unknown>>;
+    }>;
+    expect(messages[1]!.content).toEqual([
+      { type: 'thinking', thinking: 'plan hard', signature: 'sig-abc' },
+      { type: 'text', text: 'working' },
+      { type: 'redacted_thinking', data: 'opaque-blob' },
+      { type: 'tool_use', id: 'call-1', name: 'bash', input: { command: 'ls' } },
+      { type: 'thinking', thinking: '', signature: 'onlysig' },
+    ]);
+  });
+
+  it('tolerates malformed frames, payload-less thinking deltas, orphan indexes, and no auth', async () => {
+    const headersSeen: Headers[] = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      headersSeen.push(new Headers(init?.headers));
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const frame = (line: string) => controller.enqueue(encoder.encode(`${line}\n\n`));
+          frame('data: not-json');
+          frame(
+            'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}',
+          );
+          frame('data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta"}}');
+          frame(
+            'data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta"}}',
+          );
+          frame(
+            'data: {"type":"content_block_delta","index":9,"delta":{"type":"thinking_delta","thinking":"orphan"}}',
+          );
+          frame(
+            'data: {"type":"content_block_delta","index":9,"delta":{"type":"signature_delta","signature":"orphansig"}}',
+          );
+          frame(
+            'data: {"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\\"x\\":1}"}}',
+          );
+          frame(
+            'data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"late"}}',
+          );
+          frame(
+            'data: {"type":"content_block_delta","delta":{"type":"signature_delta","signature":"sig"}}',
+          );
+          frame(
+            'data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking"}}',
+          );
+          frame('data: {"type":"content_block_stop","index":1}');
+          frame('data: {"type":"content_block_stop","index":0}');
+          frame('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}');
+          frame('data: {"type":"message_stop"}');
+          controller.close();
+        },
+      });
+      return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'none' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    expect(headersSeen[0]!.get('Authorization')).toBeNull();
+    expect(headersSeen[0]!.get('x-api-key')).toBeNull();
+    expect(chunks.filter((chunk) => chunk.type === 'thinking_block')).toEqual([
+      {
+        type: 'thinking_block',
+        block: {
+          type: 'redacted_thinking',
+          data: '',
+          afterBlocks: 0,
+          prefixHash: expect.any(String),
+        },
+      },
+      {
+        type: 'thinking_block',
+        block: {
+          type: 'thinking',
+          thinking: 'late',
+          signature: 'sig',
+          afterBlocks: 0,
+          prefixHash: expect.any(String),
+        },
+      },
+    ]);
+    expect(chunks.find((chunk) => chunk.type === 'text')).toEqual({ type: 'text', delta: 'hi' });
   });
 
   it('uses a Bearer token for OAuth credentials', async () => {

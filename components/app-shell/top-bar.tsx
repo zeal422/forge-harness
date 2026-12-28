@@ -1,6 +1,6 @@
 'use client';
 
-import { PanelLeft, PanelRight } from 'lucide-react';
+import { FolderGit2, PanelLeft, PanelRight } from 'lucide-react';
 import { Badge, Button } from '../ui';
 
 export function TopBar({
@@ -36,7 +36,10 @@ export function TopBar({
       </Button>
       <div className="min-w-0 flex-1">
         <p className="truncate text-xs font-medium text-[#e4ebf1]">{title}</p>
-        <p className="text-muted-2 truncate font-mono text-[9px]">{subtitle}</p>
+        <p className="text-muted-2 flex items-center gap-1 font-mono text-[9px]" title={subtitle}>
+          <FolderGit2 className="h-3 w-3 shrink-0" />
+          <span className="min-w-0 truncate">{subtitle}</span>
+        </p>
       </div>
       {running ? <Badge variant="info">running</Badge> : null}
       {!llmConfigured ? <Badge variant="danger">no model credentials</Badge> : null}

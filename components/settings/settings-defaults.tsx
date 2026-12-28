@@ -6,9 +6,8 @@ import type { AppConfig, EffectiveAppSettings } from '@/lib/client/types';
 import type { PermissionMode } from '@/lib/types';
 import { MODE_LABELS } from '../permission-modes';
 import { Button, Spinner } from '../ui';
+import { Select } from '../ui/select';
 
-const selectClass =
-  'border-line-strong text-fg mt-1 h-8 w-full rounded-md border bg-[#0a0e13] px-2 font-mono text-[11px] focus:outline-none';
 const labelClass = 'text-muted-2 block font-mono text-[9px] tracking-widest uppercase';
 
 function useAppSettings(seed?: EffectiveAppSettings | null): {
@@ -99,7 +98,7 @@ export function SettingsModels({
   if (!settings) {
     if (loadError) {
       return (
-        <div className="max-w-xl">
+        <div className="w-full">
           <SettingsFeedback error={loadError} note={null} />
           <Button size="sm" variant="outline" onClick={() => void refresh()}>
             Retry
@@ -142,7 +141,7 @@ export function SettingsModels({
   };
 
   return (
-    <div className="max-w-xl">
+    <div className="w-full">
       <SettingsFeedback error={error ?? loadError} note={note} />
       {loadError && !loaded ? (
         <div className="mb-3">
@@ -156,54 +155,46 @@ export function SettingsModels({
         the composer still override these defaults, and existing sessions keep the provider and
         model they were created with.
       </p>
-      <div className="mt-4 space-y-3">
-        <label className={labelClass}>
-          Default provider
-          <select
+      <div className="mt-4 grid gap-3 md:grid-cols-2">
+        <div>
+          <span className={labelClass}>Default provider</span>
+          <Select
             id="settings-default-provider"
-            aria-label="Default provider"
-            className={selectClass}
+            ariaLabel="Default provider"
+            size="md"
+            className="mt-1 w-full"
             value={providerId}
-            onChange={(event) => {
-              const next = event.target.value;
+            onChange={(next) => {
               setProviderDraft(next);
               const nextProvider = config.providers.find((item) => item.id === next);
               setModelDraft(nextProvider?.defaultModel ?? nextProvider?.models[0]?.id ?? '');
             }}
-          >
-            {config.providers.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className={labelClass}>
-          Default model
-          <select
+            options={config.providers.map((item) => ({ value: item.id, label: item.label }))}
+          />
+        </div>
+        <div>
+          <span className={labelClass}>Default model</span>
+          <Select
             id="settings-default-model"
-            aria-label="Default model"
-            className={selectClass}
+            ariaLabel="Default model"
+            size="md"
+            className="mt-1 w-full"
             value={model}
-            onChange={(event) => setModelDraft(event.target.value)}
-          >
-            {models.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={() => void save()}
-          loading={saving}
-          disabled={!dirty}
-        >
-          Save defaults
-        </Button>
+            onChange={(next) => setModelDraft(next)}
+            options={models.map((item) => ({ value: item.id, label: item.label }))}
+          />
+        </div>
       </div>
+      <Button
+        variant="primary"
+        size="sm"
+        className="mt-3"
+        onClick={() => void save()}
+        loading={saving}
+        disabled={!dirty}
+      >
+        Save defaults
+      </Button>
     </div>
   );
 }
@@ -226,7 +217,7 @@ export function SettingsGeneral({
   if (!settings) {
     if (loadError) {
       return (
-        <div className="max-w-xl">
+        <div className="w-full">
           <SettingsFeedback error={loadError} note={null} />
           <Button size="sm" variant="outline" onClick={() => void refresh()}>
             Retry
@@ -262,53 +253,55 @@ export function SettingsGeneral({
   };
 
   return (
-    <div className="max-w-xl">
+    <div className="w-full">
       <SettingsFeedback error={error ?? loadError} note={note} />
-      <div
-        id="settings-current-defaults"
-        className="border-line bg-surface-2 rounded-xl border p-3"
-      >
-        <p className="text-muted-2 font-mono text-[9px] tracking-widest uppercase">
-          current new-session defaults
-        </p>
-        <p className="text-fg mt-1 font-mono text-[11px]">
-          {settings.defaultProviderId} · {settings.defaultModel} · {settings.defaultPermissionMode}
-        </p>
-        <Button size="sm" variant="outline" className="mt-2" onClick={onOpenModels}>
-          Open Models defaults
-        </Button>
-      </div>
-      <label className={`${labelClass} mt-4`}>
-        Default permission mode
-        <select
-          id="settings-default-permission-mode"
-          aria-label="Default permission mode"
-          className={selectClass}
-          value={mode}
-          onChange={(event) => setModeDraft(event.target.value as PermissionMode)}
+      <div className="grid gap-3 lg:grid-cols-2">
+        <div
+          id="settings-current-defaults"
+          className="border-line bg-surface-2 flex flex-col rounded-xl border p-3"
         >
-          {config.permissionModes.map((item) => (
-            <option key={item} value={item}>
-              {MODE_LABELS[item]}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p className="text-muted-2 mt-2 text-[11px] leading-relaxed">
-        Applies to sessions created after saving. The composer mode dropdown still overrides it per
-        session
-        {config.deployTarget === 'vercel' ? '; hosted deployments only allow auto' : ''}.
-      </p>
-      <Button
-        variant="primary"
-        size="sm"
-        className="mt-3"
-        onClick={() => void save()}
-        loading={saving}
-        disabled={mode === settings.defaultPermissionMode}
-      >
-        Save mode default
-      </Button>
+          <p className="text-muted-2 font-mono text-[9px] tracking-widest uppercase">
+            current new-session defaults
+          </p>
+          <p className="text-fg mt-1 font-mono text-[11px] break-all">
+            {settings.defaultProviderId} · {settings.defaultModel} ·{' '}
+            {settings.defaultPermissionMode}
+          </p>
+          <Button size="sm" variant="outline" className="mt-auto w-fit pt-2" onClick={onOpenModels}>
+            Open Models defaults
+          </Button>
+        </div>
+        <div className="border-line bg-surface-2 rounded-xl border p-3">
+          <span className={labelClass}>Default permission mode</span>
+          <Select
+            id="settings-default-permission-mode"
+            ariaLabel="Default permission mode"
+            size="md"
+            className="mt-1 w-full"
+            value={mode}
+            onChange={(next) => setModeDraft(next as PermissionMode)}
+            options={config.permissionModes.map((item) => ({
+              value: item,
+              label: MODE_LABELS[item],
+            }))}
+          />
+          <p className="text-muted-2 mt-2 text-[11px] leading-relaxed">
+            Applies to sessions created after saving. The composer mode dropdown still overrides it
+            per session
+            {config.deployTarget === 'vercel' ? '; hosted deployments only allow auto' : ''}.
+          </p>
+          <Button
+            variant="primary"
+            size="sm"
+            className="mt-3"
+            onClick={() => void save()}
+            loading={saving}
+            disabled={mode === settings.defaultPermissionMode}
+          >
+            Save mode default
+          </Button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -368,7 +361,7 @@ export function SettingsRuntime({
   ];
 
   return (
-    <div className="max-w-xl">
+    <div className="w-full">
       <SettingsFeedback error={error} note={null} />
       {error ? (
         <Button
@@ -387,12 +380,12 @@ export function SettingsRuntime({
         Read-only diagnostics for this Forge instance. No secrets, tokens, or key values are shown
         here.
       </p>
-      <dl className="border-line bg-surface-2 mt-4 divide-y divide-[var(--color-line)] rounded-xl border">
+      <dl className="border-line bg-surface-2 mt-4 grid gap-x-6 rounded-xl border md:grid-cols-2">
         {rows.map(([label, value]) => (
           <div
             key={label}
             id={`settings-runtime-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
-            className="flex items-center justify-between gap-4 px-3 py-2"
+            className="border-line flex items-center justify-between gap-4 border-b px-3 py-2"
           >
             <dt className="text-muted-2 font-mono text-[10px] tracking-widest uppercase">
               {label}

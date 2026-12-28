@@ -10,8 +10,8 @@ import { INIT_PROMPT, type ParsedSlash, type SlashCommand } from '@/lib/client/s
 const provider: ConfigProviderSummary = {
   id: 'openai',
   label: 'OpenAI',
-  models: [{ id: 'gpt-4o-mini', label: 'GPT-4o mini' }],
-  defaultModel: 'gpt-4o-mini',
+  models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol mini' }],
+  defaultModel: 'gpt-6.2-sol',
   authMethods: ['api-key'],
   requiresAuth: true,
   oauthAvailable: false,
@@ -193,7 +193,7 @@ describe('executeSlashCommand', () => {
 
     const valid = context();
     await executeSlashCommand(command('provider', 'openai'), valid.ctx);
-    expect(valid.calls.setProvider).toHaveBeenCalledWith('openai', 'gpt-4o-mini');
+    expect(valid.calls.setProvider).toHaveBeenCalledWith('openai', 'gpt-6.2-sol');
   });
 
   it('compacts history and reports the freed context', async () => {

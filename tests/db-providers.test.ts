@@ -65,14 +65,15 @@ describe('provider credentials storage', () => {
 });
 
 describe('session provider column', () => {
-  it('defaults to zai and can be updated', () => {
+  it('defaults to the first catalog preset and can be updated', () => {
     const store = new HarnessStore(path.join(dir, 'providers.db'));
     const session = store.createSession();
-    expect(session.providerId).toBe('zai');
-    store.updateSession(session.id, { providerId: 'deepseek', model: 'deepseek-chat' });
+    expect(session.providerId).toBe('openai');
+    expect(session.model).toBe('gpt-6.2-sol');
+    store.updateSession(session.id, { providerId: 'deepseek', model: 'deepseek-flash' });
     expect(store.getSession(session.id)).toMatchObject({
       providerId: 'deepseek',
-      model: 'deepseek-chat',
+      model: 'deepseek-flash',
     });
     store.close();
   });
@@ -80,6 +81,7 @@ describe('session provider column', () => {
   it('migrates databases created before the provider column existed', () => {
     const dbPath = path.join(dir, 'legacy.db');
     const legacy = new DatabaseSync(dbPath);
+    // Legacy fixture: historical column defaults are the migration input.
     legacy.exec(`
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
@@ -94,8 +96,21 @@ describe('session provider column', () => {
         updated_at TEXT NOT NULL
       );
     `);
+    // A pre-provider-era row (no provider_id supplied) migrates to Z.AI;
+    // sessions created after the migration still take the current defaults.
+    legacy
+      .prepare(
+        "INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('legacy-1', 'Legacy', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+      )
+      .run();
     legacy.close();
     const store = new HarnessStore(dbPath);
+    expect(store.getSession('legacy-1')).toMatchObject({
+      providerId: 'zai',
+      model: 'glm-4-plus',
+    });
+    const fresh = store.createSession();
+    expect(fresh).toMatchObject({ providerId: 'openai', model: 'gpt-6.2-sol' });
     const session = store.createSession({ providerId: 'groq' });
     expect(session.providerId).toBe('groq');
     store.close();

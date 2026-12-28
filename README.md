@@ -22,7 +22,7 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 - **Projects**: register real folders as projects and start sessions directly inside them (tools, files, snapshots, and bash all use the project folder). Sessions without a project stay in managed scratch workspaces, grouped separately in the sidebar. Deleting a session or unregistering a project never deletes project files. See [Projects](./docs/projects.md).
 - **Settings**: the sidebar Settings window covers Providers (BYOK keys, OAuth, connection tests), Models and General defaults for new sessions (default provider, model, and permission mode, persisted server-side), Projects, and a read-only Runtime diagnostics section.
 - **Multi-provider with BYOK & OAuth**: 22 provider presets covering major hosted APIs, local Ollama, and custom OpenAI-compatible endpoints. API keys are encrypted with AES-256-GCM before storage; Anthropic OAuth uses PKCE with a popup flow.
-- **Cost tracking**: published per-model pricing converted to an estimated USD cost alongside token stats; `forge.smallModel` routes compaction to a cheaper model.
+- **Cost tracking**: published per-model pricing converted to an estimated USD cost alongside token stats, including whole-request long-context tiers (GPT-6.x past 272k prompt tokens, Haiku 5.5 past 100k, Grok 4.x at 200k prompt tokens and above); `forge.smallModel` routes compaction to a cheaper model.
 - **Headless mode**: `bun run exec "prompt"` drives a headless run from scripts.
 - **Slash commands**: `/help`, `/compact` (persisted history compaction), `/export`, `/mode`, `/model`, `/provider`, `/abort` and `/init` (generate an AGENTS.md for the workspace) in the composer.
 - **Persistent history**: SQLite stores sessions, messages, tool calls, diffs, token usage, todos, permission rules and snapshots. Reload the page and the run is still there.
@@ -139,7 +139,7 @@ A `forge.json` at the workspace root configures a session's project:
     "ask": ["bash(deploy *)"],
     "deny": ["bash(bun publish*)"]
   },
-  "smallModel": "glm-4-flash",
+  "smallModel": "gpt-6-luna",
   "hooks": {
     "preToolUse": ["http://localhost:9000/hooks/guard"],
     "postToolUse": [],
@@ -157,7 +157,7 @@ A `forge.json` at the workspace root configures a session's project:
 ```
 
 - **permissions**: allow/ask/deny rules evaluated before the mode logic; deny always wins, then the plan gate, then ask rules (which force approval and always beat allow), then allow rules. In an untrusted workspace (workspace panel toggle, captured at run start) `forge.json` setup commands, MCP servers, and HTTP hooks are skipped and its allow rules are ignored, while deny and ask still apply; saved rules and approvals stay effective.
-- **smallModel**: cheaper model for compaction summaries on the same provider.
+- **smallModel**: cheaper model for compaction summaries. It must be a model served by the session's selected provider, because summaries run on that provider's client.
 - **hooks**: HTTP hooks fired around tool calls and runs (5s timeout). A `preToolUse` hook blocks the call when it answers non-2xx or `{"decision":"deny","reason":"..."}`. Hooks are trusted workspace config in `default` and `auto` modes in a trusted workspace and are skipped in plan mode; an untrusted workspace skips hooks, setup commands, and MCP servers in every mode. Payloads carry redacted arguments and output.
 - **mcpServers**: stdio MCP servers whose tools join the registry as `mcp_<server>_<tool>` with a conservative write risk.
 - **sandbox**: `namespace` mode runs bash under bubblewrap (filesystem read-only except the workspace, network off unless `network: true`); `setup` commands run unsandboxed with network before the loop, the Codex-style install-then-lock-down pattern. When bubblewrap is unavailable the command runs with the software sandbox and the output says so.
@@ -177,7 +177,7 @@ workspaces/<session>/.forge/agents/reviewer.md
 description: Reviews diffs for correctness and style
 tools: read_file, grep, bash
 maxTurns: 6
-model: glm-4-flash
+model: glm-5.3-flash
 ---
 
 Review changed files for edge cases and error handling.
@@ -314,7 +314,7 @@ Playwright expects Chromium. If the bundled browser revision is unavailable, poi
 | `HARNESS_DATA`                                                                   | `./data`             | SQLite database and capped bash logs.                                                                                                                                                                       |
 | `HARNESS_DB`                                                                     | `./data/harness.db`  | SQLite path.                                                                                                                                                                                                |
 | `HARNESS_WORKSPACES`                                                             | `./workspaces`       | One subdirectory per session.                                                                                                                                                                               |
-| `HARNESS_MODELS`                                                                 | `glm-4-plus`         | Comma-separated model choices in the UI.                                                                                                                                                                    |
+| `HARNESS_MODELS`                                                                 | `gpt-6.2-sol`        | Comma-separated model choices in the UI.                                                                                                                                                                    |
 | `HARNESS_MODEL`                                                                  | first model          | Default model for new sessions.                                                                                                                                                                             |
 | `HARNESS_THINKING`                                                               | `disabled`           | Set to `enabled` to request extended thinking from providers that support it.                                                                                                                               |
 | `FORGE_SECRET_KEY`                                                               | generated            | Master secret for credential encryption.                                                                                                                                                                    |
@@ -323,7 +323,7 @@ Playwright expects Chromium. If the bundled browser revision is unavailable, poi
 | `FORGE_TRUST_PROXY`                                                              | off                  | Trust `X-Forwarded-*` headers: segments login budgets per client and honors forwarded host/proto for the same-origin check and OAuth redirect_uris. Keep off unless a reverse proxy overwrites the headers. |
 | `FORGE_OLLAMA_BASE_URL`                                                          | `127.0.0.1:11434/v1` | Ollama endpoint.                                                                                                                                                                                            |
 | `FORGE_CUSTOM_BASE_URL`                                                          | `127.0.0.1:8000/v1`  | Custom OpenAI-compatible endpoint.                                                                                                                                                                          |
-| `FORGE_CUSTOM_MODELS`                                                            | `gpt-4o-mini`        | Comma-separated models for the custom endpoint.                                                                                                                                                             |
+| `FORGE_CUSTOM_MODELS`                                                            | `qwen4`              | Comma-separated models for the custom endpoint.                                                                                                                                                             |
 | `FORGE_<ID>_BASE_URL`                                                            | -                    | Regional endpoint or proxy for any provider.                                                                                                                                                                |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, ... | -                    | Provider-specific environment fallbacks. See [docs/providers.md](./docs/providers.md).                                                                                                                      |
 

@@ -39,6 +39,13 @@ export interface ProviderPreset {
   authMethods: AuthMethod[];
   /** false for providers that work without credentials (local runtimes). */
   requiresAuth: boolean;
+  /**
+   * True when the endpoint expects streamed `reasoning_content` echoed back
+   * on assistant messages (DeepSeek and the GLM family require it after
+   * tool calls). Endpoints without it may reject the field outright, so
+   * captured reasoning stays unserialized there.
+   */
+  echoReasoningContent?: boolean;
   /** Present when the provider has a standard OAuth authorization-code flow. */
   oauth?: OAuthPreset;
 }

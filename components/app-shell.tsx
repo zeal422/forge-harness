@@ -32,8 +32,8 @@ export function AppShell() {
   const [ui, setUi] = useState<RunUiState>(INITIAL_RUN_UI);
   const uiMessagesRef = useRef(ui.messages);
   useEffect(() => void (uiMessagesRef.current = ui.messages), [ui.messages]);
-  const [providerId, setProviderId] = useState('zai');
-  const [model, setModel] = useState('glm-4-plus');
+  const [providerId, setProviderId] = useState('openai');
+  const [model, setModel] = useState('gpt-6.2-sol');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = sessionId ?? 'new';
   const draft = drafts[draftKey] ?? '';
@@ -400,6 +400,7 @@ export function AppShell() {
         onApprove: approve,
         onAnswer: answer,
         onSuggestion: setDraft,
+        workspacePath: effectiveWorkspace,
         onRewind: sessionId ? rewind : null,
         canRewind: ui.run.status !== 'running',
       }}
@@ -407,6 +408,7 @@ export function AppShell() {
         value: draft,
         onChange: setDraft,
         sessionId,
+        workspacePath: effectiveWorkspace,
         images: scoped.images,
         onImagesChange: scoped.setImages,
         restoreToSessionScope: scoped.restoreToSessionScope,
@@ -431,9 +433,7 @@ export function AppShell() {
         models,
         onModelChange: composerEdits.setModel,
         mode,
-        onModeChange: (next) => {
-          void composerEdits.changeMode(next);
-        },
+        onModeChange: (next) => void composerEdits.changeMode(next),
         contextInfo,
         permissionModes: config.permissionModes,
         messageBodyLimitBytes: config.messageBodyLimitBytes,

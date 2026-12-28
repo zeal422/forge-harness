@@ -112,12 +112,12 @@ describe('agent frontmatter parser', () => {
 
   it('parses dash lists and quoted strings', () => {
     const parsed = parseFrontmatter(
-      ['---', 'description:', '  - first', '  - second', 'model: "glm-4-plus"', '---', 'body'].join(
+      ['---', 'description:', '  - first', '  - second', 'model: "glm-5.4"', '---', 'body'].join(
         '\n',
       ),
     );
     expect(parsed!.fields.description).toEqual(['first', 'second']);
-    expect(parsed!.fields.model).toBe('glm-4-plus');
+    expect(parsed!.fields.model).toBe('glm-5.4');
   });
 
   it('rejects content without frontmatter markers', () => {
@@ -333,7 +333,7 @@ describe('custom agent runs in the loop', () => {
         description: 'd',
         instructions: '',
         tools: null,
-        model: 'glm-4-flash',
+        model: 'glm-5.3-flash',
         maxTurns: null,
         permissionMode: null,
         permissionRules: [],
@@ -353,7 +353,7 @@ describe('custom agent runs in the loop', () => {
       agents,
     });
     await runner({ description: 'd', prompt: 'p', agent: 'cheap' });
-    expect(llm.requests[0]!.model).toBe('glm-4-flash');
+    expect(llm.requests[0]!.model).toBe('glm-5.3-flash');
   });
 
   it('returns a helpful message for unknown agent names', async () => {
@@ -500,7 +500,7 @@ describe('agent loader field variants', () => {
   it('handles list-form model/maxTurns, bare definitions and empty model strings', () => {
     writeAgent(
       'kitchen.md',
-      '---\ndescription: kitchen sink\ntools:\n  - bash\n  - read_file\nmaxturns:\n  - 4\nmodel:\n  - "glm-4-flash"\n---\nbody',
+      '---\ndescription: kitchen sink\ntools:\n  - bash\n  - read_file\nmaxturns:\n  - 4\nmodel:\n  - "glm-5.3-flash"\n---\nbody',
     );
     writeAgent('bare.md', '---\ndescription: bare agent\n---\nbody');
     writeAgent('empty-model.md', '---\ndescription: no model\nmodel: ""\n---\nbody');
@@ -510,7 +510,7 @@ describe('agent loader field variants', () => {
     expect(kitchen).toMatchObject({
       tools: ['bash', 'read_file'],
       maxTurns: 4,
-      model: 'glm-4-flash',
+      model: 'glm-5.3-flash',
     });
     expect(agents.find((agent) => agent.name === 'bare')!.tools).toBeNull();
     expect(agents.find((agent) => agent.name === 'empty-model')!.model).toBeNull();

@@ -124,7 +124,8 @@ describe('resolve and test edge branches', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(
-        async () => new Response(JSON.stringify({ data: [{ id: 'gpt-4o' }] }), { status: 200 }),
+        async () =>
+          new Response(JSON.stringify({ data: [{ id: 'gpt-6.2-sol' }] }), { status: 200 }),
       ),
     );
     const result = await testProviderConnection(store, 'openai');

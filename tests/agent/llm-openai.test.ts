@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { OpenAICompatibleClient } from '@/lib/agent/llm';
+import { OpenAICompatibleClient, ZaiLLMClient } from '@/lib/agent/llm';
 import type { LLMChunk, LLMRequest } from '@/lib/agent/types';
 import { requireProviderPreset } from '@/lib/providers/registry';
-import { ToolCallAccumulators, readErrorMessage } from '@/lib/agent/llm/shared';
+import { ToolCallAccumulators, readErrorMessage, toProviderMessages } from '@/lib/agent/llm/shared';
 
 const preset = requireProviderPreset('deepseek');
 
@@ -20,7 +20,7 @@ function sseResponse(events: unknown[]): Response {
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-function makeRequest(model = 'deepseek-chat'): LLMRequest {
+function makeRequest(model = 'deepseek-flash'): LLMRequest {
   return {
     model,
     messages: [
@@ -54,7 +54,7 @@ describe('OpenAICompatibleClient', () => {
         messages: Array<{ role: string }>;
         tools: Array<{ type: string }>;
       };
-      expect(body.model).toBe('deepseek-chat');
+      expect(body.model).toBe('deepseek-flash');
       expect(body.stream).toBe(true);
       expect(body.messages.map((message) => message.role)).toEqual(['system', 'user']);
       expect(body.tools[0]!.type).toBe('function');
@@ -102,6 +102,76 @@ describe('OpenAICompatibleClient', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('captures streamed reasoning_content alongside a tool call and echoes it on the next request', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      if (bodies.length === 1) {
+        return sseResponse([
+          { choices: [{ delta: { reasoning_content: 'think ' } }] },
+          { choices: [{ delta: { reasoning_content: 'hard', content: 'working' } }] },
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call-1',
+                      function: { name: 'bash', arguments: '{"command":"ls"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ finish_reason: 'tool_calls', delta: {} }] },
+        ]);
+      }
+      return sseResponse([{ choices: [{ delta: { content: 'done' } }] }]);
+    });
+    const client = new OpenAICompatibleClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-test-key-123' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    expect(chunks.filter((chunk) => chunk.type === 'reasoning')).toEqual([
+      { type: 'reasoning', delta: 'think ' },
+      { type: 'reasoning', delta: 'hard' },
+    ]);
+    expect(chunks.filter((chunk) => chunk.type === 'text')).toEqual([
+      { type: 'text', delta: 'working' },
+    ]);
+    expect(chunks.find((chunk) => chunk.type === 'tool_call')).toMatchObject({
+      call: { id: 'call-1', name: 'bash', arguments: '{"command":"ls"}' },
+    });
+
+    // The follow-up request after the tool result carries reasoning_content
+    // on the assistant tool_calls message, and the generic client sends no
+    // thinking field of its own.
+    const followUp = makeRequest();
+    followUp.messages = [
+      { role: 'user', content: 'hello' },
+      {
+        role: 'assistant',
+        content: 'working',
+        reasoningContent: 'think hard',
+        toolCalls: [{ id: 'call-1', name: 'bash', arguments: '{"command":"ls"}' }],
+      },
+      { role: 'tool', toolCallId: 'call-1', name: 'bash', content: 'file.txt' },
+    ];
+    await collect(client, followUp);
+    const body = bodies[1]!;
+    expect(body).not.toHaveProperty('thinking');
+    const messages = body.messages as Array<Record<string, unknown>>;
+    expect(messages[1]).toMatchObject({ reasoning_content: 'think hard' });
+    expect(messages[1]!.tool_calls).toEqual([
+      { id: 'call-1', type: 'function', function: { name: 'bash', arguments: '{"command":"ls"}' } },
+    ]);
+    expect(messages[2]).toMatchObject({ role: 'tool', tool_call_id: 'call-1' });
+  });
+
   it('sends no Authorization header for credential-less providers', async () => {
     const ollama = requireProviderPreset('ollama');
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
@@ -113,7 +183,7 @@ describe('OpenAICompatibleClient', () => {
       { kind: 'none' },
       fetchMock as unknown as typeof fetch,
     );
-    const chunks = await collect(client, makeRequest('qwen3-coder'));
+    const chunks = await collect(client, makeRequest('qwen4'));
     expect(chunks[0]).toEqual({ type: 'text', delta: 'hi' });
     expect(chunks.at(-2)).toMatchObject({ type: 'usage', usage: { promptTokens: 5 } });
   });
@@ -217,6 +287,107 @@ describe('OpenAICompatibleClient', () => {
     );
     const chunks = await collect(client, makeRequest());
     expect(chunks[0]).toEqual({ type: 'text', delta: 'fine' });
+  });
+});
+
+describe('reasoning_content echo scoping', () => {
+  const historyWithReasoning: LLMRequest['messages'] = [
+    { role: 'user', content: 'hello' },
+    {
+      role: 'assistant',
+      content: 'working',
+      reasoningContent: 'deepseek thought',
+      toolCalls: [{ id: 'call-1', name: 'bash', arguments: '{"command":"ls"}' }],
+    },
+    { role: 'tool', toolCallId: 'call-1', name: 'bash', content: 'file.txt' },
+  ];
+
+  it('echoes reasoning_content only on presets that declared the capability', async () => {
+    const cases: Array<{ presetId: string; echoes: boolean }> = [
+      { presetId: 'deepseek', echoes: true },
+      { presetId: 'moonshot', echoes: true },
+      { presetId: 'zai', echoes: true },
+      { presetId: 'zhipu', echoes: true },
+      { presetId: 'fireworks', echoes: true },
+      { presetId: 'groq', echoes: false },
+      { presetId: 'custom', echoes: false },
+      { presetId: 'openai', echoes: false },
+      { presetId: 'openrouter', echoes: false },
+    ];
+    for (const { presetId, echoes } of cases) {
+      const presetForCase = requireProviderPreset(presetId);
+      let captured: Record<string, unknown> = {};
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+        captured = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return sseResponse([{ choices: [{ delta: { content: 'ok' } }] }]);
+      });
+      const client =
+        presetId === 'zai'
+          ? new ZaiLLMClient(presetForCase, { kind: 'none' }, fetchMock)
+          : new OpenAICompatibleClient(presetForCase, { kind: 'none' }, fetchMock);
+      for await (const _chunk of client.stream({
+        ...makeRequest(presetForCase.defaultModel),
+        messages: historyWithReasoning,
+      })) {
+        // Drain the stub stream; assertions read the captured body.
+      }
+      const messages = captured.messages as Array<Record<string, unknown>>;
+      const assistant = messages.find((message) => message.role === 'assistant')!;
+      expect(assistant.tool_calls).toHaveLength(1);
+      if (echoes) {
+        expect(assistant.reasoning_content).toBe('deepseek thought');
+      } else {
+        expect(assistant).not.toHaveProperty('reasoning_content');
+      }
+    }
+  });
+});
+
+describe('toProviderMessages reasoning-only assistant entries', () => {
+  it('omits a reasoning-only assistant when reasoning does not echo', () => {
+    const out = toProviderMessages([
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: '', reasoningContent: 'quiet thought' },
+      { role: 'user', content: 'next' },
+    ]);
+    expect(out.map((message) => message.role)).toEqual(['user', 'user']);
+  });
+
+  it('omits a reasoning-only assistant with an empty tool call list when not echoing', () => {
+    const out = toProviderMessages([
+      { role: 'assistant', content: '', reasoningContent: 'quiet thought', toolCalls: [] },
+    ]);
+    expect(out).toEqual([]);
+  });
+
+  it('keeps the reasoning-only assistant when reasoning echoes', () => {
+    const out = toProviderMessages(
+      [{ role: 'assistant', content: '', reasoningContent: 'quiet thought' }],
+      { echoReasoningContent: true },
+    );
+    expect(out).toEqual([{ role: 'assistant', content: '', reasoning_content: 'quiet thought' }]);
+  });
+
+  it('keeps an empty-content assistant that carries tool calls', () => {
+    const out = toProviderMessages([
+      {
+        role: 'assistant',
+        content: '',
+        reasoningContent: 'quiet thought',
+        toolCalls: [{ id: 'call-1', name: 'bash', arguments: '{"command":"ls"}' }],
+      },
+    ]);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.tool_calls).toHaveLength(1);
+    expect(out[0]).not.toHaveProperty('reasoning_content');
+  });
+
+  it('keeps normal assistants and empty user messages', () => {
+    const out = toProviderMessages([
+      { role: 'user', content: '' },
+      { role: 'assistant', content: 'done', reasoningContent: 'quiet thought' },
+    ]);
+    expect(out.map((message) => message.content)).toEqual(['', 'done']);
   });
 });
 

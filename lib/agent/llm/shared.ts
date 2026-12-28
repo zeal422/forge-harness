@@ -11,6 +11,8 @@ export interface ProviderImage {
 export interface ProviderMessage {
   role: string;
   content: string | Array<Record<string, unknown>>;
+  /** Echoed provider reasoning (DeepSeek requires it after tool calls). */
+  reasoning_content?: string;
   tool_call_id?: string;
   tool_calls?: Array<{
     id: string;
@@ -19,14 +21,24 @@ export interface ProviderMessage {
   }>;
 }
 
-export function toProviderMessages(messages: AgentMessage[]): ProviderMessage[] {
-  return messages.map((message) => {
+/**
+ * Maps history to Chat Completions messages. `reasoning_content` echoes
+ * only when the endpoint declared it expects the field; strict gateways
+ * reject unrecognized message fields, so the default is to omit it.
+ */
+export function toProviderMessages(
+  messages: AgentMessage[],
+  options: { echoReasoningContent?: boolean } = {},
+): ProviderMessage[] {
+  const out: ProviderMessage[] = [];
+  for (const message of messages) {
     if (message.role === 'tool') {
-      return {
+      out.push({
         role: 'tool',
         content: message.content,
         tool_call_id: message.toolCallId,
-      };
+      });
+      continue;
     }
     const images = message.role === 'user' ? (message.images ?? []) : [];
     const base: ProviderMessage = {
@@ -42,6 +54,9 @@ export function toProviderMessages(messages: AgentMessage[]): ProviderMessage[] 
             ]
           : message.content,
     };
+    if (options.echoReasoningContent && message.role === 'assistant' && message.reasoningContent) {
+      base.reasoning_content = message.reasoningContent;
+    }
     if (message.toolCalls && message.toolCalls.length > 0) {
       base.tool_calls = message.toolCalls.map((call) => ({
         id: call.id,
@@ -49,8 +64,19 @@ export function toProviderMessages(messages: AgentMessage[]): ProviderMessage[] 
         function: { name: call.name, arguments: call.arguments },
       }));
     }
-    return base;
-  });
+    // A reasoning-only assistant whose reasoning does not echo would send
+    // an empty message strict gateways reject; omit it instead.
+    if (
+      message.role === 'assistant' &&
+      message.content === '' &&
+      !message.toolCalls?.length &&
+      !base.reasoning_content
+    ) {
+      continue;
+    }
+    out.push(base);
+  }
+  return out;
 }
 
 export interface ToolAccumulator {
@@ -240,6 +266,7 @@ export function estimatePromptTokens(messages: AgentMessage[]): number {
 export interface ChatChunkChoice {
   delta?: {
     content?: string | null;
+    reasoning_content?: string | null;
     tool_calls?: Array<{
       index?: number;
       id?: string;

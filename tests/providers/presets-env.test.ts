@@ -16,15 +16,15 @@ afterEach(() => {
 describe('FORGE_CUSTOM_* presets', () => {
   it('uses FORGE_CUSTOM_MODELS for the custom preset when set', async () => {
     vi.resetModules();
-    process.env.FORGE_CUSTOM_MODELS = 'glm-4.7, qwen3-coder-plus ,,glm-4.6';
+    process.env.FORGE_CUSTOM_MODELS = 'glm-5.4, qwen4-35b-a3b ,,glm-5.4';
     const { PROVIDER_PRESETS } = await import('@/lib/providers/presets');
     const custom = PROVIDER_PRESETS.find((preset) => preset.id === 'custom');
     expect(custom?.models.map((entry) => entry.id)).toEqual([
-      'glm-4.7',
-      'qwen3-coder-plus',
-      'glm-4.6',
+      'glm-5.4',
+      'qwen4-35b-a3b',
+      'glm-5.4',
     ]);
-    expect(custom?.defaultModel).toBe('glm-4.7');
+    expect(custom?.defaultModel).toBe('glm-5.4');
   });
 
   it('falls back to the built-in model list when the env vars are unset', async () => {
@@ -33,7 +33,7 @@ describe('FORGE_CUSTOM_* presets', () => {
     delete process.env.FORGE_CUSTOM_BASE_URL;
     const { PROVIDER_PRESETS } = await import('@/lib/providers/presets');
     const custom = PROVIDER_PRESETS.find((preset) => preset.id === 'custom');
-    expect(custom?.models.map((entry) => entry.id)).toEqual(['gpt-4o-mini']);
+    expect(custom?.models.map((entry) => entry.id)).toEqual(['qwen4']);
     expect(custom?.baseUrl).toBe('http://127.0.0.1:8000/v1');
   });
 });

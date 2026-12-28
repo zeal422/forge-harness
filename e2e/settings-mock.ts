@@ -14,19 +14,10 @@ export interface MockSettingsState {
 
 export const MOCK_PROVIDERS = [
   {
-    id: 'zai',
-    label: 'Z.AI',
-    models: [{ id: 'glm-4-plus', label: 'GLM-4 Plus' }],
-    defaultModel: 'glm-4-plus',
-    authMethods: ['api-key'],
-    requiresAuth: true,
-    oauthAvailable: false,
-  },
-  {
     id: 'openai',
     label: 'OpenAI',
-    models: [{ id: 'gpt-4o-mini', label: 'GPT-4o Mini' }],
-    defaultModel: 'gpt-4o-mini',
+    models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }],
+    defaultModel: 'gpt-6.2-sol',
     authMethods: ['api-key'],
     requiresAuth: true,
     oauthAvailable: false,
@@ -35,10 +26,23 @@ export const MOCK_PROVIDERS = [
     id: 'anthropic',
     label: 'Anthropic',
     models: [
-      { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
-      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+      { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
     ],
-    defaultModel: 'claude-sonnet-4-5',
+    defaultModel: 'claude-sonnet-5-6',
+    authMethods: ['api-key'],
+    requiresAuth: true,
+    oauthAvailable: false,
+  },
+  {
+    id: 'zai',
+    label: 'Z.AI',
+    models: [
+      { id: 'glm-5.4', label: 'GLM-5.4' },
+      { id: 'glm-5.3', label: 'GLM-5.3' },
+      { id: 'glm-5.3-flash', label: 'GLM-5.3 Flash' },
+    ],
+    defaultModel: 'glm-5.4',
     authMethods: ['api-key'],
     requiresAuth: true,
     oauthAvailable: false,
@@ -69,8 +73,8 @@ export async function mockSettingsServer(
   } = {},
 ): Promise<MockSettingsState> {
   const state: MockSettingsState = {
-    providerId: 'zai',
-    model: 'glm-4-plus',
+    providerId: 'openai',
+    model: 'gpt-6.2-sol',
     mode: 'default',
     savedCredential: false,
     patches: [],
@@ -96,7 +100,7 @@ export async function mockSettingsServer(
     id: 'source-1',
     title: options.sourceTitle ?? 'Source session',
     status: 'idle',
-    model: 'gpt-4o-mini',
+    model: 'gpt-6.2-sol',
     providerId: 'openai',
     permissionMode: 'auto',
     projectId: null,
@@ -131,12 +135,12 @@ export async function mockSettingsServer(
       if (method === 'PATCH') {
         state.patches.push(body);
         if (typeof body.defaultProviderId === 'string') state.providerId = body.defaultProviderId;
-        if (body.defaultProviderId === null) state.providerId = 'zai';
+        if (body.defaultProviderId === null) state.providerId = MOCK_PROVIDERS[0]!.id;
         if (typeof body.defaultModel === 'string') state.model = body.defaultModel;
         if (body.defaultModel === null) {
           state.model =
             MOCK_PROVIDERS.find((provider) => provider.id === state.providerId)?.defaultModel ??
-            'glm-4-plus';
+            'gpt-6.2-sol';
         }
         if (typeof body.defaultPermissionMode === 'string') state.mode = body.defaultPermissionMode;
         if (body.defaultPermissionMode === null) state.mode = 'default';
@@ -219,8 +223,8 @@ export async function mockSettingsServer(
             label: 'DeepSeek',
             kind: 'openai-compatible',
             docsUrl: 'https://api-docs.deepseek.com/',
-            models: [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }],
-            defaultModel: 'deepseek-chat',
+            models: [{ id: 'deepseek-flash', label: 'DeepSeek Flash' }],
+            defaultModel: 'deepseek-flash',
             authMethods: ['api-key'],
             requiresAuth: true,
             oauthAvailable: false,
@@ -232,10 +236,10 @@ export async function mockSettingsServer(
             kind: 'anthropic',
             docsUrl: 'https://docs.anthropic.com',
             models: [
-              { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
-              { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+              { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
+              { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
             ],
-            defaultModel: 'claude-sonnet-4-5',
+            defaultModel: 'claude-sonnet-5-6',
             authMethods: ['api-key'],
             requiresAuth: true,
             oauthAvailable: false,
@@ -254,8 +258,8 @@ export async function mockSettingsServer(
             label: 'OpenAI',
             kind: 'openai-compatible',
             docsUrl: 'https://platform.openai.com/docs',
-            models: [{ id: 'gpt-4o-mini', label: 'GPT-4o Mini' }],
-            defaultModel: 'gpt-4o-mini',
+            models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }],
+            defaultModel: 'gpt-6.2-sol',
             authMethods: ['api-key'],
             requiresAuth: true,
             oauthAvailable: false,

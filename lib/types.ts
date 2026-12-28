@@ -92,6 +92,37 @@ export interface MessageImage {
   data: string;
 }
 
+/**
+ * One streamed Anthropic thinking block, kept verbatim for protocol replay:
+ * Anthropic requires thinking/redacted_thinking blocks back in their
+ * original position when tool results follow, and any edit to the thinking
+ * text invalidates its signature. `afterBlocks` counts the preceding
+ * text/tool_use blocks in the streamed turn.
+ */
+export type ThinkingBlockRecord =
+  | {
+      type: 'thinking';
+      thinking: string;
+      signature: string;
+      afterBlocks: number;
+      /** Internal only: hash of the request prefix that produced this block. */
+      prefixHash?: string;
+    }
+  | {
+      type: 'redacted_thinking';
+      data: string;
+      afterBlocks: number;
+      /** Internal only: hash of the request prefix that produced this block. */
+      prefixHash?: string;
+    };
+
+/**
+ * One completed OpenAI Responses output item (reasoning, function_call, or
+ * message), kept verbatim so later stateless requests can replay it ahead
+ * of its function_call_output. Opaque provider state; never client-facing.
+ */
+export type ResponsesOutputItemRecord = Record<string, unknown>;
+
 export interface MessageMeta {
   usage?: TokenUsage;
   durationMs?: number;
@@ -99,6 +130,16 @@ export interface MessageMeta {
   model?: string;
   /** Images attached to a user message (vision input). */
   images?: MessageImage[];
+  /**
+   * Redacted provider reasoning text persisted for protocol replay (for
+   * example DeepSeek `reasoning_content` after a tool call). Server-side
+   * history rebuilds restore it; client serializations strip it.
+   */
+  reasoningContent?: string;
+  /** Anthropic thinking blocks persisted verbatim (signed); server-side replay only. */
+  thinkingBlocks?: ThinkingBlockRecord[];
+  /** Completed Responses output items persisted verbatim; server-side replay only. */
+  responsesOutput?: ResponsesOutputItemRecord[];
 }
 
 export interface ChatMessage {

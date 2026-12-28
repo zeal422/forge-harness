@@ -105,7 +105,7 @@ test('renders a streamed agent run', async ({ page }) => {
       type: 'run_started',
       runId: 'run-1',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'auto',
     },
     { type: 'turn_started', turn: 1, maxTurns: 40 },
@@ -159,7 +159,7 @@ test('transcript and composer span the full center pane at wide widths', async (
       type: 'run_started',
       runId: 'run-1',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'auto',
     },
     { type: 'turn_started', turn: 1, maxTurns: 40 },
@@ -267,7 +267,7 @@ test('renders tool cards with diffs', async ({ page }) => {
       type: 'run_started',
       runId: 'run-2',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'default',
     },
     { type: 'turn_started', turn: 1, maxTurns: 40 },
@@ -358,7 +358,7 @@ test('collects user answers for questions', async ({ page }) => {
       type: 'run_started',
       runId: 'run-3',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'auto',
     },
     { type: 'assistant_start', messageId, turn: 1 },
@@ -442,7 +442,7 @@ test('shows the todo list from todo_update events', async ({ page }) => {
       type: 'run_started',
       runId: 'run-4',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'auto',
     },
     { type: 'assistant_start', messageId, turn: 1 },
@@ -505,7 +505,7 @@ test('aborts a run from the composer', async ({ page }) => {
       type: 'run_started',
       runId: 'run-5',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'auto',
     },
     { type: 'turn_started', turn: 1, maxTurns: 40 },
@@ -595,7 +595,7 @@ test('deletes sessions after confirmation', async ({ page }) => {
       ...session,
       title: 'Doomed session',
       status: 'idle',
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       providerId: 'zai',
       permissionMode: 'default',
       messageCount: 0,
@@ -659,8 +659,8 @@ test('opens Settings providers with the preset catalog', async ({ page }) => {
             label: 'Z.AI',
             kind: 'openai-compatible',
             docsUrl: 'https://docs.z.ai/',
-            models: [{ id: 'glm-4-plus', label: 'GLM-4 Plus' }],
-            defaultModel: 'glm-4-plus',
+            models: [{ id: 'glm-5.4', label: 'GLM-5.4' }],
+            defaultModel: 'glm-5.4',
             authMethods: ['api-key'],
             requiresAuth: true,
             oauthAvailable: false,
@@ -679,8 +679,8 @@ test('opens Settings providers with the preset catalog', async ({ page }) => {
             label: 'DeepSeek',
             kind: 'openai-compatible',
             docsUrl: 'https://api-docs.deepseek.com/',
-            models: [{ id: 'deepseek-chat', label: 'DeepSeek Chat' }],
-            defaultModel: 'deepseek-chat',
+            models: [{ id: 'deepseek-flash', label: 'DeepSeek Flash' }],
+            defaultModel: 'deepseek-flash',
             authMethods: ['api-key'],
             requiresAuth: true,
             oauthAvailable: false,
@@ -722,9 +722,9 @@ test('uses the accent colour for dropdown selections', async ({ page }) => {
   await page.locator('button[aria-label$="Provider"]:visible').click();
   await page.getByRole('option', { name: 'DeepSeek' }).click();
   await page.locator('button[aria-label$="Model"]').click();
-  await page.getByRole('option', { name: 'DeepSeek Chat' }).click();
+  await page.getByRole('option', { name: 'DeepSeek Flash' }).click();
   await page.locator('button[aria-label$="Model"]').click();
-  const selected = page.getByRole('option', { name: 'DeepSeek Chat', selected: true });
+  const selected = page.getByRole('option', { name: 'DeepSeek Flash', selected: true });
   await expect(selected).toBeVisible();
   // The accent lime #c6f24e renders as rgb(198, 242, 78). toHaveCSS retries
   // until the paint lands; a one-shot getComputedStyle read raced the render
@@ -772,7 +772,7 @@ test('a stream lost after run_started rejoins the live run instead of freezing i
       type: 'run_started',
       runId: 'run-1',
       sessionId: session.id,
-      model: 'glm-4-plus',
+      model: 'glm-5.4',
       permissionMode: 'auto',
     },
     { type: 'error', message: 'stream lost', fatal: true },

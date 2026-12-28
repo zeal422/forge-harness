@@ -33,7 +33,7 @@ function emptyBodyResponse(): Response {
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-function requestWith(messages: AgentMessage[], model = 'deepseek-chat'): LLMRequest {
+function requestWith(messages: AgentMessage[], model = 'deepseek-flash'): LLMRequest {
   return {
     model,
     messages,
@@ -116,7 +116,7 @@ describe('llm fallback branches', () => {
           },
           { role: 'tool', toolCallId: 'c1', name: 'bash', content: 'done' },
         ],
-        'claude-sonnet-4-5',
+        'claude-sonnet-5-6',
       );
       const chunks = await collect(client, request);
       expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'tool_calls' });
@@ -151,7 +151,7 @@ describe('llm fallback branches', () => {
           { role: 'user', content: 'one' },
           { role: 'user', content: 'two' },
         ],
-        'claude-sonnet-4-5',
+        'claude-sonnet-5-6',
       ),
     );
     expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'end_turn' });
@@ -179,7 +179,7 @@ describe('llm fallback branches', () => {
           { role: 'user', content: 'go' },
           { role: 'tool', content: 'result without id' },
         ],
-        'claude-sonnet-4-5',
+        'claude-sonnet-5-6',
       ),
     );
     const call = chunks.find((chunk) => chunk.type === 'tool_call') as {
@@ -197,7 +197,7 @@ describe('llm fallback branches', () => {
       { kind: 'api-key', apiKey: 'sk-ant-x-123' },
       fetchMock,
     );
-    await expect(collect(client, requestWith(userOnly, 'claude-sonnet-4-5'))).rejects.toThrow(
+    await expect(collect(client, requestWith(userOnly, 'claude-sonnet-5-6'))).rejects.toThrow(
       /Anthropic stream error/,
     );
   });
@@ -216,7 +216,7 @@ describe('llm fallback branches', () => {
       { kind: 'api-key', apiKey: 'sk-ant-x-123' },
       fetchMock,
     );
-    const chunks = await collect(client, requestWith(userOnly, 'claude-sonnet-4-5'));
+    const chunks = await collect(client, requestWith(userOnly, 'claude-sonnet-5-6'));
     expect(chunks.find((chunk) => chunk.type === 'tool_call')).toMatchObject({
       call: { id: 'idx', arguments: '{}' },
     });
@@ -232,7 +232,7 @@ describe('llm fallback branches', () => {
       fetchMock,
     );
     await expect(
-      collect(anthropicClient, requestWith(userOnly, 'claude-sonnet-4-5')),
+      collect(anthropicClient, requestWith(userOnly, 'claude-sonnet-5-6')),
     ).rejects.toThrow(/socket exploded/);
   });
 
@@ -254,7 +254,7 @@ describe('llm fallback branches', () => {
       );
     });
     const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
-    const chunks = await collect(client, requestWith(userOnly, 'glm-4-plus'));
+    const chunks = await collect(client, requestWith(userOnly, 'glm-5.4'));
     expect(chunks[0]).toEqual({ type: 'text', delta: 'ok' });
     expect(bodies[0]!.thinking).toEqual({ type: 'enabled' });
     vi.unstubAllEnvs();
@@ -279,7 +279,7 @@ describe('llm fallback branches', () => {
       );
     });
     const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
-    const chunks = await collect(client, requestWith(userOnly, 'glm-4-plus'));
+    const chunks = await collect(client, requestWith(userOnly, 'glm-5.4'));
     expect(chunks.find((chunk) => chunk.type === 'tool_call')).toMatchObject({
       call: { name: 'bash', arguments: '{}' },
     });
@@ -345,7 +345,7 @@ describe('extra llm fallbacks', () => {
       );
     });
     const client = new ZaiLLMClient(zai, { kind: 'api-key', apiKey: 'test-key' }, fetchImpl);
-    const chunks = await collect(client, requestWith(userOnly, 'glm-4-plus'));
+    const chunks = await collect(client, requestWith(userOnly, 'glm-5.4'));
     expect(chunks.find((chunk) => chunk.type === 'tool_call')).toMatchObject({
       call: { id: 'z2', name: 'unknown', arguments: '{}' },
     });

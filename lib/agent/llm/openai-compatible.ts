@@ -17,9 +17,9 @@ import {
 /** Streaming client for every OpenAI-compatible endpoint (DeepSeek, OpenRouter, Groq, Ollama, ...). */
 export class OpenAICompatibleClient implements LLMClient {
   constructor(
-    private preset: ProviderPreset,
-    private auth: ProviderAuth,
-    private fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = fetch,
+    protected preset: ProviderPreset,
+    protected auth: ProviderAuth,
+    protected fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = fetch,
   ) {}
 
   /** Request body for one attempt; subclasses add endpoint-specific fields. */
@@ -30,7 +30,9 @@ export class OpenAICompatibleClient implements LLMClient {
   ): Record<string, unknown> {
     const body: Record<string, unknown> = {
       model: request.model,
-      messages: toProviderMessages(messages),
+      messages: toProviderMessages(messages, {
+        echoReasoningContent: this.preset.echoReasoningContent === true,
+      }),
       tools: request.tools,
       stream: true,
     };
@@ -100,6 +102,10 @@ export class OpenAICompatibleClient implements LLMClient {
             throw new Error(message || 'The model endpoint returned an error.');
           }
           const choice = chunk.choices?.[0];
+          if (choice?.delta?.reasoning_content) {
+            yielded = true;
+            yield { type: 'reasoning', delta: choice.delta.reasoning_content };
+          }
           if (choice?.delta?.content) {
             yielded = true;
             textChars += choice.delta.content.length;

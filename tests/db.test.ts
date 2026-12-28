@@ -20,7 +20,7 @@ afterEach(() => {
 
 describe('HarnessStore', () => {
   it('creates, updates and deletes sessions', () => {
-    const session = store.createSession({ title: 'First', model: 'glm-4-plus' });
+    const session = store.createSession({ title: 'First', model: 'glm-5.4' });
     expect(session.title).toBe('First');
     expect(session.messages).toEqual([]);
 

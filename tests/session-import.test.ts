@@ -24,13 +24,13 @@ describe('session export and import round-trip', () => {
     const store = getStore();
     const source = store.createSession({
       title: 'Round trip source',
-      model: 'glm-4.6',
+      model: 'glm-5.4',
       permissionMode: 'plan',
       systemPrompt: 'Keep answers short.',
     });
     store.appendMessage(source.id, 'user', 'Add a health endpoint.');
     const reply = store.appendMessage(source.id, 'assistant', 'Adding it now.', {
-      model: 'glm-4.6',
+      model: 'glm-5.4',
       usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
     });
     const call = store.addToolCall({
@@ -69,7 +69,7 @@ describe('session export and import round-trip', () => {
     // Same conversation, new identity.
     expect(restored.id).not.toBe(source.id);
     expect(restored.title).toBe('Round trip source');
-    expect(restored.model).toBe('glm-4.6');
+    expect(restored.model).toBe('glm-5.4');
     expect(restored.permissionMode).toBe('plan');
     expect(restored.systemPrompt).toBe('Keep answers short.');
     expect(restored.messages.map((message) => message.role)).toEqual(['user', 'assistant']);
@@ -108,7 +108,7 @@ describe('session export and import round-trip', () => {
       importRequest({
         format: 'forge-session',
         version: 1,
-        session: { title: 'In-flight import', model: 'glm-4.6', providerId: 'zai' },
+        session: { title: 'In-flight import', model: 'glm-5.4', providerId: 'zai' },
         messages: [
           { role: 'user', content: 'run the tools' },
           {
@@ -330,7 +330,7 @@ describe('import deployment body limits and metadata slices', () => {
     };
     expect(hostedBody.session.model).toHaveLength(120);
     // The sliced provider id names no preset, so it falls back to the default.
-    expect(hostedBody.session.providerId).toBe('zai');
+    expect(hostedBody.session.providerId).toBe('openai');
     expect(hostedBody.session.systemPrompt).toHaveLength(20_000);
 
     setEnv({ VERCEL: undefined, VERCEL_ENV: undefined });
@@ -340,7 +340,7 @@ describe('import deployment body limits and metadata slices', () => {
       session: { model: string; providerId: string; systemPrompt: string | null };
     };
     expect(localBody.session.model).toHaveLength(120);
-    expect(localBody.session.providerId).toBe('zai');
+    expect(localBody.session.providerId).toBe('openai');
     expect(localBody.session.systemPrompt).toHaveLength(20_000);
   });
 
@@ -354,7 +354,7 @@ describe('import deployment body limits and metadata slices', () => {
     const res = await importSession(importRequest(payload));
     expect(res.status).toBe(201);
     const body = (await res.json()) as { session: { providerId: string } };
-    expect(body.session.providerId).toBe('zai');
+    expect(body.session.providerId).toBe('openai');
   });
 
   it('rejects over-cap content, result, data, and todo fields with 413 and writes nothing', async () => {

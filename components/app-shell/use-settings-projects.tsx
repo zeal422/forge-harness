@@ -349,12 +349,15 @@ export function useSettingsProjects({
       session.workspacePath ??
       `${config?.workspaceRoot ?? ''}/${session.id}`)
     : (config?.workspaceRoot ?? '');
+  // The folder leads the subtitle so it survives narrow-header truncation:
+  // a scratch session's path is its managed folder, and the no-session
+  // composer works in the workspaces root.
   const headerSubtitle = session
-    ? `${session.providerId} · ${session.model} · ${session.permissionMode} mode · ${session.messageCount} messages` +
-      (activeProject ? ` · ${activeProject.name} · ${effectiveWorkspace}` : '')
+    ? (activeProject ? `${activeProject.name} · ` : '') +
+      `${effectiveWorkspace} · ${session.providerId} · ${session.model} · ${session.permissionMode} mode`
     : sessionLoadError
-      ? 'Failed to load session'
-      : 'No session selected';
+      ? `Workspace: ${effectiveWorkspace} · Failed to load session`
+      : `Workspace: ${effectiveWorkspace} · No session selected`;
 
   const overlays = (
     <>

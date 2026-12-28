@@ -35,7 +35,7 @@ A project can define specialized subagents in `.forge/agents/<name>.md`, Markdow
 description: Reviews diffs for correctness and style
 tools: read_file, grep, bash
 maxTurns: 6
-model: glm-4-flash # optional cheaper model for this agent
+model: glm-5.3-flash # optional cheaper model for this agent
 ---
 
 Review changed files for edge cases, error handling and test coverage.

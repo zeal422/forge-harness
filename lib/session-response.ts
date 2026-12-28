@@ -168,6 +168,9 @@ export function sessionWrapperOverheadBytes(
  * incomplete-tail guard; ordinary user/system bodies only standard
  * redaction. Stored rows are never mutated by read copies, and the
  * ordinary `read_file` exemption stays inside `redactStoredToolCall`.
+ * Provider replay state in `meta.reasoningContent`, `meta.thinkingBlocks`,
+ * and `meta.responsesOutput` is stripped outright: it exists only for
+ * server-side protocol replay, never for clients.
  * Unchanged messages keep their object identity.
  */
 export function redactedSessionCopy(
@@ -191,10 +194,20 @@ export function redactedSessionCopy(
           : redactText(message.content, { secrets });
       const redactedError =
         message.meta.error === undefined ? undefined : redactText(message.meta.error, { secrets });
-      const meta =
+      let meta =
         redactedError !== undefined && redactedError !== message.meta.error
           ? { ...message.meta, error: redactedError }
           : message.meta;
+      if (
+        meta.reasoningContent !== undefined ||
+        meta.thinkingBlocks !== undefined ||
+        meta.responsesOutput !== undefined
+      ) {
+        meta = { ...meta };
+        delete meta.reasoningContent;
+        delete meta.thinkingBlocks;
+        delete meta.responsesOutput;
+      }
       const toolCalls = message.toolCalls.map((call) => redactStoredToolCall(call, secrets));
       return content === message.content &&
         meta === message.meta &&

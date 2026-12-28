@@ -1,19 +1,31 @@
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import type { MessageMeta, TodoItem, TokenUsage } from '../types';
+import type { MessageMeta, TodoItem } from '../types';
 import {
   compactHistory,
   createSummarizer,
   DEFAULT_MAX_HISTORY_CHARS,
   type Summarizer,
 } from './compaction';
-import type { AgentMessage, ProviderToolCall } from './types';
+import type { AgentMessage } from './types';
 import { estimateCostUsd } from '../pricing';
 import { captureSnapshotState, diffSnapshot, type SnapshotCapture } from './snapshots';
 import { effectiveHooks, fireRunEndHooks } from './hooks';
 import { collectGitInfo, collectProjectInstructions } from './prompts';
 import { getToolsForRun, mergeTools, toProviderTools, toolIndexForPrompt } from '../tools/registry';
-import { historyFromMessages, safeEmit } from './history';
+import {
+  accumulateChunk,
+  addUsage,
+  dropSecretThinkingBlocks,
+  historyFromMessages,
+  newTurnAccumulator,
+  persistPartialTurn,
+  redactResponsesOutput,
+  redactedStreamCopy,
+  replayStateFields,
+  safeEmit,
+  zeroUsage,
+} from './history';
 import {
   buildPromptMessage,
   collectTurnInputs,
@@ -29,17 +41,6 @@ import type { HarnessStore } from '../db';
 
 export type { RunDeps, RunResult } from './run-types';
 export { historyFromMessages } from './history';
-
-function zeroUsage(): TokenUsage {
-  return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
-}
-
-function addUsage(total: TokenUsage, usage: TokenUsage | undefined): void {
-  if (!usage) return;
-  total.promptTokens += usage.promptTokens;
-  total.completionTokens += usage.completionTokens;
-  total.totalTokens = total.promptTokens + total.completionTokens;
-}
 
 function requireStore(deps: RunDeps): HarnessStore {
   if (!deps.store) throw new Error('persist requires store');
@@ -186,9 +187,19 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
       safeEmit(deps.emit, { type: 'turn_started', turn, maxTurns });
       safeEmit(deps.emit, { type: 'assistant_start', messageId, turn });
 
-      let text = '';
-      let turnUsage: TokenUsage | undefined;
-      const toolCalls: ProviderToolCall[] = [];
+      const acc = newTurnAccumulator();
+      const persistPartial = (force: boolean) =>
+        persistPartialTurn({
+          store: persist ? requireStore(deps) : undefined,
+          emit: deps.emit,
+          messageId,
+          acc,
+          model: deps.model,
+          deps,
+          observed: observedSecrets,
+          force,
+          durationMs: Math.round(performance.now() - turnStartedAt),
+        });
 
       try {
         for await (const chunk of deps.llm.stream({
@@ -197,64 +208,43 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           tools: providerTools,
           signal: deps.signal,
         })) {
-          if (chunk.type === 'text') {
-            // Buffered to turn end: per-chunk redaction misses split secrets.
-            text += chunk.delta;
-          } else if (chunk.type === 'tool_call') {
-            toolCalls.push(chunk.call);
-          } else if (chunk.type === 'usage') {
-            turnUsage = chunk.usage;
-          }
+          accumulateChunk(acc, chunk);
         }
       } catch (error) {
         if (deps.signal.aborted) {
           status = 'aborted';
-          const abortSecrets = resolveRunSecrets(
-            deps,
-            toolCalls.length > 0 || text.length > 0,
-            observedSecrets,
-          );
-          const redactedPartial = redactIncompleteCredentialTail(
-            redactText(text, { secrets: abortSecrets }),
-            abortSecrets,
-          );
-          if (redactedPartial) {
-            safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedPartial });
-          }
-          if (persist) {
-            requireStore(deps).updateMessage(messageId, {
-              content: redactedPartial,
-              meta: {
-                model: deps.model,
-                durationMs: Math.round(performance.now() - turnStartedAt),
-              },
-            });
-          }
+          // Force a fresh read: a thinking-only partial must not miss a
+          // secret the cached getter has not observed yet.
+          persistPartial(true);
           break;
         }
+        // Persist partial accumulator state before rethrowing; the outer
+        // catch attaches the error without erasing it.
+        persistPartial(true);
         throw error;
       }
 
       const turnDuration = Math.round(performance.now() - turnStartedAt);
-      addUsage(usage, turnUsage);
-      if (turnUsage) {
-        costUsd += estimateCostUsd(deps.providerId ?? '', deps.model, turnUsage);
-        safeEmit(deps.emit, { type: 'usage', usage: turnUsage, cumulative: usage });
+      addUsage(usage, acc.turnUsage);
+      if (acc.turnUsage) {
+        costUsd += estimateCostUsd(deps.providerId ?? '', deps.model, acc.turnUsage);
+        safeEmit(deps.emit, { type: 'usage', usage: acc.turnUsage, cumulative: usage });
       }
-      const normalizedCalls = toolCalls.map((call, index) => ({
+      const normalizedCalls = acc.toolCalls.map((call, index) => ({
         id: call.id || `call_${runId}_${index}`,
         name: call.name,
         arguments: call.arguments,
       }));
-      // Outward copies (delta, persisted, assistant_end, finalText) are
-      // redacted; history keeps the original. Force refresh only when this
-      // turn carries arguments or text; empty turns keep the cached path.
-      const needsFreshSecrets = normalizedCalls.length > 0 || text.length > 0;
+      // Outward copies redact; history keeps originals (reasoning included, never emitted).
+      const needsFreshSecrets =
+        normalizedCalls.length > 0 ||
+        acc.text.length > 0 ||
+        acc.reasoning.length > 0 ||
+        acc.thinkingBlocks.length > 0 ||
+        acc.responsesOutput.length > 0;
       const runSecrets = resolveRunSecrets(deps, needsFreshSecrets, observedSecrets);
-      const redactedText = redactIncompleteCredentialTail(
-        redactText(text, { secrets: runSecrets }),
-        runSecrets,
-      );
+      const safeThinkingBlocks = dropSecretThinkingBlocks(acc.thinkingBlocks, runSecrets);
+      const redactedText = redactedStreamCopy(acc.text, runSecrets);
       if (redactedText) {
         safeEmit(deps.emit, { type: 'text_delta', messageId, delta: redactedText });
       }
@@ -264,7 +254,15 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           meta: {
             model: deps.model,
             durationMs: turnDuration,
-            usage: turnUsage,
+            usage: acc.turnUsage,
+            ...(acc.reasoning
+              ? { reasoningContent: redactedStreamCopy(acc.reasoning, runSecrets) }
+              : {}),
+            ...replayStateFields({
+              ...acc,
+              thinkingBlocks: safeThinkingBlocks,
+              responsesOutput: redactResponsesOutput(acc.responsesOutput, runSecrets),
+            }),
           },
         });
       }
@@ -276,12 +274,14 @@ export async function runAgentLoop(deps: RunDeps): Promise<RunResult> {
           ...call,
           arguments: redactArgumentsString(call.arguments, runSecrets),
         })),
-        usage: turnUsage,
+        usage: acc.turnUsage,
       });
 
       history.push({
         role: 'assistant',
-        content: text,
+        content: acc.text,
+        ...(acc.reasoning ? { reasoningContent: acc.reasoning } : {}),
+        ...replayStateFields({ ...acc, thinkingBlocks: safeThinkingBlocks }),
         ...(normalizedCalls.length > 0 ? { toolCalls: normalizedCalls } : {}),
       });
 

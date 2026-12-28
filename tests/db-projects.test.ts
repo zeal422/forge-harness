@@ -96,10 +96,11 @@ describe('app settings repository', () => {
     });
     const updated = store.updateAppSettings({
       defaultProviderId: 'anthropic',
-      defaultModel: 'claude-sonnet-4-5',
+      defaultModel: 'claude-sonnet-5-6',
       defaultPermissionMode: 'plan',
     });
     expect(updated.defaultProviderId).toBe('anthropic');
+    expect(updated.defaultModel).toBe('claude-sonnet-5-6');
     expect(updated.updatedAt).not.toBe('');
     const cleared = store.updateAppSettings({ defaultModel: null });
     expect(cleared.defaultModel).toBeNull();
@@ -112,6 +113,7 @@ describe('schema v6 migration', () => {
   it('upgrades a v3 database, preserving sessions as scratch', () => {
     const dbPath = path.join(dir, 'v3.db');
     const old = new DatabaseSync(dbPath);
+    // Legacy fixture: historical column defaults are the migration input.
     old.exec(`CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL,

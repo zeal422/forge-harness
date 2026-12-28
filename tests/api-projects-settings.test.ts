@@ -285,6 +285,35 @@ describe('settings routes', () => {
     expect(body.settings.defaultPermissionMode).toBe('default');
   });
 
+  it('falls back to the first configured provider when nothing is stored', async () => {
+    const envKeys = listProviderPresets().flatMap((preset) => preset.envKeys);
+    const savedKeys = envKeys.map((key) => [key, process.env[key]] as const);
+    for (const key of envKeys) delete process.env[key];
+    try {
+      // Anthropic has a stored credential, OpenAI only an env key. Preset
+      // order decides, so OpenAI (first) wins over the stored Anthropic.
+      getStore().setProviderCredential('anthropic', {
+        kind: 'api-key',
+        apiKey: 'sk-stored-anthropic-1',
+      });
+      process.env.OPENAI_API_KEY = 'sk-env-openai-123456';
+      const body = await (await getSettings()).json();
+      expect(body.settings.defaultProviderId).toBe('openai');
+      expect(body.settings.defaultModel).toBe('gpt-6.2-sol');
+      const config = await (await getConfig()).json();
+      expect(config.defaultProvider).toBe('openai');
+      expect(config.defaultModel).toBe('gpt-6.2-sol');
+    } finally {
+      // The per-file test database survives resetStoreForTests, so remove
+      // the stored credential before a later test reads configured defaults.
+      getStore().deleteProviderCredential('anthropic');
+      for (const [key, value] of savedKeys) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it('persists a valid provider and model pair and reflects it in config', async () => {
     const preset = listProviderPresets().find((item) => item.id === 'anthropic')!;
     const res = await patchSettingsBody({
@@ -306,7 +335,7 @@ describe('settings routes', () => {
       400,
     );
     expect(
-      (await patchSettingsBody({ defaultProviderId: 'anthropic', defaultModel: 'glm-4-plus' }))
+      (await patchSettingsBody({ defaultProviderId: 'anthropic', defaultModel: 'glm-5.3-flash' }))
         .status,
     ).toBe(400);
     expect((await patchSettingsBody({ secret: 'x' })).status).toBe(400);
@@ -315,7 +344,7 @@ describe('settings routes', () => {
   });
 
   it('clears the stored model when the provider switches without a model', async () => {
-    await patchSettingsBody({ defaultProviderId: 'openai', defaultModel: 'gpt-4o-mini' });
+    await patchSettingsBody({ defaultProviderId: 'openai', defaultModel: 'gpt-6.2-sol' });
     const res = await patchSettingsBody({ defaultProviderId: 'anthropic' });
     const body = await res.json();
     const preset = listProviderPresets().find((item) => item.id === 'anthropic')!;
@@ -324,19 +353,19 @@ describe('settings routes', () => {
 
   it('applies a model-only save made under the environment provider fallback', async () => {
     process.env.FORGE_DEFAULT_PROVIDER = 'anthropic';
-    const res = await patchSettingsBody({ defaultModel: 'claude-haiku-4-5' });
+    const res = await patchSettingsBody({ defaultModel: 'claude-haiku-5-5' });
     expect(res.status).toBe(200);
     const settings = await (await getSettings()).json();
     expect(settings.settings.defaultProviderId).toBe('anthropic');
-    expect(settings.settings.defaultModel).toBe('claude-haiku-4-5');
+    expect(settings.settings.defaultModel).toBe('claude-haiku-5-5');
     const config = await (await getConfig()).json();
     expect(config.defaultProvider).toBe('anthropic');
-    expect(config.defaultModel).toBe('claude-haiku-4-5');
+    expect(config.defaultModel).toBe('claude-haiku-5-5');
     const created = await (
       await createSession(jsonRequest('http://localhost/api/sessions', 'POST', {}))
     ).json();
     expect(created.session.providerId).toBe('anthropic');
-    expect(created.session.model).toBe('claude-haiku-4-5');
+    expect(created.session.model).toBe('claude-haiku-5-5');
   });
 
   it('reports hosted mode coercion in settings and config while preserving local modes', async () => {
@@ -373,7 +402,7 @@ describe('settings routes', () => {
 
     getStore().updateAppSettings({
       defaultProviderId: 'anthropic',
-      defaultModel: 'gpt-4o-mini',
+      defaultModel: 'gpt-6.2-sol',
     });
     const obsoleteModel = await patchSettingsBody({ defaultPermissionMode: 'auto' });
     expect(obsoleteModel.status).toBe(200);
@@ -387,27 +416,27 @@ describe('settings routes', () => {
     process.env.FORGE_DEFAULT_PROVIDER = 'anthropic';
     getStore().updateAppSettings({
       defaultProviderId: 'openai',
-      defaultModel: 'gpt-4o-mini',
+      defaultModel: 'gpt-6.2-sol',
     });
     const res = await patchSettingsBody({
       defaultProviderId: null,
-      defaultModel: 'claude-haiku-4-5',
+      defaultModel: 'claude-haiku-5-5',
     });
     expect(res.status).toBe(200);
     const settings = await (await getSettings()).json();
     expect(settings.settings.defaultProviderId).toBe('anthropic');
-    expect(settings.settings.defaultModel).toBe('claude-haiku-4-5');
+    expect(settings.settings.defaultModel).toBe('claude-haiku-5-5');
     const config = await (await getConfig()).json();
     expect(config.defaultProvider).toBe('anthropic');
-    expect(config.defaultModel).toBe('claude-haiku-4-5');
+    expect(config.defaultModel).toBe('claude-haiku-5-5');
 
     getStore().updateAppSettings({
       defaultProviderId: 'openai',
-      defaultModel: 'gpt-4o-mini',
+      defaultModel: 'gpt-6.2-sol',
     });
     const foreign = await patchSettingsBody({
       defaultProviderId: 'openai',
-      defaultModel: 'claude-haiku-4-5',
+      defaultModel: 'claude-haiku-5-5',
     });
     expect(foreign.status).toBe(400);
   });
@@ -418,34 +447,45 @@ describe('settings routes', () => {
       defaultProviderId: 'removed-provider',
       defaultModel: 'obsolete-model',
     });
-    const res = await patchSettingsBody({ defaultModel: 'claude-haiku-4-5' });
+    const res = await patchSettingsBody({ defaultModel: 'claude-haiku-5-5' });
     expect(res.status).toBe(200);
     const settings = await (await getSettings()).json();
     expect(settings.settings.defaultProviderId).toBe('anthropic');
-    expect(settings.settings.defaultModel).toBe('claude-haiku-4-5');
-    expect((await patchSettingsBody({ defaultModel: 'gpt-4o-mini' })).status).toBe(400);
+    expect(settings.settings.defaultModel).toBe('claude-haiku-5-5');
+    expect((await patchSettingsBody({ defaultModel: 'gpt-6.2-sol' })).status).toBe(400);
     expect((await patchSettingsBody({ defaultProviderId: 'nope' })).status).toBe(400);
 
-    // Without the environment fallback the catalog default applies.
+    // Without the environment fallback (and with no provider configured)
+    // the first catalog preset applies.
     delete process.env.FORGE_DEFAULT_PROVIDER;
-    const catalog = await patchSettingsBody({ defaultModel: 'glm-4-plus' });
-    expect(catalog.status).toBe(200);
-    const catalogSettings = await (await getSettings()).json();
-    expect(catalogSettings.settings.defaultProviderId).toBe('zai');
-    expect(catalogSettings.settings.defaultModel).toBe('glm-4-plus');
+    const envKeys = listProviderPresets().flatMap((preset) => preset.envKeys);
+    const savedKeys = envKeys.map((key) => [key, process.env[key]] as const);
+    for (const key of envKeys) delete process.env[key];
+    try {
+      const catalog = await patchSettingsBody({ defaultModel: 'gpt-6.2-sol' });
+      expect(catalog.status).toBe(200);
+      const catalogSettings = await (await getSettings()).json();
+      expect(catalogSettings.settings.defaultProviderId).toBe('openai');
+      expect(catalogSettings.settings.defaultModel).toBe('gpt-6.2-sol');
+    } finally {
+      for (const [key, value] of savedKeys) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it('clears the stored model when the provider is cleared to the environment fallback', async () => {
     process.env.FORGE_DEFAULT_PROVIDER = 'anthropic';
     getStore().updateAppSettings({
       defaultProviderId: 'openai',
-      defaultModel: 'gpt-4o-mini',
+      defaultModel: 'gpt-6.2-sol',
     });
     const res = await patchSettingsBody({ defaultProviderId: null });
     expect(res.status).toBe(200);
     const settings = await (await res.json()).settings;
     expect(settings.defaultProviderId).toBe('anthropic');
-    expect(settings.defaultModel).toBe('claude-sonnet-4-5');
+    expect(settings.defaultModel).toBe('claude-sonnet-5-6');
   });
 
   it('accepts a no-op provider repeat with an unchanged obsolete stored model', async () => {
@@ -457,10 +497,10 @@ describe('settings routes', () => {
     expect(res.status).toBe(200);
     const settings = await (await getSettings()).json();
     expect(settings.settings.defaultProviderId).toBe('anthropic');
-    expect(settings.settings.defaultModel).toBe('claude-sonnet-4-5');
+    expect(settings.settings.defaultModel).toBe('claude-sonnet-5-6');
     const config = await (await getConfig()).json();
     expect(config.defaultProvider).toBe('anthropic');
-    expect(config.defaultModel).toBe('claude-sonnet-4-5');
+    expect(config.defaultModel).toBe('claude-sonnet-5-6');
     expect(
       (await patchSettingsBody({ defaultProviderId: 'anthropic', defaultModel: 'no-such-model' }))
         .status,
@@ -480,27 +520,27 @@ describe('session creation with settings and projects', () => {
   it('applies stored defaults when fields are omitted, explicit fields win', async () => {
     await patchSettingsBody({
       defaultProviderId: 'anthropic',
-      defaultModel: 'claude-sonnet-4-5',
+      defaultModel: 'claude-sonnet-5-6',
       defaultPermissionMode: 'plan',
     });
     const created = await (
       await createSession(jsonRequest('http://localhost/api/sessions', 'POST', {}))
     ).json();
     expect(created.session.providerId).toBe('anthropic');
-    expect(created.session.model).toBe('claude-sonnet-4-5');
+    expect(created.session.model).toBe('claude-sonnet-5-6');
     expect(created.session.permissionMode).toBe('plan');
     const explicit = await (
       await createSession(
         jsonRequest('http://localhost/api/sessions', 'POST', {
           providerId: 'openai',
-          model: 'gpt-4o-mini',
+          model: 'gpt-6.2-sol',
           permissionMode: 'auto',
         }),
       )
     ).json();
     expect(explicit.session).toMatchObject({
       providerId: 'openai',
-      model: 'gpt-4o-mini',
+      model: 'gpt-6.2-sol',
       permissionMode: 'auto',
     });
   });

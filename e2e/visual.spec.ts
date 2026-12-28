@@ -22,6 +22,14 @@ test.describe('visual and accessibility coverage', () => {
       // would click into the void (the sidebar and the mobile-drawer trigger
       // do not exist yet).
       await page.getByPlaceholder('Describe a coding task').waitFor();
+      // The working folder is always named in the header subtitle: the
+      // workspaces root with no session, or the session's folder (project
+      // path or managed scratch path) once one is auto-selected.
+      const workspaceRoot = await page.evaluate(async () => {
+        const config = (await (await fetch('/api/config')).json()) as { workspaceRoot: string };
+        return config.workspaceRoot;
+      });
+      await expect(page.locator('header')).toContainText(/\/(tmp|home)\//);
       // Deterministic empty state: other workers leave sessions in the shared
       // database and the shell auto-selects the newest one, so start a fresh
       // session instead of screenshotting whatever transcript happens to be
@@ -63,6 +71,14 @@ test.describe('visual and accessibility coverage', () => {
       // The drawer closes only after creation is accepted; wait for it so
       // the single-aside assertion below does not race the close.
       await expect(page.locator('div.fixed.inset-0')).toHaveCount(0);
+      // Desktop lands typing focus in the composer, and the footer chip
+      // names the new session's folder under the workspaces root.
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? ''))
+        .toBe('composer-input');
+      if (viewport.width >= 640) {
+        await expect(page.locator(`span[title^="${workspaceRoot}"]`)).toBeVisible();
+      }
       // The Sessions sidebar must render real content: a blank or solid-fill
       // aside (the "pink bar" incident, where a Playwright mask leaking into an
       // evidence screenshot looked exactly like broken app chrome) has to
@@ -80,10 +96,34 @@ test.describe('visual and accessibility coverage', () => {
         await document.fonts.ready;
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       });
+      // Workspace paths carry the per-run e2e temp root and session id;
+      // pin them to a fixed spelling so the baseline is deterministic
+      // while the chips keep their real layout.
+      await page.evaluate((root) => {
+        const norm = (text: string) =>
+          text
+            .split(root)
+            .join('/tmp/forge-workspaces')
+            .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, 'session-id');
+        document.querySelectorAll('[title]').forEach((el) => {
+          const title = el.getAttribute('title') ?? '';
+          if (!title.includes(root)) return;
+          el.setAttribute('title', norm(title));
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          let node = walker.nextNode();
+          while (node) {
+            node.textContent = norm(node.textContent ?? '');
+            node = walker.nextNode();
+          }
+        });
+      }, workspaceRoot);
       // The Next dev build-activity pill overlays the footer while other
       // parallel workers trigger on-demand route compilation; wait for it
       // to clear so the capture is deterministic.
       await expect(page.getByText('Compiling', { exact: false })).toBeHidden({ timeout: 30_000 });
+      // Park the pointer off every hoverable element so suggestion-arrow
+      // hover paint cannot race the capture.
+      await page.mouse.move(5, 5);
       // Screenshot the main chat region, not the whole page: the sidebar's
       // session list and the right-hand workspace panel reflect whatever the
       // shared e2e database happens to contain, while the chat column with

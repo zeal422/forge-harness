@@ -37,9 +37,8 @@ function isFallbackCapability(capability: BirthtimeCapability | boolean): boolea
  * Proven by a disposable-file probe: statx birth stays fixed across a
  * metadata change (ctime advances); the libuv fallback tracks ctime. A
  * fresh genuine folder has birth == ctime, so only this probe tells them
- * apart. Verdicts cache by device (raw path when unstattable), bounding
- * growth and pinning `/proc/self/fd/<n>` spellings; failures stay
- * 'unknown' uncached so one unwritable folder cannot poison its device.
+ * apart. Verdicts cache by device, bounding growth and pinning
+ * `/proc/self/fd/<n>` spellings; failures stay 'unknown' uncached.
  */
 export function birthtimeCapability(dir: string): BirthtimeCapability {
   let cacheKey = `path:${dir}`;
@@ -78,9 +77,8 @@ export function birthtimeCapability(dir: string): BirthtimeCapability {
       after = fs.fstatSync(probeFd, { bigint: true });
     }
     if (expectedDev !== null && before.dev !== expectedDev) {
-      // The folder moved devices between the cache-key stat and the
-      // probe: this verdict describes another filesystem, so it must
-      // not be cached under the key device (cleanup still runs below).
+      // Moved devices between key stat and probe: another filesystem's
+      // verdict must not cache under this key (cleanup still runs).
       result = 'unknown';
     } else if (after.ctimeNs === before.ctimeNs) {
       // The metadata clock never moved: nothing was proven either way.
@@ -97,6 +95,17 @@ export function birthtimeCapability(dir: string): BirthtimeCapability {
     result = 'unknown';
   } finally {
     if (probeFd !== null) {
+      // A throw before identity capture must not strand the probe file:
+      // re-capture the descriptor identity here for the cleanup below.
+      if (probeDev === null || probeIno === null) {
+        try {
+          const stat = fs.fstatSync(probeFd, { bigint: true });
+          probeDev = stat.dev;
+          probeIno = stat.ino;
+        } catch {
+          // Identity unprovable: the probe file is left behind.
+        }
+      }
       try {
         fs.closeSync(probeFd);
       } catch {
@@ -138,10 +147,7 @@ export function stableBirthtimeNs(
   return isGenuineCapability(capability) && stat.birthtimeNs > 0n ? stat.birthtimeNs : null;
 }
 
-/**
- * Recorded birth time: enforced when genuine, ignored on confirmed
- * fallback, and rejects when capability is 'unknown'.
- */
+/** Recorded birth: enforced genuine, ignored on fallback, rejects unknown. */
 export function identityMatchesStat(
   identity: ScratchWorkspaceIdentity,
   stat: fs.BigIntStats,
@@ -176,10 +182,7 @@ export function captureScratchWorkspaceIdentity(
   }
 }
 
-/**
- * Recovers stranded `.forge-delete-*` claims: only lstat-proven real
- * directories matching the identity; anything else fails closed.
- */
+/** Recovers stranded claims: only lstat-proven matches; else fail closed. */
 export function recoverStrandedClaims(
   fdParent: number,
   identity: ScratchWorkspaceIdentity,
@@ -351,9 +354,8 @@ export function resolveWorkspaceForSession(
         // resolution can establish the identity from its resolved path.
       }
     } else if (existing && !existing.birthtimeNs && store.transitionScratchWorkspaceIdentity) {
-      // Legacy record without birth time: the dev/ino match above already
-      // verified this folder, so adopt its birth time for later checks
-      // without rebinding to any other folder.
+      // Legacy record: dev/ino already verified this folder, so adopt its
+      // birth time without rebinding to any other folder.
       try {
         const stat = fs.statSync(resolved, { bigint: true });
         const capability = birthtimeCapability(resolved);
@@ -412,10 +414,7 @@ export function isManagedWorkspaceReferenced(
   );
 }
 
-/**
- * Snapshot origin: managed path for unbound scratch rows, null for
- * project-owned ones (restore refused), never the current folder.
- */
+/** Snapshot origin: managed path for scratch, null for project rows. */
 export function snapshotBoundWorkspace(
   snapshotWorkspacePath: string | null,
   session: {

@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { HarnessStore } from '@/lib/db';
 import { createSessionRunSubagent } from '@/lib/agent/session-subagent';
+import { createSubagentRunner } from '@/lib/agent/subagent';
+import { ruleFromConfig } from '@/lib/agent/permissions';
 import { startSessionRun } from '@/lib/agent/session-runner';
 import type { AgentEvent, LLMChunk, LLMClient, LLMRequest } from '@/lib/agent/types';
 
@@ -78,6 +80,28 @@ class RoutingLLM implements LLMClient {
   }
 }
 
+/** First turn tries one write_file call, then answers done. */
+class WriterLLM implements LLMClient {
+  private calls = 0;
+
+  async *stream(_request: LLMRequest): AsyncGenerator<LLMChunk> {
+    if (this.calls++ === 0) {
+      yield {
+        type: 'tool_call',
+        call: {
+          id: 'w1',
+          name: 'write_file',
+          arguments: JSON.stringify({ path: 'x.md', content: 'hi' }),
+        },
+      } as const;
+    } else {
+      yield { type: 'text', delta: 'done' } as const;
+    }
+    yield { type: 'usage', usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+    yield { type: 'finish', reason: 'stop' } as const;
+  }
+}
+
 describe('createSessionRunSubagent defaults', () => {
   it('runs foreground and background subagents without an injected registry', async () => {
     const events: AgentEvent[] = [];
@@ -112,6 +136,135 @@ describe('createSessionRunSubagent defaults', () => {
     expect(logs.some((event) => event.toolCallInstanceId === 'inst-3')).toBe(true);
     expect(logs.some((event) => !('toolCallInstanceId' in event))).toBe(true);
     await backgroundTasks.waitAll(5_000);
+  });
+
+  it('treats omitted trust as untrusted in the direct subagent runner too', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-trust-direct-'));
+    try {
+      const approvals: unknown[] = [];
+      const hookFetch = vi.fn(async () => new Response('{}', { status: 200 }));
+      const runner = createSubagentRunner({
+        sessionId: 's1',
+        llm: new WriterLLM(),
+        model: 'test-model',
+        permissionMode: 'default',
+        workspace: dir,
+        dataDir: dir,
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestApproval: async (request) => {
+          approvals.push(request);
+          return { decision: 'deny' };
+        },
+        agents: [
+          {
+            name: 'writer',
+            description: 'writes',
+            instructions: '',
+            tools: null,
+            model: null,
+            maxTurns: null,
+            permissionMode: null,
+            permissionRules: [ruleFromConfig('write_file(x.md)', 'allow')!],
+            file: 'writer.md',
+          },
+        ],
+        hooks: { preToolUse: ['http://hook.test/pre'], postToolUse: [], runEnd: [] },
+        hookFetch,
+      });
+      await runner({ description: 'writer', prompt: 'write', agent: 'writer' });
+      // Untrusted by default: the agent allow rule does not apply (the
+      // write needs approval and is denied) and hooks never fire.
+      expect(approvals).toHaveLength(1);
+      expect(hookFetch).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(dir, 'x.md'))).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards no hooks in the direct runner when trust is omitted', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-trust-hooks-'));
+    try {
+      const hookFetch = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ decision: 'deny', reason: 'no writes' }), { status: 200 }),
+      );
+      const runner = createSubagentRunner({
+        sessionId: 's1',
+        llm: new WriterLLM(),
+        model: 'test-model',
+        permissionMode: 'auto',
+        workspace: dir,
+        dataDir: dir,
+        signal: new AbortController().signal,
+        emit: () => undefined,
+        requestApproval: async () => ({ decision: 'deny' }),
+        hooks: { preToolUse: ['http://hook.test/pre'], postToolUse: [], runEnd: [] },
+        hookFetch,
+      });
+      await runner({ description: 'writer', prompt: 'write' });
+      expect(hookFetch).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(dir, 'x.md'))).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function runWriter(
+    trusted: boolean | undefined,
+    dir: string,
+  ): Promise<{ hookFetch: ReturnType<typeof vi.fn>; workspace: string }> {
+    const workspace = path.join(dir, 'ws');
+    fs.mkdirSync(workspace, { recursive: true });
+    const hookFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ decision: 'deny', reason: 'no writes' }), { status: 200 }),
+    );
+    const { runSubagent } = createSessionRunSubagent({
+      sessionId: 's1',
+      llm: new WriterLLM(),
+      model: 'test-model',
+      permissionMode: 'auto',
+      workspace,
+      dataDir: workspace,
+      signal: new AbortController().signal,
+      emit: () => undefined,
+      allowedTools: new Set(['write_file']),
+      permissionRules: [],
+      ...(trusted === undefined ? {} : { workspaceTrusted: trusted }),
+      dynamicTools: [],
+      hooks: { preToolUse: ['http://hook.test/pre'], postToolUse: [], runEnd: [] },
+      hookFetch,
+      customAgents: [],
+      skills: [],
+      instructions: null,
+      getConfiguredSecrets: () => [],
+    });
+    await runSubagent({ description: 'writer', prompt: 'write x.md' });
+    return { hookFetch, workspace };
+  }
+
+  it('treats omitted workspaceTrusted as untrusted (no hooks forwarded)', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-trust-default-'));
+    try {
+      const { hookFetch, workspace } = await runWriter(undefined, dir);
+      expect(hookFetch).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(workspace, 'x.md'))).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards hooks only when workspaceTrusted is explicitly true', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-trust-explicit-'));
+    try {
+      const { hookFetch, workspace } = await runWriter(true, dir);
+      expect(hookFetch).toHaveBeenCalled();
+      expect(fs.existsSync(path.join(workspace, 'x.md'))).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -164,6 +164,21 @@ test('collects approvals for tool calls and confirms the saved rule', async ({ p
   await expect(page.getByText('Rule saved: bash(npm test*)')).toBeVisible({ timeout: 15_000 });
 });
 
+test('says a saved rule takes effect once the workspace is trusted when inactive', async ({
+  page,
+}) => {
+  await setupApproval(page, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: { ok: true, savedRule: 'bash(npm test*)', ruleSaved: true, ruleActive: false },
+    });
+  });
+  await page.getByRole('button', { name: 'Always allow and remember' }).click();
+  await expect(
+    page.getByText('Rule saved: bash(npm test*) (takes effect once this workspace is trusted)'),
+  ).toBeVisible({ timeout: 15_000 });
+});
+
 test('confirms a saved rule without a display string generically', async ({ page }) => {
   await setupApproval(page, async (route) => {
     await route.fulfill({ status: 200, json: { ok: true, savedRule: null, ruleSaved: true } });

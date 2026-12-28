@@ -33,7 +33,7 @@ export function createSubagentRunner(base: {
   requestApproval: (request: ApprovalRequest, signal: AbortSignal) => Promise<ApprovalResponse>;
   allowedTools?: Set<string>;
   permissionRules?: ReadonlyArray<PermissionRule>;
-  /** Workspace trust captured at run start; defaults to trusted for direct callers. */
+  /** Workspace trust captured at run start; omitted means untrusted. */
   workspaceTrusted?: boolean;
   /** Runner-captured workspace identity guard, inherited by subagent loops. */
   assertWorkspace?: () => void;
@@ -92,7 +92,7 @@ export function createSubagentRunner(base: {
         permissionRules: effectiveAgentPermissionRules(
           base.permissionRules,
           agent?.permissionRules ?? [],
-          base.workspaceTrusted ?? true,
+          base.workspaceTrusted ?? false,
         ),
         summarizer: base.summarizer,
         maxHistoryChars: base.maxHistoryChars,
@@ -101,7 +101,7 @@ export function createSubagentRunner(base: {
         // Untrusted workspaces forward no project hooks at all, whoever
         // built the base; plan narrowing drops them through effectiveHooks.
         hooks:
-          base.workspaceTrusted === false ? undefined : effectiveHooks(base.hooks, effectiveMode),
+          base.workspaceTrusted === true ? effectiveHooks(base.hooks, effectiveMode) : undefined,
         hookFetch: base.hookFetch,
         sandbox: base.sandbox,
         skills: base.skills,

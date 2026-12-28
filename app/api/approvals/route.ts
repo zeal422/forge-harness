@@ -88,6 +88,9 @@ export async function POST(req: Request) {
 
   let savedRule: string | null = null;
   let ruleSaved = false;
+  // Whether the saved workspace rule applies right now: saved rules on
+  // an untrusted workspace persist but stay inert until trust is given.
+  let ruleActive = false;
   if (proposal) {
     // Persist and display are separate failures: a display-computation
     // throw must not be conflated with a failed save (and vice versa).
@@ -129,6 +132,11 @@ export async function POST(req: Request) {
             } catch {
               identityOk = false;
             }
+          } else {
+            // No run or stored identity can vouch for this folder (for
+            // example a project session in a direct-caller run): fail
+            // closed instead of treating canonical shape as identity.
+            identityOk = false;
           }
         }
       }
@@ -142,6 +150,7 @@ export async function POST(req: Request) {
         });
         persisted = true;
         ruleSaved = true;
+        ruleActive = getStore().isWorkspaceTrusted(captured);
       }
     } catch {
       // Failed save: savedRule stays null below.
@@ -165,5 +174,5 @@ export async function POST(req: Request) {
       }
     }
   }
-  return json({ ok: true, savedRule, ruleSaved });
+  return json({ ok: true, savedRule, ruleSaved, ruleActive });
 }

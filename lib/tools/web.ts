@@ -3,9 +3,8 @@ import type { LookupAddress } from 'node:dns';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP, type LookupFunction } from 'node:net';
-import { pipeline } from 'node:stream';
+import { pipeline, Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
-import type { Transform } from 'node:stream';
 import { z } from 'zod';
 import { stripHtml, truncate } from '../utils';
 import { isBlockedIpv6Literal, isPrivateIpAddress } from './ip-validation';
@@ -154,13 +153,14 @@ export function pinnedLookup(records: LookupAddress[]): LookupFunction {
  * Decodes a response body per its Content-Encoding. node:http does not
  * decompress, unlike fetch, so gzip, deflate, and Brotli bodies must be
  * decoded here; the size cap downstream then applies to decoded bytes.
- * Content-Encoding lists codings in application order, so decoding
- * applies every recognized coding in reverse order (for example
- * "gzip, br" was gzipped first, then Brotli compressed). Identity and
- * unrecognized codings pass through untouched. The returned pipeline
- * destroys every chained transform and the source response together,
- * so early exits (cap, timeout, cancel) leak no socket.
+ * Content-Encoding lists codings in application order, so decoding applies
+ * every recognized coding in reverse order ("gzip, br" was gzipped first,
+ * then Brotli compressed). Identity and unrecognized codings pass through.
+ * The pipeline destroys every transform and the source together. Recognized
+ * layers are capped (3) before any transform is allocated, so a hostile
+ * header fails fast instead of allocating one transform per token.
  */
+export const MAX_CONTENT_ENCODING_LAYERS = 3;
 export function decodeBody(
   res: IncomingMessage,
   encoding: string | null,
@@ -171,6 +171,28 @@ export function decodeBody(
     .split(',')
     .map((token) => token.trim())
     .filter((token) => token.length > 0);
+  let recognized = 0;
+  for (const token of tokens) {
+    if (token === 'gzip' || token === 'x-gzip' || token === 'deflate' || token === 'br') {
+      recognized += 1;
+    }
+  }
+  if (recognized > MAX_CONTENT_ENCODING_LAYERS) {
+    const layerError = () =>
+      new Error(`Too many Content-Encoding layers (limit ${MAX_CONTENT_ENCODING_LAYERS}).`);
+    const failing = new Transform({
+      transform(_chunk, _encoding, callback) {
+        callback(layerError());
+      },
+      // An empty body never reaches transform, so flush must fail too.
+      flush(callback) {
+        callback(layerError());
+      },
+    });
+    return pipeline(res, failing, () => undefined) as unknown as AsyncIterable<Uint8Array> & {
+      destroy?: () => void;
+    };
+  }
   const transforms: Transform[] = [];
   for (let index = tokens.length - 1; index >= 0; index -= 1) {
     const token = tokens[index];

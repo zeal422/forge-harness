@@ -6,7 +6,7 @@ import { POST as resolveApproval } from '@/app/api/approvals/route';
 import { getRunRegistry } from '@/lib/agent/run-registry';
 import { getStore, resetStoreForTests } from '@/lib/db';
 import { canonicalPathKey } from '@/lib/workspace';
-import { captureWorkspaceIdentity } from '@/lib/workspace-identity';
+import { captureWorkspaceIdentity, releaseWorkspaceIdentity } from '@/lib/workspace-identity';
 
 function post(body: Record<string, unknown>): Request {
   return new Request('http://localhost/api/approvals', {
@@ -175,8 +175,14 @@ describe('approval session and interaction scoping', () => {
         }),
       );
       expect(saved.status).toBe(200);
-      const savedBody = (await saved.json()) as { ruleSaved: boolean; savedRule: string | null };
+      const savedBody = (await saved.json()) as {
+        ruleSaved: boolean;
+        ruleActive: boolean;
+        savedRule: string | null;
+      };
       expect(savedBody.ruleSaved).toBe(true);
+      // This workspace was never trusted, so the saved rule is inert.
+      expect(savedBody.ruleActive).toBe(false);
       expect(savedBody.savedRule).toContain('[redacted] deploy prod*');
       await expect(successPromise).resolves.toEqual({ decision: 'allow' });
       // The stored rule keeps the original specifier so it still matches.
@@ -260,6 +266,144 @@ describe('approval session and interaction scoping', () => {
     }
   });
 
+  it('fails closed without any workspace identity, including after same-path replacement', async () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-noid-')));
+    const folder = path.join(dir, 'proj');
+    fs.mkdirSync(folder, { recursive: true });
+    const store = getStore();
+    const registry = getRunRegistry();
+    const project = store.createProject({ name: 'NoId', path: folder });
+    const session = store.createSession({
+      permissionMode: 'default',
+      projectId: project.id,
+      workspacePath: folder,
+    });
+    try {
+      // Direct-caller run: workspace is registered but carries no
+      // workspaceIdentity, and a project session has no stored scratch
+      // identity. Persistence must fail closed both times below.
+      registry.start(session.id, 'run-noid', folder);
+      const first = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-noid-1',
+          interactionId: 'int-noid-1',
+          toolCallInstanceId: 'inst-noid-1',
+          tool: 'bash',
+          args: { command: 'npm run build' },
+          ruleArgs: { command: 'npm run build' },
+          reason: 'build',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const firstRes = await resolveApproval(
+        post({
+          sessionId: session.id,
+          callId: 'c-noid-1',
+          interactionId: 'int-noid-1',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(firstRes.status).toBe(200);
+      await expect(firstRes.json()).resolves.toMatchObject({
+        ruleSaved: false,
+        savedRule: null,
+        ruleActive: false,
+      });
+      // The approval itself resolved and the in-run scoped rule applies.
+      await expect(first).resolves.toEqual({ decision: 'allow' });
+      expect(registry.getScopedRules(session.id)).toHaveLength(1);
+      expect(store.listPermissionRules(undefined, canonicalPathKey(folder))).toEqual([]);
+
+      // Same-path replacement: a fresh directory at the captured path
+      // must not inherit persistence either.
+      fs.rmSync(folder, { recursive: true, force: true });
+      fs.mkdirSync(folder, { recursive: true });
+      const second = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-noid-2',
+          interactionId: 'int-noid-2',
+          toolCallInstanceId: 'inst-noid-2',
+          tool: 'bash',
+          args: { command: 'npm run test' },
+          ruleArgs: { command: 'npm run test' },
+          reason: 'test',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const secondRes = await resolveApproval(
+        post({
+          sessionId: session.id,
+          callId: 'c-noid-2',
+          interactionId: 'int-noid-2',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(secondRes.status).toBe(200);
+      await expect(secondRes.json()).resolves.toMatchObject({
+        ruleSaved: false,
+        savedRule: null,
+        ruleActive: false,
+      });
+      await expect(second).resolves.toEqual({ decision: 'allow' });
+      expect(store.listPermissionRules(undefined, canonicalPathKey(folder))).toEqual([]);
+    } finally {
+      registry.finish(session.id, 'completed');
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports ruleActive true only when the saved workspace rule currently applies', async () => {
+    const workspacesRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-active-'));
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = workspacesRoot;
+    const store = getStore();
+    const registry = getRunRegistry();
+    const session = store.createSession({ permissionMode: 'default' });
+    const workspaceKey = canonicalPathKey(path.join(workspacesRoot, session.id));
+    store.setWorkspaceTrust(workspaceKey, true);
+    try {
+      registry.start(session.id, 'run-active');
+      const promise = registry.requestApproval(
+        session.id,
+        {
+          callId: 'c-active',
+          interactionId: 'int-active',
+          toolCallInstanceId: 'inst-active',
+          tool: 'bash',
+          args: { command: 'npm run lint' },
+          ruleArgs: { command: 'npm run lint' },
+          reason: 'lint',
+          createdAt: new Date().toISOString(),
+        },
+        new AbortController().signal,
+      );
+      const res = await resolveApproval(
+        post({
+          sessionId: session.id,
+          callId: 'c-active',
+          interactionId: 'int-active',
+          decision: 'allow',
+          always: true,
+        }),
+      );
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toMatchObject({ ruleSaved: true, ruleActive: true });
+      await expect(promise).resolves.toEqual({ decision: 'allow' });
+      expect(store.listPermissionRules(undefined, workspaceKey)).toHaveLength(1);
+    } finally {
+      registry.finish(session.id, 'completed');
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+      fs.rmSync(workspacesRoot, { recursive: true, force: true });
+    }
+  });
+
   it('scopes pending write rules to the run workspace captured before a project move', async () => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forge-approvals-move-')));
     const folderA = path.join(dir, 'a');
@@ -274,8 +418,9 @@ describe('approval session and interaction scoping', () => {
       projectId: project.id,
       workspacePath: folderA,
     });
+    const runIdentity = captureWorkspaceIdentity(folderA);
     try {
-      registry.start(session.id, 'run-move', folderA);
+      registry.start(session.id, 'run-move', folderA, runIdentity);
       // Absolute path under folder A, approved after the project row moved
       // to folder B: the grant must still scope to folder A's directory.
       const absPromise = registry.requestApproval(
@@ -396,6 +541,7 @@ describe('approval session and interaction scoping', () => {
       ).toHaveLength(2);
     } finally {
       registry.finish(session.id, 'completed');
+      releaseWorkspaceIdentity(runIdentity);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

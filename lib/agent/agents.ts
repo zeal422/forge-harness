@@ -46,6 +46,15 @@ export const MAX_AGENT_PERMISSION_RULES = 100;
  * huge scalar or inline list cannot stall agent loading.
  */
 export const MAX_AGENT_PERMISSION_LIST_CHARS = 32 * 1024;
+/**
+ * Hard cap on one agent file's bytes, read through a descriptor before
+ * any content is buffered. Sized for a maximal valid file: the 16 KiB
+ * instruction cap, three permission lists near their 32 KiB caps, and
+ * tools/model/description overhead, with headroom. Anything larger is
+ * rejected unread instead of being loaded whole into memory.
+ */
+export const MAX_AGENT_FILE_BYTES = 256 * 1024;
+const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'default', 'plan'];
 const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export interface LoadedAgents {
@@ -260,6 +269,54 @@ function buildAgent(
 }
 
 /**
+ * Reads one agent file through an opened descriptor: O_NOFOLLOW refuses
+ * a final-component symlink (including a swap after directory listing),
+ * O_NONBLOCK keeps a swapped-in FIFO from hanging the load, the fstat
+ * size is checked before reading, and at most MAX_AGENT_FILE_BYTES + 1
+ * bytes are read so an oversized file is rejected without buffering it.
+ */
+function readAgentFile(file: string): { text: string } | { error: string } {
+  let fd: number;
+  try {
+    fd = fs.openSync(
+      /*turbopackIgnore: true*/ file,
+      fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | NO_FOLLOW,
+    );
+  } catch (error) {
+    return { error: `unreadable (${(error as Error).message}).` };
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return { error: 'is not a regular file.' };
+    if (stat.size > MAX_AGENT_FILE_BYTES) {
+      return { error: `exceeds the ${MAX_AGENT_FILE_BYTES} byte limit.` };
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (total <= MAX_AGENT_FILE_BYTES) {
+      const want = Math.min(MAX_AGENT_FILE_BYTES + 1 - total, 8192);
+      const buffer = Buffer.alloc(want);
+      const read = fs.readSync(fd, buffer, 0, want, total);
+      if (read === 0) break;
+      chunks.push(buffer.subarray(0, read));
+      total += read;
+    }
+    if (total > MAX_AGENT_FILE_BYTES) {
+      return { error: `exceeds the ${MAX_AGENT_FILE_BYTES} byte limit.` };
+    }
+    return { text: Buffer.concat(chunks).toString('utf8') };
+  } catch (error) {
+    return { error: `unreadable (${(error as Error).message}).` };
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Best effort: the read outcome above is what matters.
+    }
+  }
+}
+
+/**
  * Loads every `.forge/agents/*.md` file in the workspace. Invalid files are
  * reported as errors and skipped; a missing directory yields an empty set.
  */
@@ -285,13 +342,12 @@ export function loadCustomAgents(
       errors.push(`More than ${MAX_AGENTS} agent files; ignoring the rest.`);
       break;
     }
-    let raw: string;
-    try {
-      raw = fs.readFileSync(file, 'utf8');
-    } catch (error) {
-      errors.push(`${entry.name}: unreadable (${(error as Error).message}).`);
+    const read = readAgentFile(file);
+    if ('error' in read) {
+      errors.push(`${entry.name}: ${read.error}`);
       continue;
     }
+    const raw = read.text;
     const result = buildAgent(file, raw, entry.name.replace(/\.md$/, ''), extraTools, options);
     if (typeof result === 'string') {
       errors.push(result);

@@ -158,7 +158,19 @@ async function pinnedHookFetch(input: string, init?: RequestInit): Promise<Respo
       if (transport.status !== 307 && transport.status !== 308) {
         method = 'GET';
         bodyText = undefined;
-        delete headers['Content-Type'];
+        // Drop every body-coupled header, not just Content-Type, so a
+        // redirected GET can never carry stale body framing.
+        for (const key of Object.keys(headers)) {
+          const lower = key.toLowerCase();
+          if (
+            lower === 'content-type' ||
+            lower === 'content-length' ||
+            lower === 'content-encoding' ||
+            lower === 'transfer-encoding'
+          ) {
+            delete headers[key];
+          }
+        }
       }
       continue;
     }
@@ -217,6 +229,10 @@ async function readHookBodyCapped(
       }
       text += decoder.decode();
       return text.length > HOOK_RESPONSE_MAX_CHARS ? null : text;
+    } catch {
+      // Timeout or read/decode error after headers arrived: the body is
+      // ignored, but the received status must survive to the caller.
+      return null;
     } finally {
       // An unfinished read (timeout or error exits) still holds the lock
       // with a pending read: start cancellation without awaiting it, so
@@ -238,8 +254,13 @@ async function readHookBodyCapped(
     }
   }
   if (typeof response.text === 'function') {
-    const raw = await Promise.race([response.text(), timeout]);
-    return raw.length > HOOK_RESPONSE_MAX_CHARS ? null : raw;
+    try {
+      const raw = await Promise.race([response.text(), timeout]);
+      return raw.length > HOOK_RESPONSE_MAX_CHARS ? null : raw;
+    } catch {
+      // Same rule as the streamed path: ignore the body, keep the status.
+      return null;
+    }
   }
   return '';
 }

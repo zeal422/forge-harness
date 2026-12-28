@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] - 2026-12-27
+
+### Added
+
+- Approval responses now report `ruleActive` alongside `ruleSaved` and `savedRule`: a remembered rule saved on an untrusted workspace persists but stays inert, and the confirmation toast says it takes effect once the workspace is trusted instead of plainly confirming. Trusted-workspace approvals are unchanged.
+- Custom agent files are now capped at 256 KiB and read through a descriptor with the size checked before reading (no-follow where the platform supports it, so swapped-in symlink files are also refused there; on platforms without no-follow flags the size cap still applies but a post-listing swap is not prevented), so an oversized agent file is skipped with a config warning instead of being buffered whole.
+
+### Fixed
+
+- Hook responses that stall, error, or fail to decode after their headers arrive no longer discard the received HTTP status: the body is ignored and the status still decides, so a 503 blocks and a 200 allows. Hook redirects follow at most 5 redirects (6 requests) and drop body-coupled headers when switching to GET (307 and 308 preserve the POST).
+- Content-Encoding decoding is capped at 3 recognized layers, counted before any decompression transform is allocated, so a hostile header naming hundreds of codings fails fast instead of allocating one zlib transform per token. Reverse-order multi-layer decoding, identity handling, and the existing size caps are unchanged.
+- The schema v7 trust seeding is alias-safe: stored project, session, and recorded scratch paths seed only when already canonical (missing legacy paths keep their lexical key), and unrecorded legacy scratch folders derive only through a real non-symlink workspaces root resolving to the expected managed entry. A symlinked alias or a retargeted workspaces root now seeds neither itself nor its replacement target.
+- Schema v8 repairs trust rows the shipped v7 seeding auto-created for a replacement workspaces root: under a still-symlinked root the derived trusted rows are deleted, and under a since-fixed real root the legitimate canonical-root grandfather row is kept while stale replacement rows for scratch sessions are removed unless backed by a project folder or a session folder snapshot (recorded scratch paths do not back a row, so a backfill under a retargeted root fails closed too). Unrelated explicit decisions are preserved; under a still-symlinked root an explicit trusted row on the replacement target itself cannot be distinguished from the auto-seeded row and is removed (fail-closed), while trusted=0 rows are untouched.
+- Remembered-approval persistence fails closed when neither the run nor the stored scratch identity can vouch for the workspace folder: the approval still resolves and its in-run scoped rule still applies, but no workspace rule is persisted for a folder that was never identity-verified.
+- Subagent runners now treat an omitted workspace-trust value as untrusted at every entry point: direct callers get no project hooks and no agent allow grants unless they pass trust explicitly. Production runs already capture trust at run start and are unchanged.
+- Session deletion clears the session row, its session-scoped permission rules, and its scratch trust row in one transaction, so a failed delete keeps all three for retry and no orphan trust row survives a deleted session.
+- The filesystem birth-time probe no longer leaves its disposable probe file behind when identity capture throws right after creation: cleanup re-captures the descriptor identity first and still unlinks only the regular file the probe created.
+
 ## [0.3.4] - 2026-12-27
 
 ### Added

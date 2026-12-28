@@ -114,8 +114,7 @@ export function useSessionRefresh({
           activeSessionRef.current !== rewindSessionId ||
           loadGenerationRef.current !== loadGenerationAtStart ||
           runGenerationRef.current !== runGenerationAtStart ||
-          // A switch to another session is loading: applying now would
-          // bump the content revision and cancel that user-confirmed
+          // A switch is loading: applying now would cancel that confirmed
           // switch when its load lands. Defer instead (below).
           (switchingToRef.current !== null && switchingToRef.current !== rewindSessionId) ||
           runningRef.current;
@@ -143,13 +142,11 @@ export function useSessionRefresh({
           }));
         } else if (activeSessionRef.current === rewindSessionId && !runningRef.current) {
           if (switchingToRef.current && switchingToRef.current !== rewindSessionId) {
-            // A switch is loading: defer until it resolves. The load
-            // failure path in session actions re-triggers this refresh
-            // if the switch does not commit; a commit clears it.
+            // A switch is loading: defer until it resolves; the load
+            // failure path re-triggers this refresh if it does not commit.
             pendingRewindRefreshRef.current = rewindSessionId;
           } else {
-            // Invalidated by a newer load/run, but the rewound session
-            // still owns the screen: pull its post-rewind detail through
+            // Still owning the screen: pull post-rewind detail through
             // the guarded load path instead of applying this snapshot.
             void loadSession(rewindSessionId).catch(() => undefined);
           }
@@ -204,9 +201,8 @@ export function useSessionRefresh({
       requestInteractionId: string,
     ) => {
       if (activeSessionRef.current === requestSessionId) pendingRevisionRef.current += 1;
-      // Only the originating session's matching card clears: a late
-      // response after a switch or a newer same-session interaction
-      // reusing the callId must leave the current card alone.
+      // Only the originating session's matching card clears: a late response
+      // must leave the current card alone.
       setUi((previous) => {
         if (activeSessionRef.current !== requestSessionId) return previous;
         if (previous[kind][requestToolCallInstanceId]?.interactionId !== requestInteractionId) {
@@ -249,13 +245,19 @@ export function useSessionRefresh({
             always,
             ...(comment ? { comment } : {}),
           }),
-        })) as { ok?: unknown; ruleSaved?: unknown; savedRule?: unknown } | null;
+        })) as {
+          ok?: unknown;
+          ruleSaved?: unknown;
+          savedRule?: unknown;
+          ruleActive?: unknown;
+        } | null;
         const valid =
           body !== null &&
           typeof body === 'object' &&
           !Array.isArray(body) &&
           body.ok === true &&
           typeof body.ruleSaved === 'boolean' &&
+          (body.ruleActive === undefined || typeof body.ruleActive === 'boolean') &&
           (typeof body.savedRule === 'string' || body.savedRule === null);
         if (!valid) {
           showToast('The approval response was malformed; the approval card is unchanged.');
@@ -268,7 +270,13 @@ export function useSessionRefresh({
           requestInteractionId,
         );
         if (always && decision === 'allow') {
-          if (body.ruleSaved === true && typeof body.savedRule === 'string') {
+          if (body.ruleSaved === true && body.ruleActive === false) {
+            showToast(
+              typeof body.savedRule === 'string'
+                ? `Rule saved: ${body.savedRule} (takes effect once this workspace is trusted)`
+                : 'Rule saved. It will take effect once this workspace is trusted.',
+            );
+          } else if (body.ruleSaved === true && typeof body.savedRule === 'string') {
             showToast(`Rule saved: ${body.savedRule}`);
           } else if (body.ruleSaved === true) {
             showToast('Rule saved.');
@@ -355,9 +363,8 @@ export function useSessionRefresh({
       showToast('Wait for the run to finish before changing session settings.');
       return;
     }
-    // Sequence advances only after entry ownership passes: a stale
-    // callback captured from a previous visit must not invalidate the
-    // refresh now legitimately running for the visible session.
+    // Sequence advances only after entry ownership passes: a stale callback
+    // must not invalidate the refresh now legitimately running here.
     if (activeSessionRef.current !== changedId) return;
     if (switchingToRef.current && switchingToRef.current !== changedId) return;
     const capturedVersions = snapshotModeVersions();
@@ -372,15 +379,12 @@ export function useSessionRefresh({
         apiFetch<SessionPayload>(`/api/sessions/${changedId}`),
         apiFetch<{ sessions: SessionSummary[] }>('/api/sessions'),
       ]);
-      // A RunPanel save from the previous session resolving after a switch
-      // must not overwrite the session now on screen. The generation check
-      // also rejects an abandoned visit to this same session (A -> B -> A
-      // restores the id while a newer load owns the generation).
+      // A previous session's save resolving after a switch must not overwrite
+      // the screen; the generation check also rejects abandoned visits.
       if (activeSessionRef.current !== changedId) return;
       if (loadGenerationRef.current !== refreshGeneration) return;
-      // A run that started after this callback was captured, or a switch
-      // to another session now loading, must not be overwritten by this
-      // refresh's transcript snapshot.
+      // A run started after capture, or a loading switch, must not be
+      // overwritten by this refresh's transcript snapshot.
       if (runningRef.current) return;
       if (runGenerationRef.current !== runGenerationAtStart) return;
       if (contentRevisionRef.current !== contentRevisionAtStart) return;

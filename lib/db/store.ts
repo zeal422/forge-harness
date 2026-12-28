@@ -11,6 +11,7 @@ import {
   cleanupStale,
   createSession,
   deleteSession,
+  deleteSessionWithTrustKey,
   getSession,
   listManagedReferenceCandidatePaths,
   listManagedReferencePaths,
@@ -203,6 +204,9 @@ export class HarnessStore {
   }
   deleteSession(id: string): boolean {
     return deleteSession(this.db, id);
+  }
+  deleteSessionWithTrustKey(id: string, trustKey: string | null): boolean {
+    return deleteSessionWithTrustKey(this.db, id, trustKey);
   }
   appendMessage(
     sessionId: string,

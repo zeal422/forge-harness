@@ -72,7 +72,7 @@ describe('permission_rules schema v5 migration', () => {
     );
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(7);
+      expect(store.schemaApplied()).toBe(8);
       const all = store.listPermissionRules('keep-session');
       expect(all.map((rule) => rule.pattern).sort()).toEqual(['proj*', 'sess*']);
       const project = all.find((rule) => rule.pattern === 'proj*')!;
@@ -167,7 +167,7 @@ describe('permission_rules schema v5 migration', () => {
     );
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(7);
+      expect(store.schemaApplied()).toBe(8);
       const rule = store.listPermissionRules()[0]!;
       expect(rule.scope).toBe('global');
       expect(rule.workspacePath).toBeNull();
@@ -192,10 +192,10 @@ describe('permission_rules schema v5 migration', () => {
     }
   });
 
-  it('creates fresh databases at schema v7 with a trust table', () => {
+  it('creates fresh databases at schema v8 with a trust table', () => {
     const store = new HarnessStore(':memory:');
     try {
-      expect(store.schemaApplied()).toBe(7);
+      expect(store.schemaApplied()).toBe(8);
       store.setWorkspaceTrust('/tmp/somewhere', false);
       expect(store.isWorkspaceTrusted('/tmp/somewhere')).toBe(false);
     } finally {
@@ -488,7 +488,7 @@ describe('schema v7 trust seeding', () => {
     process.env.HARNESS_WORKSPACES = dir;
     const upgraded = new HarnessStore(dbPath);
     try {
-      expect(upgraded.schemaApplied()).toBe(7);
+      expect(upgraded.schemaApplied()).toBe(8);
       expect(upgraded.isWorkspaceTrustedKey('/known/project')).toBe(true);
       expect(upgraded.isWorkspaceTrustedKey('/known/session-folder')).toBe(true);
       // An explicit untrusted decision is never overwritten by seeding.
@@ -579,8 +579,146 @@ describe('schema v7 scratch seed insert failure', () => {
   });
 });
 
-describe('schema v7 concurrent migrator', () => {
-  it('does not reseed when a concurrent migrator completes v7 first', () => {
+describe('schema v7 alias-safe trust seeding', () => {
+  function seedDb(extraSql: string): string {
+    const dir = tempDir('forge-v7-alias-');
+    const dbPath = path.join(dir, 'harness.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, workspace_path TEXT, scratch_workspace_path TEXT, workspace_kind TEXT NOT NULL DEFAULT 'scratch', created_at TEXT, updated_at TEXT);
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT);
+      CREATE TABLE workspace_trust (workspace_path TEXT PRIMARY KEY, trusted INTEGER NOT NULL, updated_at TEXT NOT NULL);
+      ${extraSql}
+      PRAGMA user_version = 6;
+    `);
+    db.close();
+    return dbPath;
+  }
+
+  function trustKeys(dbPath: string): string[] {
+    const db = new DatabaseSync(dbPath);
+    try {
+      return (
+        db.prepare('SELECT workspace_path FROM workspace_trust').all() as Array<{
+          workspace_path: string;
+        }>
+      ).map((row) => row.workspace_path);
+    } finally {
+      db.close();
+    }
+  }
+
+  it('does not seed stored symlink aliases or their targets', () => {
+    const dir = tempDir('forge-v7-alias-targets-');
+    const aliasTarget = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'target-')));
+    const canonicalDir = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'canon-')));
+    const alias = path.join(dir, 'alias');
+    fs.symlinkSync(aliasTarget, alias, 'dir');
+    const dbPath = seedDb(`
+      INSERT INTO projects (id, name, path) VALUES ('p-alias', 'Alias', '${alias}');
+      INSERT INTO projects (id, name, path) VALUES ('p-canon', 'Canon', '${canonicalDir}');
+      INSERT INTO sessions VALUES ('s-alias', '${alias}', NULL, 'project', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+      INSERT INTO sessions VALUES ('s-rec', NULL, '${alias}', 'scratch', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    const store = new HarnessStore(dbPath);
+    try {
+      expect(store.schemaApplied()).toBe(8);
+      const keys = trustKeys(dbPath);
+      expect(keys).not.toContain(alias);
+      expect(keys).not.toContain(aliasTarget);
+      // A stored canonical existing path still seeds normally.
+      expect(keys).toContain(canonicalDir);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('still derives unrecorded scratch trust through a normal real root', () => {
+    const dir = tempDir('forge-v7-realroot-');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'root-')));
+    fs.mkdirSync(path.join(root, 's4'), { recursive: true });
+    const dbPath = seedDb(`
+      INSERT INTO sessions VALUES ('s4', NULL, NULL, 'scratch', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = root;
+    try {
+      const store = new HarnessStore(dbPath);
+      try {
+        expect(store.schemaApplied()).toBe(8);
+        expect(trustKeys(dbPath)).toContain(path.join(root, 's4'));
+      } finally {
+        store.close();
+      }
+    } finally {
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+    }
+  });
+
+  it('seeds the canonical root key when an ancestor is symlinked but the root is real', () => {
+    const dir = tempDir('forge-v7-ancestor-');
+    const realAncestor = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'ancestor-')));
+    const realRoot = path.join(realAncestor, 'root');
+    fs.mkdirSync(realRoot, { recursive: true });
+    const ancestorLink = path.join(dir, 'ancestor-link');
+    fs.symlinkSync(realAncestor, ancestorLink, 'dir');
+    const dbPath = seedDb(`
+      INSERT INTO sessions VALUES ('s4', NULL, NULL, 'scratch', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = path.join(ancestorLink, 'root');
+    try {
+      const store = new HarnessStore(dbPath);
+      try {
+        expect(store.schemaApplied()).toBe(8);
+        const keys = trustKeys(dbPath);
+        // Missing folder s4 seeds under the canonical root, so the key
+        // still matches after the folder is created and canonicalized.
+        expect(keys).toContain(path.join(realRoot, 's4'));
+        expect(keys).not.toContain(path.join(ancestorLink, 'root', 's4'));
+      } finally {
+        store.close();
+      }
+    } finally {
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+    }
+  });
+
+  it('skips unrecorded scratch derivation through a symlinked workspaces root', () => {
+    const dir = tempDir('forge-v7-rootlink-');
+    const replacement = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'replacement-')));
+    // The replacement target folder exists, so a guard that only
+    // checked folder existence would seed it: this pins the root guard.
+    fs.mkdirSync(path.join(replacement, 's4'), { recursive: true });
+    const rootLink = path.join(dir, 'rootlink');
+    fs.symlinkSync(replacement, rootLink, 'dir');
+    const dbPath = seedDb(`
+      INSERT INTO sessions VALUES ('s4', NULL, NULL, 'scratch', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    const previousWorkspaces = process.env.HARNESS_WORKSPACES;
+    process.env.HARNESS_WORKSPACES = rootLink;
+    try {
+      const store = new HarnessStore(dbPath);
+      try {
+        expect(store.schemaApplied()).toBe(8);
+        const keys = trustKeys(dbPath);
+        expect(keys).not.toContain(path.join(replacement, 's4'));
+        expect(keys).not.toContain(path.join(rootLink, 's4'));
+        expect(keys).toEqual([]);
+      } finally {
+        store.close();
+      }
+    } finally {
+      if (previousWorkspaces === undefined) delete process.env.HARNESS_WORKSPACES;
+      else process.env.HARNESS_WORKSPACES = previousWorkspaces;
+    }
+  });
+});
+
+describe('schema v8 concurrent migrator', () => {
+  it('does not reseed when a concurrent migrator completes v8 first', () => {
     const dir = tempDir('forge-v7-concurrent-');
     const dbPath = path.join(dir, 'harness.db');
     const seed = new DatabaseSync(dbPath);
@@ -613,7 +751,7 @@ describe('schema v7 concurrent migrator', () => {
         begins += 1;
         if (begins === 3 && !injected) {
           injected = true;
-          // The competing migrator completes the whole v7 upgrade
+          // The competing migrator completes the whole v8 upgrade
           // (seed plus version marker) just before db1 takes its
           // seeding write lock (the third BEGIN IMMEDIATE in migrate:
           // workspace_kind backfill, scratch columns, then seeding).
@@ -625,10 +763,10 @@ describe('schema v7 concurrent migrator', () => {
     try {
       migrate(db1);
       expect(injected).toBe(true);
-      // db1 re-read the version under its lock, saw v7 complete, and
+      // db1 re-read the version under its lock, saw v8 complete, and
       // ran no seeding inserts of its own.
       expect(db1SeedInserts).toEqual([]);
-      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 7 });
+      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
       const trust = db1
         .prepare('SELECT workspace_path, trusted FROM workspace_trust ORDER BY workspace_path')
         .all() as unknown as Array<{ workspace_path: string; trusted: number }>;

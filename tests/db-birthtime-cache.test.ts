@@ -310,6 +310,90 @@ describe('birthtime probe failure', () => {
     }
   });
 
+  it('reports unknown when the metadata clock never advances', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'stall-'));
+    const original = fs.fstatSync;
+    mockDirDevice(dir, 987654342n);
+    try {
+      let frozen: fs.BigIntStats | null = null;
+      vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, ...rest: unknown[]) => {
+        if (frozen === null) {
+          const captured = (original as (...args: unknown[]) => fs.BigIntStats)(fd, ...rest);
+          frozen = {
+            ...captured,
+            isDirectory: () => captured.isDirectory(),
+            dev: 987654342n,
+          } as fs.BigIntStats;
+        }
+        return frozen;
+      }) as typeof fs.fstatSync);
+      expect(birthtimeCapability(dir)).toBe('unknown');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('reports fallback when birth time stays steady at zero', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'zero-'));
+    const original = fs.fstatSync;
+    mockDirDevice(dir, 987654343n);
+    try {
+      let tick = 0;
+      vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, ...rest: unknown[]) => {
+        const result = (original as (...args: unknown[]) => fs.BigIntStats)(fd, ...rest);
+        tick += 1;
+        return {
+          ...result,
+          isDirectory: () => result.isDirectory(),
+          dev: 987654343n,
+          ctimeNs: BigInt(tick) * 1000n,
+          birthtimeNs: 0n,
+        } as fs.BigIntStats;
+      }) as typeof fs.fstatSync);
+      expect(birthtimeCapability(dir)).toBe('fallback');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('reports unknown when birth time changes without tracking ctime', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'drift-'));
+    const original = fs.fstatSync;
+    mockDirDevice(dir, 987654344n);
+    try {
+      let tick = 0;
+      vi.spyOn(fs, 'fstatSync').mockImplementation(((fd: number, ...rest: unknown[]) => {
+        const result = (original as (...args: unknown[]) => fs.BigIntStats)(fd, ...rest);
+        tick += 1;
+        const ctimeNs = BigInt(tick) * 1000n;
+        return {
+          ...result,
+          isDirectory: () => result.isDirectory(),
+          dev: 987654344n,
+          ctimeNs,
+          birthtimeNs: ctimeNs + 999n,
+        } as fs.BigIntStats;
+      }) as typeof fs.fstatSync);
+      expect(birthtimeCapability(dir)).toBe('unknown');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('does not leave a probe file when identity capture throws after creation', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'leftover-'));
+    mockDirDevice(dir, 987654341n);
+    try {
+      vi.spyOn(fs, 'fstatSync').mockImplementationOnce(() => {
+        throw new Error('fstat boom');
+      });
+      expect(birthtimeCapability(dir)).toBe('unknown');
+      expect(fs.readdirSync(dir).filter((name) => name.includes('birth-probe'))).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('fails closed on a claimed folder when the probe is unknown', () => {
     const parent = fs.mkdtempSync(path.join(root, 'parent-'));
     const claimed = path.join(parent, '.forge-delete-abc', 'ws');

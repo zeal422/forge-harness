@@ -1,10 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { canonicalPathKey, managedWorkspacePath } from '../workspace';
+import {
+  canonicalPathOrNull,
+  isRealWorkspaceRoot,
+  managedWorkspacePath,
+  resolveWorkspacesRoot,
+} from '../workspace';
+import { repairV7TrustSeeds } from './repositories/workspace-trust';
 
 /** Bump when SCHEMA_SQL or a migration step changes shape; drives pre-migration backups. */
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -111,16 +117,12 @@ export const SCHEMA_SQL = `
 `;
 
 /**
- * Brings permission_rules to the current shape: the cascading session
- * foreign key (schema v3), the workspace_path column (v5), and legacy
- * scope='project' rows migrated to 'global' with session_id and
- * workspace_path normalized to NULL, preserving their old behavior of
- * applying everywhere. Orphan policy: session-scoped rules whose session
- * no longer exists are dropped (they can never apply again); every other
- * row is kept. A table that already carries both the FK and the column
- * only needs the legacy scope rewrite, which is a no-op without such rows.
- * Shape inspection happens inside the write transaction so a concurrent
- * migrator cannot change the table between inspection and rebuild.
+ * Brings permission_rules to the current shape: cascading session FK
+ * (v3), workspace_path column (v5), legacy scope='project' rows migrated
+ * to 'global' with session_id/workspace_path normalized to NULL. Orphan
+ * session-scoped rules are dropped; every other row is kept. Shape is
+ * inspected inside the write transaction so a concurrent migrator
+ * cannot change the table between inspection and rebuild.
  */
 function rebuildPermissionRulesWithSessionFk(db: DatabaseSync): void {
   // Inspect under the write lock: reading the table shape before BEGIN
@@ -216,6 +218,40 @@ function execMigrationTransaction(db: DatabaseSync, statements: string[]): void 
   }
 }
 
+/**
+ * Trust-seed key for a stored path, or null to skip. Existing paths seed
+ * only when already canonical (an alias must not bless itself or its
+ * target); missing legacy paths keep the lexical key they rely on.
+ */
+function seedableStoredPath(stored: string): string | null {
+  // A crafted blob in a TEXT column arrives as bytes, not a string:
+  // it names no folder and must not abort seeding.
+  if (typeof stored !== 'string' || stored === '') return null;
+  const resolved = path.resolve(stored);
+  const real = canonicalPathOrNull(resolved);
+  if (real === null) return resolved;
+  return real === resolved ? resolved : null;
+}
+
+/**
+ * Seed key for an unrecorded legacy scratch row: only a real
+ * non-symlink root may derive one, resolving to the expected entry
+ * under that root, never a replacement target.
+ */
+function seedableManagedScratchPath(sessionId: string): string | null {
+  const root = resolveWorkspacesRoot();
+  if (!isRealWorkspaceRoot(root)) return null;
+  const lexical = managedWorkspacePath(sessionId);
+  const canonicalRoot = canonicalPathOrNull(root);
+  if (canonicalRoot === null) return null;
+  const expected = path.join(canonicalRoot, sessionId);
+  const real = canonicalPathOrNull(lexical);
+  // Missing folder: seed the canonical-root spelling, never the lexical
+  // ancestor spelling, so the key still matches once the folder exists.
+  if (real === null) return expected;
+  return real === expected ? expected : null;
+}
+
 /** Creates missing tables and brings pre-provider databases up to date. */
 export function migrate(db: DatabaseSync): void {
   db.exec(SCHEMA_SQL);
@@ -300,17 +336,10 @@ export function migrate(db: DatabaseSync): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);');
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_workspace_path ON sessions(workspace_path);');
   db.exec('CREATE INDEX IF NOT EXISTS idx_projects_path ON projects(path);');
-  // Workspace trust flipped from missing-row-trusted to missing-row-
-  // untrusted at v7. Seed trusted rows once, only while upgrading from
-  // before v7, for folders that already exist in this database:
-  // registered projects, session folder snapshots, and existing scratch
-  // session folders keep working with no regression, while folders first
-  // seen after the upgrade stay untrusted until the user trusts them.
-  // The version is re-read after BEGIN IMMEDIATE (a concurrent migrator
-  // may have completed v7 while this process worked unlocked above), and
-  // the seed inserts plus the v7 marker commit in the same transaction,
-  // so a crash cannot leave one without the other. INSERT OR IGNORE
-  // preserves any explicit decision already stored.
+  // Trust flipped to missing-row-untrusted at v7: seed once while
+  // upgrading from before v7 (alias-safe helpers above); existing v7
+  // databases get the repair instead. Inserts and the version marker
+  // commit in the same transaction, re-read after BEGIN IMMEDIATE.
   {
     const seededAt = new Date().toISOString();
     db.exec('BEGIN IMMEDIATE');
@@ -319,44 +348,53 @@ export function migrate(db: DatabaseSync): void {
         user_version: number;
       };
       if (currentRow.user_version < 7) {
-        db.prepare(
-          `INSERT OR IGNORE INTO workspace_trust (workspace_path, trusted, updated_at)
-         SELECT path, 1, ? FROM projects WHERE path IS NOT NULL AND path <> ''`,
-        ).run(seededAt);
-        db.prepare(
-          `INSERT OR IGNORE INTO workspace_trust (workspace_path, trusted, updated_at)
-         SELECT workspace_path, 1, ? FROM sessions
-         WHERE workspace_path IS NOT NULL AND workspace_path <> ''`,
-        ).run(seededAt);
-        // Scratch sessions carry no folder snapshot: seed the folder
-        // recorded at creation when present, never a folder derived
-        // from the current workspaces root (a retargeted root must not
-        // inherit trust for the replacement directory). Unrecorded
-        // legacy rows derive the managed path at migration time.
-        const insertScratchTrust = db.prepare(
+        const insertTrust = db.prepare(
           `INSERT OR IGNORE INTO workspace_trust (workspace_path, trusted, updated_at)
            VALUES (?, 1, ?)`,
         );
+        // Insert failures are migration failures: they reach the outer
+        // handler and roll the whole seeding transaction back.
+        const seedStored = (stored: string): void => {
+          const key = seedableStoredPath(stored);
+          if (key !== null) insertTrust.run(key, seededAt);
+        };
+        for (const row of db
+          .prepare(`SELECT path FROM projects WHERE path IS NOT NULL AND path <> ''`)
+          .all() as unknown as Array<{ path: string }>) {
+          seedStored(row.path);
+        }
+        for (const row of db
+          .prepare(
+            `SELECT workspace_path FROM sessions
+             WHERE workspace_path IS NOT NULL AND workspace_path <> ''`,
+          )
+          .all() as unknown as Array<{ workspace_path: string }>) {
+          seedStored(row.workspace_path);
+        }
+        // Scratch sessions carry no folder snapshot: seed the folder
+        // recorded at creation when present (alias-checked like stored
+        // paths); unrecorded legacy rows derive theirs through the
+        // real-root-only derivation above, never through a retargeted
+        // symlinked root.
         const scratchRows = db
           .prepare(
             `SELECT id, scratch_workspace_path FROM sessions WHERE workspace_kind = 'scratch'`,
           )
           .all() as unknown as Array<{ id: string; scratch_workspace_path: string | null }>;
         for (const row of scratchRows) {
-          let key: string;
+          let key: string | null;
           try {
             key = row.scratch_workspace_path
-              ? row.scratch_workspace_path
-              : canonicalPathKey(managedWorkspacePath(row.id));
+              ? seedableStoredPath(row.scratch_workspace_path)
+              : seedableManagedScratchPath(row.id);
           } catch {
             // An id with no derivable managed folder stays untrusted.
             continue;
           }
-          // Insert failures are migration failures: they reach the
-          // outer handler, roll the whole seeding transaction back,
-          // and rethrow instead of leaving a partial v7 upgrade.
-          insertScratchTrust.run(key, seededAt);
+          if (key !== null) insertTrust.run(key, seededAt);
         }
+      } else if (currentRow.user_version === 7) {
+        repairV7TrustSeeds(db);
       }
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       db.exec('COMMIT');

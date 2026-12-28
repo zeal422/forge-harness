@@ -237,4 +237,29 @@ describe('pre-migration database backup', () => {
       upgraded.close();
     }
   });
+
+  it('backs up a version 7 database before the schema v8 repair', () => {
+    const v7Dir = path.join(dir, 'v7');
+    const dbPath = path.join(v7Dir, 'harness.db');
+    fs.mkdirSync(v7Dir, { recursive: true });
+    const fresh = new HarnessStore(dbPath);
+    fresh.close();
+    const downgrade = new DatabaseSync(dbPath);
+    downgrade.exec('PRAGMA user_version = 7;');
+    downgrade.close();
+
+    const upgraded = new HarnessStore(dbPath);
+    expect(upgraded.schemaApplied()).toBe(SCHEMA_VERSION);
+    upgraded.close();
+
+    const backupFiles = fs
+      .readdirSync(path.join(v7Dir, 'backups'))
+      .filter((name) => name.endsWith('.db'));
+    expect(backupFiles).toHaveLength(1);
+    const backup = new DatabaseSync(path.join(v7Dir, 'backups', backupFiles[0]!), {
+      readOnly: true,
+    });
+    expect(backup.prepare('PRAGMA user_version').get()).toEqual({ user_version: 7 });
+    backup.close();
+  });
 });

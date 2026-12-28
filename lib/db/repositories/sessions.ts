@@ -57,14 +57,11 @@ export function listSessions(db: DatabaseSync, limit = 200): SessionSummary[] {
 }
 
 /**
- * Stored project paths and distinct session folder snapshots equal to or
- * nested under a canonical managed key. Each lookup is equality plus a
- * two-sided range on the path index (lower bound key + '/', upper bound
- * key + '0', the successor of the '/' separator), so SQLite serves both
- * sides with bounded searches instead of scanning a one-sided range.
+ * Stored paths equal to or nested under a canonical managed key, via
+ * equality plus a two-sided index range (key + '/' to key + '0', the
+ * successor of '/'), so SQLite serves both sides with bounded searches.
  * Archived projects are included: their folders are still user folders a
- * scratch delete must not remove. Callers canonicalize matches before
- * deciding overlap.
+ * scratch delete must not remove. Callers canonicalize before deciding.
  */
 export function listManagedReferencePaths(
   db: DatabaseSync,
@@ -98,12 +95,11 @@ export function listManagedReferencePaths(
 }
 
 /**
- * Every distinct stored candidate path for alias detection: all project
- * paths (archived included) and distinct session folder snapshots except
- * the excluded session. A stored path can be a symlink alias of a folder
- * inside the managed directory, which no lexical prefix query can see;
- * callers canonicalize these distinct paths (bounded by folder count,
- * not session count) when the lexical fast path finds nothing blocking.
+ * Every distinct stored candidate path for alias detection (projects,
+ * archived included, plus session snapshots except the excluded one).
+ * A stored path can be a symlink alias inside the managed directory,
+ * invisible to lexical queries; callers canonicalize these distinct
+ * paths (bounded by folder count) when the fast path finds nothing.
  */
 export function listManagedReferenceCandidatePaths(
   db: DatabaseSync,
@@ -135,9 +131,7 @@ export function getSession(db: DatabaseSync, id: string): SessionDetail | null {
     .all(id) as unknown as ToolRow[];
   const toolsByMessage = new Map<string, ReturnType<typeof mapToolCall>[]>();
   // Messages sort by created_at, rowid. compactSession backdates the summary
-  // into the dropped window and bumps the kept tail when rapid appends share
-  // a timestamp, so the summary always lands between the first message and
-  // the kept tail.
+  // into the dropped window so it lands between first message and kept tail.
   const messageRows = db
     .prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
     .all(id) as unknown as MessageRow[];
@@ -157,10 +151,8 @@ export function getSession(db: DatabaseSync, id: string): SessionDetail | null {
     mapMessage(messageRow, toolsByMessage.get(messageRow.id) ?? []),
   );
   // Tool calls recorded before their assistant message row was created (rare
-  // crash window) attach to the last assistant message so history stays readable.
-  // Orphans never attach to a user or system message: with no assistant
-  // message to own them they stay unattached instead of resurfacing on
-  // whatever message happens to be last.
+  // crash window) attach to the last assistant message; orphans with no
+  // assistant message stay unattached instead of resurfacing on the last message.
   if (orphanTools.length > 0) {
     const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
     if (lastAssistant) {
@@ -200,11 +192,7 @@ export function updateSession(
   return getSession(db, id);
 }
 
-/**
- * Atomically claims a session for a new run at the claim moment only:
- * the conditional update lands when no run is persisted. Returns false
- * when already claimed or the session is gone.
- */
+/** Atomically claims a session only when no run is persisted. */
 export function claimSessionRun(
   db: DatabaseSync,
   id: string,
@@ -231,10 +219,7 @@ export function claimSessionRun(
   return Number(result.changes) > 0;
 }
 
-/**
- * Releases a run claim only while the caller still owns it: a newer claim
- * that superseded this run keeps its status and owner untouched.
- */
+/** Releases a claim only while the caller still owns it. */
 export function releaseSessionRun(
   db: DatabaseSync,
   id: string,
@@ -254,11 +239,7 @@ export function releaseSessionRun(
   return Number(result.changes) > 0;
 }
 
-/**
- * Marks a session error only when the row still matches the record the
- * caller observed, so reconciliation cannot overwrite a newer claim or
- * any intervening write.
- */
+/** Marks error only when the row still matches the caller's observation. */
 export function markSessionErrorIfUnchanged(
   db: DatabaseSync,
   id: string,
@@ -283,6 +264,35 @@ export function deleteSession(db: DatabaseSync, id: string): boolean {
     const result = db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     db.exec('COMMIT');
     return Number(result.changes) > 0;
+  } catch (error) {
+    rollbackQuietly(db);
+    throw error;
+  }
+}
+
+/**
+ * Deletes a session, its scoped rules, and optionally its scratch trust
+ * key in one transaction: a failed delete keeps all three, and a missing
+ * session deletes nothing and returns false.
+ */
+export function deleteSessionWithTrustKey(
+  db: DatabaseSync,
+  id: string,
+  trustKey: string | null,
+): boolean {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.prepare('DELETE FROM permission_rules WHERE session_id = ?').run(id);
+    const result = db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+    if (Number(result.changes) === 0) {
+      db.exec('ROLLBACK');
+      return false;
+    }
+    if (trustKey !== null) {
+      db.prepare('DELETE FROM workspace_trust WHERE workspace_path = ?').run(trustKey);
+    }
+    db.exec('COMMIT');
+    return true;
   } catch (error) {
     rollbackQuietly(db);
     throw error;
@@ -340,12 +350,10 @@ export function mergeStats(db: DatabaseSync, sessionId: string, stats: Partial<R
 /**
  * Marks mid-flight leftovers from a restart as interrupted. Unowned
  * `running` rows always clear; owned rows clear only past the 300s stale
- * window (or beyond the small future logical-skew tolerance, so a
- * backward clock jump cannot strand an abandoned claim). Each affected
- * session advances exactly once from its persisted timestamp; sessions
- * touched only because their tool calls were interrupted keep their
- * status and owner. A fresh owned running session is excluded entirely,
- * including its active tool calls and updated_at.
+ * window (or beyond the skew tolerance). Each affected session advances
+ * once from its persisted timestamp; tool-only touches keep status and
+ * owner. A fresh owned running session is excluded entirely, including
+ * its active tool calls and updated_at.
  */
 export function cleanupStale(db: DatabaseSync): void {
   const timestamp = now();

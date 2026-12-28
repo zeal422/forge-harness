@@ -595,7 +595,7 @@ describe('custom agent permission application in subagent runs', () => {
         name: 'writer',
         permissionRules: [ruleFromConfig('write_file(docs/**)', 'allow')!],
       }),
-      { permissionMode: 'default' },
+      { permissionMode: 'default', workspaceTrusted: true },
     );
     await runner({ description: 'd', prompt: 'p', agent: 'writer' });
     expect(approvals).toEqual([]);
@@ -705,6 +705,7 @@ describe('custom agent permission application in subagent runs', () => {
         signal: new AbortController().signal,
         emit: () => undefined,
         requestApproval: async () => ({ decision: 'deny' }),
+        workspaceTrusted: true,
         hooks,
         hookFetch: fetchImpl,
         agents: [agentWith({ name: 'worker' })],

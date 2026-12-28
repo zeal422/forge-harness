@@ -268,8 +268,12 @@ export async function DELETE(req: Request, context: RouteContext) {
         500,
       );
     }
-    getStore().deleteWorkspaceTrustKey(identity.canonicalPath);
-    if (!getStore().deleteSession(id)) return apiError('Session not found', 404);
+    // Session, scoped rules, and scratch trust clear atomically: a
+    // failed delete keeps all three for retry instead of clearing trust
+    // under a surviving session.
+    if (!getStore().deleteSessionWithTrustKey(id, identity.canonicalPath)) {
+      return apiError('Session not found', 404);
+    }
     return json({ ok: true });
   }
   if (!getStore().deleteSession(id)) return apiError('Session not found', 404);

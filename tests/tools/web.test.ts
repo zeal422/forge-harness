@@ -2,7 +2,13 @@ import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { assertPublicUrl, fetchUrlTool, pinnedLookup, webSearchTool } from '@/lib/tools/web';
+import {
+  assertPublicUrl,
+  fetchUrlTool,
+  MAX_CONTENT_ENCODING_LAYERS,
+  pinnedLookup,
+  webSearchTool,
+} from '@/lib/tools/web';
 import { isBlockedIpv6Literal, isPrivateIpAddress } from '@/lib/tools/ip-validation';
 import { ToolInputError } from '@/lib/tools/types';
 import type { ToolContext } from '@/lib/tools/types';
@@ -437,8 +443,10 @@ describe('fetch_url', () => {
     const html = '<html><body><p>decoded text</p></body></html>';
     const cases = [
       ['gzip', gzipSync(html)],
+      ['x-gzip', gzipSync(html)],
       ['deflate', deflateSync(html)],
       ['br', brotliCompressSync(html)],
+      ['identity', Buffer.from(html)],
       // Codings apply in list order, so decode in reverse: "gzip, br"
       // is html -> gzip -> br on the wire.
       ['gzip, br', brotliCompressSync(gzipSync(html))],
@@ -477,6 +485,71 @@ describe('fetch_url', () => {
     await expect(
       fetchUrlTool.execute({ url: 'https://example.com/big-multi' }, ctx),
     ).rejects.toThrow(/larger than 2 MB/);
+  });
+
+  it('caps recognized Content-Encoding layers at the fixed limit', async () => {
+    const html = '<html><body><p>layered text</p></body></html>';
+    // Invariant over layer counts: bodies decode exactly up to the cap
+    // and fail decode above it, whatever the token count on the wire.
+    for (let layers = 0; layers <= MAX_CONTENT_ENCODING_LAYERS + 2; layers += 1) {
+      let rawBody = Buffer.from(html);
+      for (let index = 0; index < layers; index += 1) rawBody = gzipSync(rawBody);
+      responseQueue.push({
+        status: 200,
+        headers: {
+          'content-type': 'text/html',
+          'content-encoding': Array.from({ length: layers }, () => 'gzip').join(', '),
+        },
+        body: '',
+        rawBody,
+      });
+      const run = fetchUrlTool.execute({ url: 'https://example.com/layers' }, ctx);
+      if (layers <= MAX_CONTENT_ENCODING_LAYERS) {
+        expect((await run).output).toContain('layered text');
+      } else {
+        await expect(run).rejects.toThrow(/Too many Content-Encoding layers/);
+      }
+    }
+    // A hostile header with hundreds of tokens fails without decoding.
+    responseQueue.push({
+      status: 200,
+      headers: {
+        'content-type': 'text/html',
+        'content-encoding': Array.from({ length: 1000 }, () => 'gzip').join(', '),
+      },
+      body: '',
+      rawBody: gzipSync(html),
+    });
+    await expect(fetchUrlTool.execute({ url: 'https://example.com/hostile' }, ctx)).rejects.toThrow(
+      /Too many Content-Encoding layers/,
+    );
+    // An empty body still fails decode: the cap is enforced on the
+    // header alone, not only when a chunk arrives. No rawBody here, so
+    // the fake transport really emits zero chunks.
+    responseQueue.push({
+      status: 200,
+      headers: {
+        'content-type': 'text/html',
+        'content-encoding': 'gzip, gzip, gzip, gzip',
+      },
+      body: '',
+    });
+    await expect(
+      fetchUrlTool.execute({ url: 'https://example.com/empty-layers' }, ctx),
+    ).rejects.toThrow(/Too many Content-Encoding layers/);
+    // Unrecognized tokens do not consume the recognized-layer budget.
+    responseQueue.push({
+      status: 200,
+      headers: {
+        'content-type': 'text/html',
+        'content-encoding': 'identity, identity, gzip, identity, gzip, identity, gzip',
+      },
+      body: '',
+      rawBody: gzipSync(gzipSync(gzipSync(html))),
+    });
+    expect(
+      (await fetchUrlTool.execute({ url: 'https://example.com/mixed' }, ctx)).output,
+    ).toContain('layered text');
   });
 
   it('refuses every private DNS answer range', async () => {

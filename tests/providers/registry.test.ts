@@ -55,7 +55,8 @@ describe('provider registry', () => {
       expect(preset.defaultModel.length).toBeGreaterThan(0);
       expect(preset.docsUrl).toMatch(/^https:\/\//);
       expect(preset.models.map((model) => model.id)).toContain(preset.defaultModel);
-      if (preset.requiresAuth) expect(preset.envKeys.length).toBeGreaterThan(0);
+      if (preset.requiresAuth)
+        expect(preset.envKeys.length + (preset.oauth ? 1 : 0)).toBeGreaterThan(0);
     }
   });
 
@@ -63,8 +64,21 @@ describe('provider registry', () => {
     const presets = listProviderPresets();
     const ids = presets.map((preset) => preset.id);
     expect(new Set(ids).size).toBe(ids.length);
-    const envKeys = presets.flatMap((preset) => preset.envKeys);
-    expect(new Set(envKeys).size).toBe(envKeys.length);
+    // Count raw keys first: the only permitted duplicate is the ZenMux
+    // pair sharing ZENMUX_API_KEY inside their declared group. A third
+    // use under any other (or no) group must fail this count.
+    const rawKeys = presets.flatMap((preset) => preset.envKeys);
+    const counts = new Map<string, number>();
+    for (const key of rawKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
+    const duplicates = [...counts.entries()].filter(([, count]) => count > 1);
+    expect(duplicates).toEqual([['ZENMUX_API_KEY', 2]]);
+    const zenmuxUsers = presets
+      .filter((preset) => preset.envKeys.includes('ZENMUX_API_KEY'))
+      .map((preset) => [preset.id, preset.envKeyGroup]);
+    expect(zenmuxUsers).toEqual([
+      ['zenmux', 'zenmux'],
+      ['zenmux-anthropic', 'zenmux'],
+    ]);
   });
 
   it('ships the custom endpoint preset with a local default', () => {

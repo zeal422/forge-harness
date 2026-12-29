@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
@@ -8,9 +7,10 @@ import {
   resolveWorkspacesRoot,
 } from '../workspace';
 import { repairV7TrustSeeds } from './repositories/workspace-trust';
+import { rebuildOAuthPendingV9 } from './schema-migrations';
 
 /** Bump when SCHEMA_SQL or a migration step changes shape; drives pre-migration backups. */
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS sessions (
@@ -105,9 +105,14 @@ export const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS oauth_pending (
     state TEXT PRIMARY KEY,
     provider_id TEXT NOT NULL,
-    code_verifier TEXT NOT NULL,
-    redirect_uri TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    code_verifier TEXT,
+    redirect_uri TEXT,
+    created_at INTEGER NOT NULL,
+    flow_kind TEXT NOT NULL DEFAULT 'redirect',
+    app_origin TEXT,
+    device_code TEXT,
+    interval_ms INTEGER,
+    expires_at INTEGER
   );
   CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, created_at);
   CREATE INDEX IF NOT EXISTS idx_tools_session ON tool_calls(session_id, created_at);
@@ -255,6 +260,9 @@ function seedableManagedScratchPath(sessionId: string): string | null {
 /** Creates missing tables and brings pre-provider databases up to date. */
 export function migrate(db: DatabaseSync): void {
   db.exec(SCHEMA_SQL);
+  // Runs before the version marker advances so v8 databases rebuild their
+  // pending flows first; fresh databases already carry the v9 shape.
+  rebuildOAuthPendingV9(db);
 
   const columns = db.prepare('PRAGMA table_info(sessions)').all() as unknown as Array<{
     name: string;
@@ -413,37 +421,4 @@ export function migrate(db: DatabaseSync): void {
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 }
 
-/**
- * Copies the database aside before a migration changes it. Runs only when an
- * existing database still carries an older schema version, so it is a
- * one-time safety net per upgrade rather than a copy on every boot.
- */
-export function backupBeforeMigration(db: DatabaseSync, dbPath: string): void {
-  if (dbPath === ':memory:') return;
-  const versionRow = db.prepare('PRAGMA user_version').get() as { user_version: number };
-  if (Number(versionRow.user_version) >= SCHEMA_VERSION) return;
-  const tables = db
-    .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'")
-    .get() as { n: number };
-  if (Number(tables.n) === 0) return; // fresh file: nothing to preserve
-  // Fold the WAL into the main file first so the copy is complete. A busy
-  // checkpoint means another connection still holds the WAL open; copying
-  // the main file alone would miss those frames, so refuse the migration
-  // instead of backing up an incomplete database.
-  const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as {
-    busy?: number;
-  };
-  if (Number(checkpoint.busy ?? 0) === 1) {
-    throw new Error(
-      'Could not checkpoint the database WAL before the pre-migration backup; close other connections and restart.',
-    );
-  }
-  const backupDir = path.join(path.dirname(dbPath), 'backups');
-  fs.mkdirSync(backupDir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const target = path.join(backupDir, `harness-${stamp}.db`);
-  fs.copyFileSync(dbPath, target);
-  console.warn(
-    `[forge] backed up the database to ${target} before applying schema v${SCHEMA_VERSION}`,
-  );
-}
+export { backupBeforeMigration } from './schema-migrations';

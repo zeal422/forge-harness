@@ -30,6 +30,9 @@ export async function createLLMClientFor(
   if (preset.kind === 'anthropic') {
     return new AnthropicClient(preset, auth);
   }
+  if (preset.kind === 'responses') {
+    return new OpenAIResponsesClient(preset, auth);
+  }
   // GPT-6.x tool calling goes through the Responses API; the client itself
   // delegates text-only requests back to Chat Completions.
   if (preset.id === 'openai') {

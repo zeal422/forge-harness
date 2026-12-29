@@ -47,6 +47,15 @@ export const MOCK_PROVIDERS = [
     requiresAuth: true,
     oauthAvailable: false,
   },
+  {
+    id: 'github-copilot',
+    label: 'GitHub Copilot',
+    models: [{ id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' }],
+    defaultModel: 'gpt-5.3-codex',
+    authMethods: ['oauth'],
+    requiresAuth: true,
+    oauthAvailable: true,
+  },
 ];
 
 /**
@@ -266,6 +275,27 @@ export async function mockSettingsServer(
             credential: {
               providerId: 'openai',
               kind: 'api-key',
+              source: 'none',
+              preview: null,
+              label: null,
+              expiresAt: null,
+              updatedAt: null,
+            },
+          },
+          {
+            id: 'github-copilot',
+            label: 'GitHub Copilot',
+            kind: 'openai-compatible',
+            docsUrl: 'https://docs.github.com/copilot',
+            models: [{ id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' }],
+            defaultModel: 'gpt-5.3-codex',
+            authMethods: ['oauth'],
+            requiresAuth: true,
+            oauthAvailable: true,
+            oauthNotes: 'Device sign-in with GitHub.',
+            credential: {
+              providerId: 'github-copilot',
+              kind: 'oauth',
               source: 'none',
               preview: null,
               label: null,

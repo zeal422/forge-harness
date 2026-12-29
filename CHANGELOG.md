@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.7] - 2026-12-28
+
+### Added
+
+- Eight new provider presets (22 -> 30): ChatGPT subscription (Codex) over the Responses API with OAuth sign-in, GitHub Copilot (GPT-5.3 Codex on the Responses API) with editor headers and device-flow sign-in, NVIDIA NIM, Vercel AI Gateway, Hugging Face Router, ZenMux over the Anthropic protocol (sharing `ZENMUX_API_KEY` with its own stored credential), LM Studio, and llama.cpp server with environment-driven model lists.
+- OpenRouter OAuth login exchanges the returned code for an API key stored as the provider credential. ChatGPT sign-in uses a short-lived loopback listener on the machine running Forge and is restricted to loopback app origins (localhost, 127.0.0.1, ::1); GitHub Copilot sign-in uses the device flow with polling in Settings. OAuth tokens refresh through each provider's own strategy, including ChatGPT account routing and Copilot token re-exchange, preserving the stored accountId when a provider omits account metadata.
+- Pending OAuth flows now live in schema v9 with absolute expiry enforced at lookup and on sweeps, covering redirect, loopback, and device flows. Existing pending flows migrate as redirect flows.
+
+### Fixed
+
+- ChatGPT subscription now defaults to `gpt-6.2-sol` instead of the unsupported `gpt-5-codex` Codex API id.
+- Together AI now echoes `reasoning_content` on later requests, preserving GLM reasoning across multi-turn tool calls like the other declared presets.
+- OAuth flow pruning now honors absolute `expires_at` so 15-minute device flows survive the 10-minute sweep until expiry; the created-at cutoff applies only to legacy null-expiry rows.
+- GitHub Copilot device polling now verifies the current attempt across both token calls and rejects a superseded poll instead of overwriting a newer connected account.
+- ChatGPT OAuth is now hidden and rejected for non-loopback remote origins and Vercel deployments, while staying available on loopback/localhost-forwarded origins.
+
 ## [0.3.6] - 2026-12-28
 
 ### Fixed

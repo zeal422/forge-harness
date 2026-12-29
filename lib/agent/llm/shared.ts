@@ -1,5 +1,5 @@
 import type { AgentMessage } from '../types';
-import type { ApiKeyCredential, OAuthCredential } from '../../providers/types';
+import type { ApiKeyCredential, OAuthCredential, ProviderPreset } from '../../providers/types';
 
 export interface ProviderImage {
   /** Image media type (png, jpeg, webp, gif); never user-controlled beyond the allowlist. */
@@ -137,6 +137,39 @@ export class ToolCallAccumulators {
 }
 
 export type ProviderAuth = ApiKeyCredential | OAuthCredential | { kind: 'none' };
+
+function setHeader(headers: Record<string, string>, name: string, value: string): void {
+  // Fetch header names are case-insensitive; drop any differently-cased
+  // duplicate so the later value is the only one sent.
+  for (const existing of Object.keys(headers)) {
+    if (existing.toLowerCase() === name.toLowerCase()) delete headers[existing];
+  }
+  headers[name] = value;
+}
+
+/**
+ * Headers for provider API requests only: defaults first, preset static
+ * headers override them, auth last. Never used on OAuth token endpoints.
+ */
+export function providerRequestHeaders(
+  preset: ProviderPreset,
+  auth: ProviderAuth,
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  setHeader(headers, 'Content-Type', 'application/json');
+  setHeader(headers, 'User-Agent', 'forge-harness');
+  if (preset.kind === 'anthropic') setHeader(headers, 'anthropic-version', '2023-06-01');
+  for (const [name, value] of Object.entries(preset.headers ?? {})) {
+    setHeader(headers, name, value);
+  }
+  if (auth.kind === 'api-key') {
+    if (preset.kind === 'anthropic') setHeader(headers, 'x-api-key', auth.apiKey);
+    else setHeader(headers, 'Authorization', `Bearer ${auth.apiKey}`);
+  } else if (auth.kind === 'oauth') {
+    setHeader(headers, 'Authorization', `Bearer ${auth.accessToken}`);
+  }
+  return headers;
+}
 
 const RETRYABLE = /429|rate limit|timeout|ECONNRESET|ECONNREFUSED|fetch failed|network|5\d\d/i;
 

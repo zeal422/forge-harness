@@ -9,7 +9,16 @@ import {
   exchangeOAuthCode,
   refreshOAuthToken,
 } from '@/lib/providers/oauth';
-import { ProviderError } from '@/lib/providers/types';
+import {
+  ProviderError,
+  type OAuthCredential,
+  type ProviderCredential,
+} from '@/lib/providers/types';
+
+function asOAuth(credential: ProviderCredential): OAuthCredential {
+  if (credential.kind !== 'oauth') throw new Error('expected an oauth credential');
+  return credential;
+}
 
 const CLIENT_ID = 'test-client-id';
 const store = new HarnessStore(':memory:');
@@ -94,6 +103,11 @@ describe('OAuth authorization start', () => {
       codeVerifier: 'verifier',
       redirectUri: 'http://localhost:3000/api/providers/openai/oauth/callback',
       createdAt: Date.now(),
+      flowKind: 'redirect',
+      appOrigin: null,
+      deviceCode: null,
+      intervalMs: null,
+      expiresAt: null,
     });
     await expect(
       exchangeOAuthCode('openai', { code: 'abc', state: 'openai-seed' }, store),
@@ -130,7 +144,7 @@ describe('OAuth code exchange', () => {
       accessToken: 'access-token-123',
       refreshToken: 'refresh-token-123',
     });
-    expect(credential.expiresAt).toBeGreaterThan(Date.now());
+    expect(asOAuth(credential).expiresAt).toBeGreaterThan(Date.now());
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -168,8 +182,8 @@ describe('OAuth code exchange', () => {
     );
     const { state } = createAuthorizeStart('anthropic', 'http://localhost:3000', store);
     const credential = await exchangeOAuthCode('anthropic', { code: 'abc', state }, store);
-    expect(credential.accessToken).toBe('no-expiry-token-123');
-    expect(credential.expiresAt).toBeUndefined();
+    expect(asOAuth(credential).accessToken).toBe('no-expiry-token-123');
+    expect(asOAuth(credential).expiresAt).toBeUndefined();
   });
 
   it('adds a client secret when one is configured', async () => {
@@ -199,7 +213,7 @@ describe('OAuth code exchange', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
     const credential = await exchangeOAuthCode('anthropic', { code: 'abc', state }, after);
-    expect(credential.accessToken).toBe('token-after-restart');
+    expect(asOAuth(credential).accessToken).toBe('token-after-restart');
     after.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -216,7 +230,11 @@ describe('OAuth token refresh', () => {
       });
     });
     vi.stubGlobal('fetch', fetchMock);
-    const credential = await refreshOAuthToken('anthropic', 'refresh-token-123');
+    const credential = await refreshOAuthToken('anthropic', {
+      kind: 'oauth',
+      accessToken: 'old-access-123456',
+      refreshToken: 'refresh-token-123',
+    });
     expect(credential.accessToken).toBe('new-access-123456');
     expect(credential.refreshToken).toBe('refresh-token-123');
     expect(credential.expiresAt).toBeGreaterThan(Date.now());
@@ -229,7 +247,11 @@ describe('OAuth token refresh', () => {
         async () => new Response(JSON.stringify({ access_token: 'no-expiry' }), { status: 200 }),
       ),
     );
-    const credential = await refreshOAuthToken('anthropic', 'refresh-token-123');
+    const credential = await refreshOAuthToken('anthropic', {
+      kind: 'oauth',
+      accessToken: 'old-access-123456',
+      refreshToken: 'refresh-token-123',
+    });
     expect(credential.accessToken).toBe('no-expiry');
     expect(credential.expiresAt).toBeUndefined();
   });
@@ -240,5 +262,71 @@ describe('oauthClientSecret', () => {
     const { oauthClientSecret } = await import('@/lib/providers/oauth');
     expect(oauthClientSecret({ oauth: undefined } as never)).toBeUndefined();
     expect(oauthClientSecret({ oauth: {} } as never)).toBeUndefined();
+  });
+});
+
+describe('createAuthorizeStart shape guard', () => {
+  it('rejects providers without the standard redirect shape', async () => {
+    const { createAuthorizeStart: start } = await import('@/lib/providers/oauth');
+    expect(() => start('openrouter', 'http://localhost:3000', store)).toThrow(/not configured/);
+  });
+});
+
+describe('isOAuthAvailable loopback gating', () => {
+  it('offers ChatGPT only from loopback origins (or when origin is unknown)', async () => {
+    const { isOAuthAvailable } = await import('@/lib/providers/oauth');
+    const { requireProviderPreset } = await import('@/lib/providers/registry');
+    const chatgpt = requireProviderPreset('chatgpt');
+    expect(isOAuthAvailable(chatgpt, 'http://localhost:3000')).toBe(true);
+    expect(isOAuthAvailable(chatgpt, 'http://127.0.0.1:3000')).toBe(true);
+    expect(isOAuthAvailable(chatgpt, 'http://[::1]:3000')).toBe(true);
+    expect(isOAuthAvailable(chatgpt, 'http://LOCALHOST:3000')).toBe(true);
+    expect(isOAuthAvailable(chatgpt, 'https://forge.example.com')).toBe(false);
+    expect(isOAuthAvailable(chatgpt, 'not a url')).toBe(false);
+    expect(isOAuthAvailable(chatgpt)).toBe(true);
+    const anthropic = requireProviderPreset('anthropic');
+    expect(isOAuthAvailable(anthropic, 'https://forge.example.com')).toBe(true);
+  });
+
+  it('never offers ChatGPT on Vercel, even from loopback origins', async () => {
+    const { isOAuthAvailable } = await import('@/lib/providers/oauth');
+    const { requireProviderPreset } = await import('@/lib/providers/registry');
+    process.env.VERCEL = '1';
+    process.env.VERCEL_ENV = 'production';
+    try {
+      expect(isOAuthAvailable(requireProviderPreset('chatgpt'), 'http://localhost:3000')).toBe(
+        false,
+      );
+    } finally {
+      delete process.env.VERCEL;
+      delete process.env.VERCEL_ENV;
+    }
+  });
+});
+
+describe('atomic redemption', () => {
+  it('only lets one of two concurrent exchanges reach the token endpoint', async () => {
+    let releaseFetch: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (releaseFetch = resolve));
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    const fetchMock = vi.fn(async () => {
+      markStarted();
+      await gate;
+      return new Response(JSON.stringify({ access_token: 'winner-token-123456' }), {
+        status: 200,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { state } = createAuthorizeStart('anthropic', 'http://localhost:3000', store);
+    const first = exchangeOAuthCode('anthropic', { code: 'abc', state }, store);
+    await started;
+    await expect(exchangeOAuthCode('anthropic', { code: 'abc', state }, store)).rejects.toThrow(
+      /Unknown or expired OAuth state/,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    releaseFetch();
+    await expect(first).resolves.toMatchObject({ accessToken: 'winner-token-123456' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

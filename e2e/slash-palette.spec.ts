@@ -74,7 +74,7 @@ test('slash palette filters, navigates, completes, and opens the styled help pan
   await expect(composer).not.toHaveAttribute('aria-activedescendant', /.+/);
   const providerListbox = page.getByRole('listbox');
   await expect(providerListbox).toBeVisible();
-  await providerListbox.getByRole('option', { name: 'Anthropic' }).click();
+  await providerListbox.getByRole('option', { name: 'Anthropic', exact: true }).click();
   await expect(providerTrigger).toContainText('Anthropic');
 
   // Clicking anywhere else in the chat area dismisses it too.

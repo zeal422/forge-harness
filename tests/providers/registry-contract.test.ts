@@ -36,7 +36,7 @@ describe('provider catalog contract', () => {
 
   it('supports every advertised wire protocol', () => {
     const kinds = new Set(PROVIDER_PRESETS.map((entry) => entry.kind));
-    expect([...kinds].sort()).toEqual(['anthropic', 'openai-compatible']);
+    expect([...kinds].sort()).toEqual(['anthropic', 'openai-compatible', 'responses']);
   });
 
   it('catches duplicate ids', () => {
@@ -237,7 +237,7 @@ describe('provider catalog contract', () => {
     expect(messages).toContain('defaultModel nope is not in models');
     expect(messages).toContain('OAuth authorizeUrl must be a valid https URL');
     expect(messages).toContain('OAuth tokenUrl must be a valid https URL');
-    expect(messages).toContain('OAuth clientIdEnv is empty');
+    expect(messages).toContain('OAuth must declare exactly one of clientId and clientIdEnv');
   });
 
   it('catches empty environment keys', () => {
@@ -256,5 +256,110 @@ describe('provider catalog contract', () => {
     expect(issues.map((issue) => issue.message)).toContain(
       'requires auth but has no env key or OAuth flow',
     );
+  });
+
+  it('allows a shared env key only inside one declared group', () => {
+    const shared = (id: string, group?: string) =>
+      preset({ id, envKeys: ['SHARED_KEY'], envKeyGroup: group });
+    expect(validateProviderPresets([shared('aaa', 'grp'), shared('bbb', 'grp')])).toEqual([]);
+    expect(
+      validateProviderPresets([shared('aaa'), shared('bbb')]).map((issue) => issue.message),
+    ).toContain('env key SHARED_KEY is already used by aaa');
+    expect(
+      validateProviderPresets([shared('aaa', 'one'), shared('bbb', 'two')]).map(
+        (issue) => issue.message,
+      ),
+    ).toContain('env key SHARED_KEY is already used by aaa');
+    expect(
+      validateProviderPresets([shared('aaa', 'one'), shared('bbb')]).map((issue) => issue.message),
+    ).toContain('env key SHARED_KEY is already used by aaa');
+    expect(
+      validateProviderPresets([shared('aaa'), shared('bbb', 'one')]).map((issue) => issue.message),
+    ).toContain('env key SHARED_KEY is already used by aaa');
+  });
+
+  it('enforces exactly one client id source except for client-less OpenRouter', () => {
+    const oauthBase = {
+      flow: 'redirect' as const,
+      authorizeUrl: 'https://example.com/authorize',
+      tokenUrl: 'https://example.com/token',
+      notes: '',
+    };
+    const both = validateProviderPresets([
+      preset({
+        authMethods: ['oauth'],
+        oauth: { ...oauthBase, clientId: 'built-in', clientIdEnv: 'SOME_ENV' },
+      }),
+    ]);
+    expect(both.map((issue) => issue.message)).toContain(
+      'OAuth must declare exactly one of clientId and clientIdEnv',
+    );
+    const neither = validateProviderPresets([
+      preset({ authMethods: ['oauth'], oauth: { ...oauthBase } }),
+    ]);
+    expect(neither.map((issue) => issue.message)).toContain(
+      'OAuth must declare exactly one of clientId and clientIdEnv',
+    );
+    const openrouter = validateProviderPresets([
+      preset({ id: 'openrouter', authMethods: ['oauth'], oauth: { ...oauthBase } }),
+    ]);
+    expect(openrouter.map((issue) => issue.message)).not.toContain(
+      'OAuth must declare exactly one of clientId and clientIdEnv',
+    );
+  });
+
+  it('requires flow-specific OAuth URLs', () => {
+    const device = validateProviderPresets([
+      preset({
+        authMethods: ['oauth'],
+        oauth: {
+          flow: 'device',
+          tokenUrl: 'https://example.com/token',
+          clientId: 'built-in',
+          notes: '',
+        },
+      }),
+    ]);
+    expect(device.map((issue) => issue.message)).toContain(
+      'OAuth deviceCodeUrl must be a valid https URL',
+    );
+    const redirect = validateProviderPresets([
+      preset({
+        authMethods: ['oauth'],
+        oauth: {
+          flow: 'redirect',
+          tokenUrl: 'https://example.com/token',
+          clientId: 'built-in',
+          notes: '',
+        },
+      }),
+    ]);
+    expect(redirect.map((issue) => issue.message)).toContain(
+      'OAuth authorizeUrl must be a valid https URL',
+    );
+  });
+
+  it('validates modelsUrl and static headers', () => {
+    expect(validateProviderPresets([preset({ modelsUrl: null })])).toEqual([]);
+    expect(
+      validateProviderPresets([preset({ modelsUrl: 'http://example.com/models' })]).map(
+        (issue) => issue.message,
+      ),
+    ).toContain('modelsUrl must be null or a valid https URL');
+    expect(
+      validateProviderPresets([preset({ headers: { Authorization: 'Bearer x' } })]).map(
+        (issue) => issue.message,
+      ),
+    ).toContain('static header Authorization must not carry credentials');
+    expect(
+      validateProviderPresets([preset({ headers: { 'x-api-key': 'x' } })]).map(
+        (issue) => issue.message,
+      ),
+    ).toContain('static header x-api-key must not carry credentials');
+    expect(
+      validateProviderPresets([preset({ headers: { 'X-Test': 'a\r\nb' } })]).map(
+        (issue) => issue.message,
+      ),
+    ).toContain('static header X-Test contains CR/LF');
   });
 });

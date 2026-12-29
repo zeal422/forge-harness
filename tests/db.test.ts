@@ -71,28 +71,6 @@ describe('HarnessStore', () => {
     expect(store.listPermissionRules()[0]!.pattern).toBe('ls *');
   });
 
-  it('sweeps expired OAuth flows on the periodic timer', () => {
-    vi.useFakeTimers();
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-sweep-'));
-    const sweepStore = new HarnessStore(path.join(dir, 'sweep.db'));
-    try {
-      sweepStore.setPendingOAuthFlow({
-        state: 'stale-state',
-        providerId: 'anthropic',
-        codeVerifier: 'verifier',
-        redirectUri: 'http://localhost/cb',
-        createdAt: Date.now() - 11 * 60 * 1000,
-      });
-      // One sweep interval later the expired flow is gone from the table.
-      vi.advanceTimersByTime(5 * 60 * 1000);
-      expect(sweepStore.getPendingOAuthFlow('stale-state')).toBeNull();
-    } finally {
-      sweepStore.close();
-      vi.useRealTimers();
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   it('stores messages and nested tool calls', () => {
     const session = store.createSession();
     const message = store.appendMessage(session.id, 'assistant', 'working');
@@ -213,26 +191,6 @@ describe('HarnessStore', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('prunes expired oauth flows during stale cleanup', () => {
-    store.setPendingOAuthFlow({
-      state: 'fresh',
-      providerId: 'anthropic',
-      codeVerifier: 'verifier',
-      redirectUri: 'http://localhost:3000/api/providers/anthropic/oauth/callback',
-      createdAt: Date.now(),
-    });
-    store.setPendingOAuthFlow({
-      state: 'stale',
-      providerId: 'anthropic',
-      codeVerifier: 'verifier',
-      redirectUri: 'http://localhost:3000/api/providers/anthropic/oauth/callback',
-      createdAt: Date.now() - 11 * 60 * 1000,
-    });
-    store.cleanupStale();
-    expect(store.getPendingOAuthFlow('fresh')).not.toBeNull();
-    expect(store.getPendingOAuthFlow('stale')).toBeNull();
   });
 
   it('attaches orphan tool calls to the latest message on reload', () => {

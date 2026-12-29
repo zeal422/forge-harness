@@ -1,8 +1,8 @@
-import { json } from '@/lib/api';
+import { json, requestOrigin } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { isAnyProviderConfigured, listConfiguredProviderIds } from '@/lib/providers/credentials';
 import { listProviderPresets } from '@/lib/providers/registry';
-import { isOAuthConfigured } from '@/lib/providers/oauth';
+import { isOAuthAvailable } from '@/lib/providers/oauth';
 import { resolveWorkspacesRoot } from '@/lib/workspace';
 import { MAX_MESSAGE_BODY_BYTES } from '@/lib/agent/images';
 import { effectiveBodyLimit, isVercelDeployment } from '@/lib/deploy-target';
@@ -22,7 +22,7 @@ export interface ConfigProvider {
   oauthNotes?: string;
 }
 
-export async function GET() {
+export async function GET(req?: Request) {
   const providers: ConfigProvider[] = listProviderPresets().map((preset) => ({
     id: preset.id,
     label: preset.label,
@@ -30,7 +30,9 @@ export async function GET() {
     defaultModel: preset.defaultModel,
     authMethods: preset.authMethods,
     requiresAuth: preset.requiresAuth,
-    oauthAvailable: preset.oauth ? isOAuthConfigured(preset) : false,
+    oauthAvailable: preset.oauth
+      ? isOAuthAvailable(preset, req ? requestOrigin(req) : undefined)
+      : false,
     oauthNotes: preset.oauth?.notes,
   }));
   // Stored Settings defaults win over the FORGE_DEFAULT_PROVIDER env

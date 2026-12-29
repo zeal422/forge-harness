@@ -8,6 +8,7 @@ import {
   estimatePromptTokens,
   isRetryable,
   type ProviderAuth,
+  providerRequestHeaders,
   readErrorMessage,
   ssePayloads,
   toProviderMessages,
@@ -52,12 +53,7 @@ export class OpenAICompatibleClient implements LLMClient {
       attempt += 1;
       const { controller, cleanup } = abortableSignal(request.signal);
       try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'User-Agent': 'forge-harness',
-        };
-        if (this.auth.kind === 'api-key') headers.Authorization = `Bearer ${this.auth.apiKey}`;
-        if (this.auth.kind === 'oauth') headers.Authorization = `Bearer ${this.auth.accessToken}`;
+        const headers = providerRequestHeaders(this.preset, this.auth);
 
         const body = this.buildBody(request, request.messages, includeUsage);
 

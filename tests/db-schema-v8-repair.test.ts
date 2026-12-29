@@ -82,7 +82,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(realRoot, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         // The stale string row is repaired away; the blob-keyed row is
         // ignored (not string-keyed) and does not abort migration.
         expect(trustKeys(dbPath).filter((key) => typeof key === 'string')).toEqual([]);
@@ -119,7 +119,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(rootLink, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         // Current and earlier replacement seeds are gone; the explicit
         // project-backed row and unrelated rows stay.
         expect(trustKeys(dbPath)).toEqual([explicit, '/unrelated/keep', '/unrelated/off'].sort());
@@ -151,7 +151,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(rootLink, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         // The project-referenced replacement/s4 row stays even though it
         // is also s4's derived key; unreferenced s5 is still removed.
         expect(trustKeys(dbPath)).toEqual([`${replacement}/s4`, '/unrelated/keep'].sort());
@@ -179,7 +179,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(rootLink, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         expect(trustKeys(dbPath)).toEqual([]);
       } finally {
         store.close();
@@ -207,7 +207,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(realRoot, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         expect(trustKeys(dbPath)).toEqual([`${realRoot}/s4`]);
       } finally {
         store.close();
@@ -228,7 +228,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(realRoot, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         expect(trustKeys(dbPath)).toEqual([`${realRoot}/other`, `${realRoot}/s4`].sort());
       } finally {
         store.close();
@@ -258,7 +258,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(realRoot, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         // The explicit project folder sharing the s4 basename keeps its
         // trust row. The recorded scratch path /recorded/s9 does not
         // back its row: a recorded path may itself be a seed backfilled
@@ -306,7 +306,7 @@ describe('schema v8 trust seed repair', () => {
       }
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         expect(trustKeys(dbPath)).toEqual([]);
         expect(store.getScratchWorkspaceIdentity('s4')?.canonicalPath).toBe(
           path.join(realRoot, 's4'),
@@ -361,7 +361,7 @@ describe('schema v8 trust seed repair', () => {
     withWorkspacesRoot(realRoot, () => {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         expect(trustKeys(dbPath)).toEqual([]);
         expect(store.getScratchWorkspaceIdentity('s4')?.canonicalPath).toBe(
           path.join(replacement, 's4'),
@@ -406,7 +406,7 @@ describe('schema v8 trust seed repair', () => {
     db.close();
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(8);
+      expect(store.schemaApplied()).toBe(9);
       expect(trustKeys(dbPath)).toEqual([canonicalDir]);
     } finally {
       store.close();

@@ -1,11 +1,11 @@
-import { json } from '@/lib/api';
+import { json, requestOrigin } from '@/lib/api';
 import { getStore } from '@/lib/db';
 import { summarizeCredentials } from '@/lib/providers/credentials';
 import { listProviderPresets } from '@/lib/providers/registry';
-import { isOAuthConfigured } from '@/lib/providers/oauth';
+import { isOAuthAvailable } from '@/lib/providers/oauth';
 export const maxDuration = 300;
 
-export async function GET() {
+export async function GET(req?: Request) {
   const store = getStore();
   const summaries = summarizeCredentials(store);
   const providers = listProviderPresets().map((preset) => {
@@ -20,7 +20,9 @@ export async function GET() {
       defaultModel: preset.defaultModel,
       authMethods: preset.authMethods,
       requiresAuth: preset.requiresAuth,
-      oauthAvailable: preset.oauth ? isOAuthConfigured(preset) : false,
+      oauthAvailable: preset.oauth
+        ? isOAuthAvailable(preset, req ? requestOrigin(req) : undefined)
+        : false,
       oauthNotes: preset.oauth?.notes,
       credential,
     };

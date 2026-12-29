@@ -309,6 +309,7 @@ describe('reasoning_content echo scoping', () => {
       { presetId: 'zai', echoes: true },
       { presetId: 'zhipu', echoes: true },
       { presetId: 'fireworks', echoes: true },
+      { presetId: 'together', echoes: true },
       { presetId: 'groq', echoes: false },
       { presetId: 'custom', echoes: false },
       { presetId: 'openai', echoes: false },

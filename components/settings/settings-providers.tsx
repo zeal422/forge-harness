@@ -11,6 +11,7 @@ import {
   SOURCE_LABELS,
   type ProviderRow,
 } from './settings-provider-detail';
+import { useProviderOAuth } from './use-provider-oauth';
 
 interface TestResult {
   ok: boolean;
@@ -42,7 +43,6 @@ export function SettingsProviders({
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [tests, setTests] = useState<Record<string, TestResult>>({});
   const [note, setNote] = useState<string | null>(null);
-  const [oauthPending, setOauthPending] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'connected' | 'missing'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -61,25 +61,6 @@ export function SettingsProviders({
       setSelectedId(focusedProviderId);
     }
   }
-  const oauthCleanupRef = useRef<(() => void) | null>(null);
-  const oauthPendingRef = useRef<string | null>(null);
-  const oauthGenerationRef = useRef(0);
-  const updateOauthPending = useCallback((id: string | null) => {
-    oauthPendingRef.current = id;
-    setOauthPending(id);
-  }, []);
-
-  // Unmount (Settings closed or section switched away) cancels any pending
-  // OAuth popup handling exactly like the modal cleanup did.
-  useEffect(() => {
-    oauthGenerationRef.current += 1;
-    return () => {
-      oauthGenerationRef.current += 1;
-      oauthCleanupRef.current?.();
-      oauthCleanupRef.current = null;
-    };
-  }, []);
-
   // Monotonic refresh sequence: stale GETs must not overwrite fresher state.
   const refreshSeqRef = useRef(0);
   const refresh = useCallback(async () => {
@@ -100,6 +81,23 @@ export function SettingsProviders({
       await refresh();
     })();
   }, [refresh]);
+
+  const { oauthPending, deviceFlow, connectOAuth, isPending } = useProviderOAuth({
+    setBusyFor: (providerId, value) =>
+      setBusy((previous) => ({ ...previous, [providerId]: value })),
+    onConnected: (providerId) => {
+      setTests((previous) => {
+        if (!(providerId in previous)) return previous;
+        const next = { ...previous };
+        delete next[providerId];
+        return next;
+      });
+      void refresh();
+      onChanged();
+    },
+    onError: (message) => setError(message),
+    onNote: (message) => setNote(message),
+  });
 
   const filtered = useMemo(() => {
     if (!providers) return [];
@@ -131,7 +129,7 @@ export function SettingsProviders({
     });
 
   const saveKey = async (id: string) => {
-    if (oauthPendingRef.current) return;
+    if (isPending()) return;
     const submittedDraft = keyDrafts[id] ?? '';
     const apiKey = submittedDraft.trim();
     if (!apiKey) return;
@@ -173,7 +171,7 @@ export function SettingsProviders({
   };
 
   const test = async (id: string) => {
-    if (oauthPendingRef.current) return;
+    if (isPending()) return;
     setBusyFor(id, true);
     try {
       const result = await apiFetch<TestResult>(`/api/providers/${id}/test`, { method: 'POST' });
@@ -183,69 +181,6 @@ export function SettingsProviders({
       setTests((previous) => ({ ...previous, [id]: { ok: false, detail: message } }));
     } finally {
       setBusyFor(id, false);
-    }
-  };
-
-  const connectOAuth = async (id: string) => {
-    if (oauthPendingRef.current) return;
-    setBusyFor(id, true);
-    updateOauthPending(id);
-    const generation = oauthGenerationRef.current;
-    try {
-      const { authorizeUrl } = await apiFetch<{ authorizeUrl: string }>(
-        `/api/providers/${id}/oauth/start`,
-        { method: 'POST' },
-      );
-      if (oauthGenerationRef.current !== generation) {
-        updateOauthPending(null);
-        setBusyFor(id, false);
-        return;
-      }
-      const popup = window.open(authorizeUrl, 'forge-oauth', 'width=640,height=720');
-      if (!popup) {
-        setError(
-          'The OAuth popup was blocked by the browser. Allow popups for this site, then try again.',
-        );
-        updateOauthPending(null);
-        setBusyFor(id, false);
-        return;
-      }
-      const release = () => {
-        oauthCleanupRef.current = null;
-        updateOauthPending(null);
-      };
-      const finish = () => {
-        oauthCleanupRef.current = null;
-        window.removeEventListener('message', handler);
-        clearInterval(popupTimer);
-        try {
-          popup.close();
-        } catch {}
-        release();
-      };
-      const handler = (event: MessageEvent) => {
-        if (event.origin !== window.location.origin) return;
-        const data = event.data as { source?: string; ok?: boolean; message?: string } | null;
-        if (!data || data.source !== 'forge-oauth') return;
-        finish();
-        if (data.ok) clearTestFor(id);
-        setNote(data.message ?? (data.ok ? 'Connected.' : 'OAuth failed.'));
-        void refresh();
-        onChanged();
-        setBusyFor(id, false);
-      };
-      window.addEventListener('message', handler);
-      const popupTimer = setInterval(() => {
-        if (!popup || popup.closed) {
-          finish();
-          setBusyFor(id, false);
-        }
-      }, 1000);
-      oauthCleanupRef.current = finish;
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Failed to start the OAuth flow.');
-      setBusyFor(id, false);
-      updateOauthPending(null);
     }
   };
 
@@ -288,6 +223,23 @@ export function SettingsProviders({
           className="border-mint/25 bg-mint/[0.08] text-mint mb-3 rounded-lg border px-3 py-2 text-xs"
         >
           {note}
+        </p>
+      ) : null}
+      {deviceFlow ? (
+        <p
+          role="status"
+          className="border-line bg-surface-2 text-fg mb-3 rounded-lg border px-3 py-2 text-xs"
+        >
+          Enter code <code className="font-mono font-semibold">{deviceFlow.userCode}</code> at{' '}
+          <a
+            className="text-lime underline"
+            href={deviceFlow.verificationUri}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {deviceFlow.verificationUri}
+          </a>{' '}
+          to connect {deviceFlow.providerId}. Waiting for GitHub authorization…
         </p>
       ) : null}
       <p className="text-muted-2 mb-3 font-mono text-[9px] tracking-widest uppercase">

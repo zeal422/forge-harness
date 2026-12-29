@@ -37,10 +37,15 @@ import { addSnapshot, listSnapshots, listSnapshotsAfter } from './repositories/s
 import { truncateMessagesFrom } from './repositories/rewind';
 import {
   clearPendingOAuthFlows,
+  consumePendingOAuthFlow,
   deletePendingOAuthFlow,
+  deletePendingOAuthFlowsForProvider,
+  deletePendingOAuthFlowsForProviderOrigin,
   getPendingOAuthFlow,
+  getPendingOAuthFlowByProviderOrigin,
   prunePendingOAuthFlows,
   setPendingOAuthFlow,
+  updatePendingOAuthFlowInterval,
 } from './repositories/oauth-flows';
 import { PENDING_OAUTH_TTL_MS, type PendingOAuthFlowRecord } from './repositories/oauth-flows';
 import { compactSession } from './repositories/compaction';
@@ -344,8 +349,23 @@ export class HarnessStore {
   getPendingOAuthFlow(state: string): PendingOAuthFlowRecord | null {
     return getPendingOAuthFlow(this.db, state);
   }
+  consumePendingOAuthFlow(state: string): PendingOAuthFlowRecord | null {
+    return consumePendingOAuthFlow(this.db, state);
+  }
   deletePendingOAuthFlow(state: string): boolean {
     return deletePendingOAuthFlow(this.db, state);
+  }
+  getPendingOAuthFlowByProviderOrigin(id: string, origin: string): PendingOAuthFlowRecord | null {
+    return getPendingOAuthFlowByProviderOrigin(this.db, id, origin);
+  }
+  deletePendingOAuthFlowsForProvider(providerId: string): number {
+    return deletePendingOAuthFlowsForProvider(this.db, providerId);
+  }
+  deletePendingOAuthFlowsForProviderOrigin(providerId: string, appOrigin: string): number {
+    return deletePendingOAuthFlowsForProviderOrigin(this.db, providerId, appOrigin);
+  }
+  updatePendingOAuthFlowInterval(state: string, intervalMs: number): void {
+    updatePendingOAuthFlowInterval(this.db, state, intervalMs);
   }
   prunePendingOAuthFlows(olderThanMs: number): number {
     return prunePendingOAuthFlows(this.db, olderThanMs);

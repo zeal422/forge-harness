@@ -73,7 +73,7 @@ describe('permission_rules schema v5 migration', () => {
     );
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(8);
+      expect(store.schemaApplied()).toBe(9);
       const all = store.listPermissionRules('keep-session');
       expect(all.map((rule) => rule.pattern).sort()).toEqual(['proj*', 'sess*']);
       const project = all.find((rule) => rule.pattern === 'proj*')!;
@@ -168,7 +168,7 @@ describe('permission_rules schema v5 migration', () => {
     );
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(8);
+      expect(store.schemaApplied()).toBe(9);
       const rule = store.listPermissionRules()[0]!;
       expect(rule.scope).toBe('global');
       expect(rule.workspacePath).toBeNull();
@@ -196,7 +196,7 @@ describe('permission_rules schema v5 migration', () => {
   it('creates fresh databases at schema v8 with a trust table', () => {
     const store = new HarnessStore(':memory:');
     try {
-      expect(store.schemaApplied()).toBe(8);
+      expect(store.schemaApplied()).toBe(9);
       store.setWorkspaceTrust('/tmp/somewhere', false);
       expect(store.isWorkspaceTrusted('/tmp/somewhere')).toBe(false);
     } finally {
@@ -489,7 +489,7 @@ describe('schema v7 trust seeding', () => {
     process.env.HARNESS_WORKSPACES = dir;
     const upgraded = new HarnessStore(dbPath);
     try {
-      expect(upgraded.schemaApplied()).toBe(8);
+      expect(upgraded.schemaApplied()).toBe(9);
       expect(upgraded.isWorkspaceTrustedKey('/known/project')).toBe(true);
       expect(upgraded.isWorkspaceTrustedKey('/known/session-folder')).toBe(true);
       // An explicit untrusted decision is never overwritten by seeding.
@@ -623,7 +623,7 @@ describe('schema v7 alias-safe trust seeding', () => {
     `);
     const store = new HarnessStore(dbPath);
     try {
-      expect(store.schemaApplied()).toBe(8);
+      expect(store.schemaApplied()).toBe(9);
       const keys = trustKeys(dbPath);
       expect(keys).not.toContain(alias);
       expect(keys).not.toContain(aliasTarget);
@@ -646,7 +646,7 @@ describe('schema v7 alias-safe trust seeding', () => {
     try {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         expect(trustKeys(dbPath)).toContain(path.join(root, 's4'));
       } finally {
         store.close();
@@ -672,7 +672,7 @@ describe('schema v7 alias-safe trust seeding', () => {
     try {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         const keys = trustKeys(dbPath);
         // Missing folder s4 seeds under the canonical root, so the key
         // still matches after the folder is created and canonicalized.
@@ -703,7 +703,7 @@ describe('schema v7 alias-safe trust seeding', () => {
     try {
       const store = new HarnessStore(dbPath);
       try {
-        expect(store.schemaApplied()).toBe(8);
+        expect(store.schemaApplied()).toBe(9);
         const keys = trustKeys(dbPath);
         expect(keys).not.toContain(path.join(replacement, 's4'));
         expect(keys).not.toContain(path.join(rootLink, 's4'));
@@ -767,7 +767,7 @@ describe('schema v8 concurrent migrator', () => {
       // db1 re-read the version under its lock, saw v8 complete, and
       // ran no seeding inserts of its own.
       expect(db1SeedInserts).toEqual([]);
-      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 8 });
+      expect(db1.prepare('PRAGMA user_version').get()).toEqual({ user_version: 9 });
       const trust = db1
         .prepare('SELECT workspace_path, trusted FROM workspace_trust ORDER BY workspace_path')
         .all() as unknown as Array<{ workspace_path: string; trusted: number }>;

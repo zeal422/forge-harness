@@ -1,13 +1,25 @@
 import type { HarnessStore } from '../db';
+import { providerRequestHeaders } from '../agent/llm/shared';
 import { getProviderPreset, listProviderPresets, requireProviderPreset } from './registry';
 import { isOAuthConfigured, refreshOAuthToken } from './oauth';
 import { maskSecret } from './crypto';
-import { ProviderError, type ProviderCredential, type ProviderCredentialSummary } from './types';
+import {
+  ProviderError,
+  type OAuthCredential,
+  type ProviderCredential,
+  type ProviderCredentialSummary,
+} from './types';
 
 export type ResolvedAuth =
   | { kind: 'none'; reason: string }
   | { kind: 'api-key'; apiKey: string; source: 'stored' | 'environment' }
-  | { kind: 'oauth'; accessToken: string; refreshToken?: string; expiresAt?: number };
+  | {
+      kind: 'oauth';
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: number;
+      accountId?: string;
+    };
 
 const EXPIRY_SLACK_MS = 60_000;
 
@@ -21,12 +33,12 @@ const refreshInFlight = new Map<string, Promise<void>>();
 function refreshOnce(
   store: HarnessStore,
   providerId: string,
-  refreshToken: string,
-  refresh: (providerId: string, refreshToken: string) => Promise<ProviderCredential>,
+  stored: OAuthCredential,
+  refresh: (providerId: string, stored: OAuthCredential) => Promise<ProviderCredential>,
 ): Promise<void> {
   const existing = refreshInFlight.get(providerId);
   if (existing) return existing;
-  const promise = refresh(providerId, refreshToken)
+  const promise = refresh(providerId, stored)
     .then((refreshed) => {
       store.setProviderCredential(providerId, refreshed);
     })
@@ -49,7 +61,7 @@ export async function resolveProviderAuth(
       stored.expiresAt !== undefined && stored.expiresAt - Date.now() < EXPIRY_SLACK_MS;
     if (expired && stored.refreshToken && preset.oauth && isOAuthConfigured(preset)) {
       try {
-        await refreshOnce(store, providerId, stored.refreshToken, refreshOAuthToken);
+        await refreshOnce(store, providerId, stored, refreshOAuthToken);
       } catch {
         // Fall through and try the existing access token; the run will fail
         // with the provider's own error if it is no longer accepted.
@@ -61,6 +73,7 @@ export async function resolveProviderAuth(
           accessToken: refreshed.accessToken,
           refreshToken: refreshed.refreshToken,
           expiresAt: refreshed.expiresAt,
+          accountId: refreshed.accountId,
         };
       }
     }
@@ -69,6 +82,7 @@ export async function resolveProviderAuth(
       accessToken: stored.accessToken,
       refreshToken: stored.refreshToken,
       expiresAt: stored.expiresAt,
+      accountId: stored.accountId,
     };
   }
   if (stored?.kind === 'api-key') {
@@ -182,19 +196,16 @@ export async function testProviderConnection(
     return { ok: false, detail: auth.reason };
   }
 
-  const headers: Record<string, string> = { 'User-Agent': 'forge-harness' };
-  if (auth.kind === 'api-key') headers.Authorization = `Bearer ${auth.apiKey}`;
-  if (auth.kind === 'oauth') headers.Authorization = `Bearer ${auth.accessToken}`;
-
-  const url =
-    preset.kind === 'anthropic' ? `${preset.baseUrl}/v1/models` : `${preset.baseUrl}/models`;
-  if (preset.kind === 'anthropic') {
-    headers['anthropic-version'] = '2023-06-01';
-    if (auth.kind === 'api-key') {
-      headers['x-api-key'] = auth.apiKey;
-      delete headers.Authorization;
-    }
+  if (preset.modelsUrl === null) {
+    return {
+      ok: true,
+      detail: `${preset.label} credentials are present. No endpoint was probed.`,
+    };
   }
+  const headers = providerRequestHeaders(preset, auth);
+  const url =
+    preset.modelsUrl ??
+    (preset.kind === 'anthropic' ? `${preset.baseUrl}/v1/models` : `${preset.baseUrl}/models`);
 
   try {
     const response = await fetch(url, {
@@ -255,6 +266,7 @@ export function assertCredentialShape(input: unknown): ProviderCredential {
       refreshToken: typeof record.refreshToken === 'string' ? record.refreshToken : undefined,
       expiresAt: typeof record.expiresAt === 'number' ? record.expiresAt : undefined,
       accountLabel: typeof record.accountLabel === 'string' ? record.accountLabel : undefined,
+      accountId: typeof record.accountId === 'string' ? record.accountId : undefined,
     };
   }
   throw new ProviderError('Credential kind must be api-key or oauth.', '', 'INVALID_CREDENTIAL');

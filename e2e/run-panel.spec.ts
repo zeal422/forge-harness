@@ -325,7 +325,7 @@ test('run panel resets the model when the provider changes', async ({ page, requ
   const modelInput = page.locator('label:has-text("Model") input');
   const before = await modelInput.inputValue();
   await page.locator('label:has-text("Provider") button').first().click();
-  await page.getByRole('option', { name: 'Anthropic' }).click();
+  await page.getByRole('option', { name: 'Anthropic', exact: true }).click();
 
   await expect(modelInput).toHaveValue(anthropic!.defaultModel);
   expect(await modelInput.inputValue()).not.toBe(before);

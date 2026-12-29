@@ -17,7 +17,7 @@ export function validateProviderPresets(
 ): ProviderIssue[] {
   const issues: ProviderIssue[] = [];
   const ids = new Set<string>();
-  const envOwners = new Map<string, string>();
+  const envOwners = new Map<string, { owner: string; group: string | undefined }>();
 
   const fail = (providerId: string, message: string): void => {
     issues.push({ providerId, message });
@@ -96,13 +96,63 @@ export function validateProviderPresets(
       fail(id, 'has an OAuth flow but does not advertise oauth');
     }
     if (preset.oauth) {
-      if (!isValidHttpsUrl(preset.oauth.authorizeUrl)) {
-        fail(id, 'OAuth authorizeUrl must be a valid https URL');
+      const oauth = preset.oauth;
+      const flow = oauth.flow ?? 'redirect';
+      if (flow === 'redirect') {
+        if (!oauth.authorizeUrl || !isValidHttpsUrl(oauth.authorizeUrl)) {
+          fail(id, 'OAuth authorizeUrl must be a valid https URL');
+        }
+      } else {
+        if (!oauth.deviceCodeUrl || !isValidHttpsUrl(oauth.deviceCodeUrl)) {
+          fail(id, 'OAuth deviceCodeUrl must be a valid https URL');
+        }
+        if (oauth.authorizeUrl) {
+          fail(id, 'device OAuth flow must not declare authorizeUrl');
+        }
       }
-      if (!isValidHttpsUrl(preset.oauth.tokenUrl)) {
+      if (!isValidHttpsUrl(oauth.tokenUrl)) {
         fail(id, 'OAuth tokenUrl must be a valid https URL');
       }
-      if (!preset.oauth.clientIdEnv.trim()) fail(id, 'OAuth clientIdEnv is empty');
+      const hasClientId = Boolean(oauth.clientId?.trim());
+      const hasClientIdEnv = Boolean(oauth.clientIdEnv?.trim());
+      // OpenRouter's key exchange is client-less by design; every other
+      // client-using flow ships exactly one client id source.
+      if (id === 'openrouter') {
+        if (hasClientId || hasClientIdEnv) {
+          fail(id, 'OpenRouter OAuth must declare neither clientId nor clientIdEnv');
+        }
+      } else if (hasClientId === hasClientIdEnv) {
+        fail(id, 'OAuth must declare exactly one of clientId and clientIdEnv');
+      }
+      if (oauth.redirectUri !== undefined) {
+        try {
+          const parsed = new URL(oauth.redirectUri);
+          if (!parsed.hostname || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) {
+            fail(id, 'OAuth redirectUri must be a valid http(s) URL');
+          }
+        } catch {
+          fail(id, 'OAuth redirectUri must be a valid http(s) URL');
+        }
+      }
+    }
+
+    if (preset.modelsUrl === null) {
+      // Explicit opt-out of the connection probe; nothing to validate.
+    } else if (preset.modelsUrl !== undefined && !isValidHttpsUrl(preset.modelsUrl)) {
+      fail(id, 'modelsUrl must be null or a valid https URL');
+    }
+
+    if (preset.headers) {
+      for (const [name, value] of Object.entries(preset.headers)) {
+        const lowered = name.toLowerCase();
+        if (lowered === 'authorization' || lowered === 'x-api-key') {
+          fail(id, `static header ${name} must not carry credentials`);
+        }
+        if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) {
+          fail(id, `static header ${name} contains CR/LF`);
+        }
+        if (!name.trim()) fail(id, 'static header name is empty');
+      }
     }
 
     for (const envKey of preset.envKeys) {
@@ -111,9 +161,16 @@ export function validateProviderPresets(
         fail(id, 'has an empty env key');
         continue;
       }
-      const owner = envOwners.get(key);
-      if (owner) fail(id, `env key ${key} is already used by ${owner}`);
-      envOwners.set(key, id);
+      // Shared env keys are allowed only inside one declared group: every
+      // preset using the key must carry the same non-empty envKeyGroup.
+      const existing = envOwners.get(key);
+      const group = preset.envKeyGroup?.trim() || undefined;
+      if (existing) {
+        const shared = existing.group !== undefined && existing.group === group;
+        if (!shared) fail(id, `env key ${key} is already used by ${existing.owner}`);
+      } else {
+        envOwners.set(key, { owner: id, group });
+      }
     }
   }
 

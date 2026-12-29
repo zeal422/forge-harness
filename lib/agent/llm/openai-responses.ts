@@ -8,6 +8,7 @@ import {
   abortableSleep,
   estimatePromptTokens,
   isRetryable,
+  providerRequestHeaders,
   readErrorMessage,
   ssePayloads,
   type ProviderAuth,
@@ -173,6 +174,9 @@ export class OpenAIResponsesClient extends OpenAICompatibleClient {
   }
 
   private isResponsesRequest(request: LLMRequest): boolean {
+    // Kind 'responses' presets (ChatGPT subscription) serve every request
+    // on Responses; the OpenAI preset uses it only for GPT-6.x tool calls.
+    if (this.preset.kind === 'responses') return true;
     return (
       this.preset.id === 'openai' &&
       GPT6_RESPONSES_MODELS.has(request.model) &&
@@ -197,12 +201,14 @@ export class OpenAIResponsesClient extends OpenAICompatibleClient {
       attempt += 1;
       const { controller, cleanup } = abortableSignal(request.signal);
       try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'User-Agent': 'forge-harness',
-        };
-        if (this.auth.kind === 'api-key') headers.Authorization = `Bearer ${this.auth.apiKey}`;
-        if (this.auth.kind === 'oauth') headers.Authorization = `Bearer ${this.auth.accessToken}`;
+        const headers = providerRequestHeaders(this.preset, this.auth);
+        if (this.preset.id === 'chatgpt') {
+          headers['openai-beta'] = 'responses=experimental';
+          headers.originator = 'codex_cli_rs';
+          if (this.auth.kind === 'oauth' && this.auth.accountId) {
+            headers['chatgpt-account-id'] = this.auth.accountId;
+          }
+        }
 
         const body: Record<string, unknown> = {
           model: request.model,

@@ -8,6 +8,7 @@ import {
   estimatePromptTokens,
   isRetryable,
   type ProviderAuth,
+  providerRequestHeaders,
   readErrorMessage,
   ssePayloads,
   type ToolAccumulator,
@@ -182,16 +183,6 @@ export class AnthropicClient implements LLMClient {
     private fetchImpl: (url: string, init?: RequestInit) => Promise<Response> = fetch,
   ) {}
 
-  private authHeaders(): Record<string, string> {
-    if (this.auth.kind === 'oauth') {
-      return { Authorization: `Bearer ${this.auth.accessToken}` };
-    }
-    if (this.auth.kind === 'api-key') {
-      return { 'x-api-key': this.auth.apiKey };
-    }
-    return {};
-  }
-
   async *stream(request: LLMRequest): AsyncGenerator<LLMChunk, void, unknown> {
     let attempt = 0;
     let yielded = false;
@@ -236,12 +227,7 @@ export class AnthropicClient implements LLMClient {
         if (request.signal.aborted) throw new Error('Aborted');
         const response = await this.fetchImpl(`${this.preset.baseUrl}/v1/messages`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'anthropic-version': '2023-06-01',
-            'User-Agent': 'forge-harness',
-            ...this.authHeaders(),
-          },
+          headers: providerRequestHeaders(this.preset, this.auth),
           body: JSON.stringify(body),
           signal: controller.signal,
         });

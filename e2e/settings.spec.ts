@@ -766,7 +766,7 @@ test.describe.serial('settings window', () => {
     await page.goto('/');
     await expect(page.getByText('FORGE').first()).toBeVisible();
     await page.getByLabel(/: Provider$/).click();
-    await page.getByRole('option', { name: 'Anthropic' }).click();
+    await page.getByRole('option', { name: 'Anthropic', exact: true }).click();
     await expect(page.getByLabel(/Anthropic: Provider/)).toBeVisible();
     await page.getByLabel(/: Model$/).click();
     await page.getByRole('option', { name: 'Claude Haiku 5.5' }).click();

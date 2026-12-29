@@ -469,3 +469,74 @@ describe('testProviderConnection', () => {
     store.deleteProviderCredential('deepseek');
   });
 });
+
+describe('OAuth account id and modelsUrl handling', () => {
+  it('carries the ChatGPT account id through auth resolution', async () => {
+    store.setProviderCredential('chatgpt', {
+      kind: 'oauth',
+      accessToken: 'chatgpt-access-123456',
+      accountId: 'acct-7',
+      expiresAt: Date.now() + 3600_000,
+    });
+    const auth = await resolveProviderAuth(store, 'chatgpt');
+    expect(auth).toMatchObject({ kind: 'oauth', accountId: 'acct-7' });
+    store.deleteProviderCredential('chatgpt');
+  });
+
+  it('skips the network probe for modelsUrl null presets', async () => {
+    store.setProviderCredential('chatgpt', {
+      kind: 'oauth',
+      accessToken: 'chatgpt-access-123456',
+      expiresAt: Date.now() + 3600_000,
+    });
+    const fetchMock = vi.fn(async () => {
+      throw new Error('must not be called');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await testProviderConnection(store, 'chatgpt');
+    expect(result.ok).toBe(true);
+    expect(result.detail).toContain('No endpoint was probed');
+    expect(fetchMock).not.toHaveBeenCalled();
+    store.deleteProviderCredential('chatgpt');
+  });
+
+  it('sends static preset headers on the Copilot connection test', async () => {
+    store.setProviderCredential('github-copilot', {
+      kind: 'oauth',
+      accessToken: 'copilot-token-123456',
+      refreshToken: 'gh-token-123',
+    });
+    let capturedUrl = '';
+    let capturedHeaders = new Headers();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        capturedUrl = String(url);
+        capturedHeaders = new Headers(init?.headers);
+        return new Response(JSON.stringify({ data: [{ id: 'gpt-5.3-codex' }] }), { status: 200 });
+      }),
+    );
+    const result = await testProviderConnection(store, 'github-copilot');
+    expect(result.ok).toBe(true);
+    expect(capturedUrl).toBe('https://api.githubcopilot.com/models');
+    expect(capturedHeaders.get('editor-version')).toBe('vscode/1.95.0');
+    expect(capturedHeaders.get('authorization')).toBe('Bearer copilot-token-123456');
+    store.deleteProviderCredential('github-copilot');
+  });
+
+  it('names the panel action for oauth-only presets without credentials', async () => {
+    const auth = await resolveProviderAuth(store, 'chatgpt');
+    expect(auth.kind).toBe('none');
+    if (auth.kind === 'none') expect(auth.reason).toContain('Providers panel');
+  });
+
+  it('preserves accountId in oauth credential shape validation', async () => {
+    const { assertCredentialShape } = await import('@/lib/providers/credentials');
+    const shaped = assertCredentialShape({
+      kind: 'oauth',
+      accessToken: 'access-token-123456',
+      accountId: 'acct-shape',
+    });
+    expect(shaped).toMatchObject({ kind: 'oauth', accountId: 'acct-shape' });
+  });
+});

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -73,5 +73,85 @@ describe('manual compaction summary tail', () => {
     });
     expect(result).toMatchObject({ ok: false, reason: 'error', droppedMessages: 0 });
     expect(result.error).toMatch(/does not exist/);
+  });
+});
+
+describe('manual compaction refusal reasons', () => {
+  function seed(sessionId: string): void {
+    store.appendMessage(sessionId, 'user', 'original prompt');
+    for (let index = 0; index < 15; index += 1) {
+      store.appendMessage(sessionId, 'user', `old-${index} ${'z'.repeat(400)}`);
+    }
+  }
+
+  it('reports changed when a concurrent compaction moves the boundary during summarization', async () => {
+    const session = store.createSession();
+    seed(session.id);
+    const innerCompact = async function* (): AsyncGenerator<LLMChunk> {
+      // A concurrent compaction drops the same window first, moving the
+      // boundary the outer persist expected to find.
+      store.compactSession(session.id, { keep: 12, summary: 'inner summary' });
+      yield { type: 'text', delta: 'condensed' };
+    };
+    const result = await compactSessionHistory({
+      sessionId: session.id,
+      store,
+      workspace,
+      llmFactory: async () => ({ stream: innerCompact }) as never,
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'changed', droppedMessages: 0 });
+    expect(result.summary).toBeNull();
+  });
+
+  it('stringifies a non-Error workspace resolution failure', async () => {
+    const session = store.createSession();
+    seed(session.id);
+    const realSession = store.getSession(session.id)!;
+    const evil = { ...realSession };
+    Object.defineProperty(evil, 'workspacePath', {
+      get() {
+        throw 'workspace-boom-string';
+      },
+    });
+    const spy = vi.spyOn(store, 'getSession').mockImplementationOnce(() => evil as never);
+    try {
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        llmFactory: async () => ({ stream: scripted('condensed') }) as never,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: 'error',
+        error: 'workspace-boom-string',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('measures zero chars after when the session vanishes right after persisting', async () => {
+    const session = store.createSession();
+    seed(session.id);
+    const original = store.compactSession.bind(store);
+    const spy = vi.spyOn(store, 'compactSession').mockImplementation(((
+      ...args: Parameters<typeof original>
+    ) => {
+      const persisted = original(...args);
+      if (persisted.compacted) store.deleteSession(session.id);
+      return persisted;
+    }) as typeof original);
+    try {
+      const result = await compactSessionHistory({
+        sessionId: session.id,
+        store,
+        workspace,
+        llmFactory: async () => ({ stream: scripted('condensed summary') }) as never,
+      });
+      expect(result.ok).toBe(true);
+      expect(result.charsAfter).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

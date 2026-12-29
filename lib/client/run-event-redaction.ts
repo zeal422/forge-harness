@@ -193,6 +193,10 @@ export function sanitizeAgentEvent(event: AgentEvent, intake: StreamIntakeState)
     case 'subagent_log':
       return { ...event, message: shapeText(event.message) };
     default:
-      return event;
+      // Unknown future event types carry no designated content fields, but
+      // their payloads must not pass the intake boundary raw: shape-redact
+      // the whole value so credential-shaped values in unknown payloads
+      // are masked before any later consumer sees them.
+      return redactDeep(event, { secrets: [] });
   }
 }

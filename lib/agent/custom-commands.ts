@@ -32,7 +32,7 @@ export const MAX_COMMAND_DIAGNOSTICS = 20;
 /** Command names share the skill id convention: lowercase kebab-case. */
 export const COMMAND_NAME_PATTERN = SKILL_ID_PATTERN;
 
-const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const NO_FOLLOW = fs.constants.O_NOFOLLOW;
 
 export interface WorkspaceCustomCommand {
   name: string;

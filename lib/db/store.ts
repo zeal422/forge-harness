@@ -324,9 +324,6 @@ export class HarnessStore {
   deleteWorkspaceTrust(workspace: string): void {
     deleteWorkspaceTrust(this.db, workspaceTrustKey(workspace));
   }
-  deleteWorkspaceTrustKey(workspaceKey: string): void {
-    deleteWorkspaceTrust(this.db, workspaceKey);
-  }
   deletePermissionRule(id: string): boolean {
     return deletePermissionRule(this.db, id);
   }

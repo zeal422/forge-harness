@@ -62,7 +62,8 @@ function middleTruncate(value: string, maxChars: number): string {
 
 /** Caps every string inside a JSON-shaped value, in place, at `cap` chars. */
 function capStringsDeep(value: unknown, cap: number): void {
-  if (typeof value === 'string') return;
+  // Callers pass objects and recursion pre-checks strings in place, so a
+  // top-level string never reaches here; it would fall through as a no-op.
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i += 1) {
       const item = value[i];

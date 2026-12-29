@@ -678,3 +678,46 @@ describe('request shaping and stream resilience', () => {
     }
   });
 });
+
+describe('Anthropic stream index defaults', () => {
+  it('completes a thinking block from a stop frame with no index', async () => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse([
+        { type: 'message_start', message: { usage: { input_tokens: 7 } } },
+        {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'thinking', thinking: '', signature: '' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'plan hard' },
+        },
+        {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'signature_delta', signature: 'sig-xyz' },
+        },
+        { type: 'content_block_stop' },
+        { type: 'content_block_start', index: 1, content_block: { type: 'text' } },
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'ok' } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+        { type: 'message_stop' },
+      ]),
+    );
+    const client = new AnthropicClient(
+      preset,
+      { kind: 'api-key', apiKey: 'sk-ant-test-key' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    expect(chunks).toContainEqual(
+      expect.objectContaining({
+        type: 'thinking_block',
+        block: expect.objectContaining({ thinking: 'plan hard', signature: 'sig-xyz' }),
+      }),
+    );
+    expect(chunks).toContainEqual({ type: 'text', delta: 'ok' });
+  });
+});

@@ -88,7 +88,7 @@ Scope details that keep the guarantee airtight:
 - Digit-only assignment values under known token counter/expiry shapes pass through: `access_token_expires_at: 1734023456` or `max_tokens: 12800000` are timestamps and counters, not credentials. Keys that name real secrets (`password`, `secret`, `api_key`) stay masked even when the value is digits only, as do digit values under other token-named keys.
 - Fake-secret tests live in `tests/security-redact.test.ts`; the runner-level paths are covered in `tests/agent/session-runner-features.test.ts`.
 
-## Coverage policy: 98% gates with working-target headroom
+## Coverage policy: 99% gates with working-target headroom
 
 `vitest.config.mts` sets global thresholds on all four metrics:
 
@@ -96,13 +96,13 @@ Scope details that keep the guarantee airtight:
 coverage: {
   provider: 'v8',
   include: ['lib/**/*.ts'],
-  thresholds: { lines: 98, functions: 98, branches: 98, statements: 98 },
+  thresholds: { lines: 99, functions: 99, branches: 99, statements: 99 },
 }
 ```
 
-- `bun run test` runs with `--coverage`, so every verify fails below 98%. Merging code that lowers coverage means touching the config deliberately.
+- `bun run test` runs with `--coverage`, so every verify fails below 99%. Merging code that lowers coverage means touching the config deliberately.
 - Type-only modules (`types.ts`) and declarations are excluded from the measurement.
-- Last full verification measured 98.92% statements / 98.14% branches / 99.11% functions / 99.21% lines across `lib/`, with 1865 tests passing. Every metric clears the 98% gates with headroom (branches by 8 covered branches, functions by 10), so treat a small coverage dip as a real failure to fix, not noise to wave through.
+- Last full verification measured 99.34% statements / 99.35% branches / 99.39% functions / 99.47% lines across `lib/`, with 3001 tests passing. Every metric clears the 99% gates with headroom (branches by 27 covered branches, functions by 5), so treat a small coverage dip as a real failure to fix, not noise to wave through.
 - When adding a feature, add tests for it in the same change; if a new branch is genuinely unreachable, prefer refactoring over weakening the threshold.
 - `tests/setup.ts` points `HARNESS_DATA` at a throwaway per-worker directory, so a stray `getStore()` default never opens the real on-disk database under `data/` and parallel workers cannot fight each other for one file. Tests that need a specific location set `HARNESS_DATA` (or `HARNESS_DB`) themselves; `resetStoreForTests()` closes the store it drops, so leaked connections and their OAuth sweepers do not pile up inside a worker.
 - Recurring validated bug classes get deterministic seeded invariant tests on the shared helper or state machine, on top of the example regression: `tests/security-redaction-invariants.test.ts` (graph/JSON preservation, masking matrix, idempotence), `tests/client/prompt-evidence-invariants.test.ts` (evidence completeness, judge/allocator agreement), and `tests/client/session-mode-invariants.test.ts` (queue, freshness, clamp, monotonicity). Cross-handoff fields get compile-time exhaustive fixtures plus runtime preservation checks with distinct non-default values, and runtime claims are enforced by one contract constant in `lib/runtime-support.ts` pinned to `engines.node`, fail-fast guards, doctor diagnostics, and the matrix in `tests/runtime-support.test.ts`.

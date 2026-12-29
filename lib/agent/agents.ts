@@ -54,7 +54,7 @@ export const MAX_AGENT_PERMISSION_LIST_CHARS = 32 * 1024;
  * rejected unread instead of being loaded whole into memory.
  */
 export const MAX_AGENT_FILE_BYTES = 256 * 1024;
-const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const NO_FOLLOW = fs.constants.O_NOFOLLOW;
 const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'default', 'plan'];
 const NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export interface LoadedAgents {

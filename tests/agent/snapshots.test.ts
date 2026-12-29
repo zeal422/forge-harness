@@ -428,3 +428,79 @@ describe('snapshot branch arms', () => {
     expect(diff.changed).toEqual([]);
   });
 });
+
+describe('restoreSnapshotFiles parent verification races', () => {
+  it('skips a write entry whose validated parent realpath escapes the workspace', () => {
+    const dir = path.join(workspace, 'sub');
+    fs.mkdirSync(dir, { recursive: true });
+    const original = fs.realpathSync;
+    const spy = vi.spyOn(fs, 'realpathSync').mockImplementation(((target: fs.PathLike) => {
+      if (path.resolve(String(target)) === dir) return '/tmp/forge-elsewhere-parent';
+      return (original as (...a: unknown[]) => string)(target);
+    }) as typeof fs.realpathSync);
+    try {
+      const report = restoreSnapshotFiles(workspace, [
+        { path: 'sub/new.txt', existed: true, content: 'new content' },
+      ]);
+      expect(report.restored).toBe(0);
+      expect(report.skipped).toEqual(['sub/new.txt']);
+      expect(fs.existsSync(path.join(dir, 'new.txt'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('skips a delete entry whose parent realpath escapes the workspace', () => {
+    write('sub/gone.txt', 'to delete');
+    const dir = path.join(workspace, 'sub');
+    const original = fs.realpathSync;
+    const spy = vi.spyOn(fs, 'realpathSync').mockImplementation(((target: fs.PathLike) => {
+      if (path.resolve(String(target)) === dir) return '/tmp/forge-elsewhere-parent';
+      return (original as (...a: unknown[]) => string)(target);
+    }) as typeof fs.realpathSync);
+    try {
+      const report = restoreSnapshotFiles(workspace, [
+        { path: 'sub/gone.txt', existed: false, content: null },
+      ]);
+      expect(report.removed).toBe(0);
+      expect(report.skipped).toEqual(['sub/gone.txt']);
+      expect(read('sub/gone.txt')).toBe('to delete');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('retries the next temp candidate after an exclusive-create collision', () => {
+    write('file.txt', 'original');
+    const original = fs.openSync;
+    const candidates: string[] = [];
+    let sentinel: string | null = null;
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation(((...args: unknown[]) => {
+      const candidate = String(args[0]);
+      if (candidate.includes('.forge-restore-')) {
+        candidates.push(candidate);
+        if (sentinel === null) {
+          // Occupy the first candidate for real, then report the clash
+          // the way an exclusive create against it would.
+          sentinel = candidate;
+          fs.writeFileSync(candidate, 'sentinel');
+          throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+        }
+      }
+      return (original as (...a: unknown[]) => number)(...args);
+    }) as typeof fs.openSync);
+    try {
+      const report = restoreSnapshotFiles(workspace, [
+        { path: 'file.txt', existed: true, content: 'replacement' },
+      ]);
+      expect(report.restored).toBe(1);
+      expect(read('file.txt')).toBe('replacement');
+      expect(candidates.length).toBeGreaterThanOrEqual(2);
+      expect(candidates[1]).not.toBe(candidates[0]);
+      expect(sentinel).not.toBeNull();
+      expect(fs.readFileSync(sentinel!, 'utf8')).toBe('sentinel');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -348,5 +348,135 @@ describe('glob tool outside-workspace note', () => {
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe('search error paths', () => {
+  it('glob rejects a missing base path', async () => {
+    await expect(globTool.execute({ pattern: '**/*', path: 'missing-dir' }, ctx)).rejects.toThrow(
+      /does not exist in the workspace/,
+    );
+  });
+
+  it('glob rejects a base path that is a file', async () => {
+    fs.writeFileSync(path.join(workspace, 'file.txt'), 'x');
+    await expect(globTool.execute({ pattern: '*', path: 'file.txt' }, ctx)).rejects.toThrow(
+      /is not a directory/,
+    );
+  });
+
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+    'glob and grep surface unreadable-base scan failures from the glob engine',
+    async () => {
+      // fast-glob tolerates malformed patterns, but an unreadable base
+      // directory makes its scan throw, which both tools wrap.
+      fs.mkdirSync(path.join(workspace, 'locked'));
+      fs.writeFileSync(path.join(workspace, 'locked/a.txt'), 'x');
+      fs.chmodSync(path.join(workspace, 'locked'), 0o000);
+      try {
+        await expect(globTool.execute({ pattern: '**/*', path: 'locked' }, ctx)).rejects.toThrow(
+          /Invalid glob pattern/,
+        );
+        await expect(
+          grepTool.execute({ pattern: 'x', glob: '**/*.txt', path: 'locked' }, ctx),
+        ).rejects.toThrow(/Invalid glob filter/);
+      } finally {
+        fs.chmodSync(path.join(workspace, 'locked'), 0o755);
+      }
+    },
+  );
+
+  it('grep rejects a base path that escapes through a symlink', async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-search-out-'));
+    try {
+      fs.writeFileSync(path.join(outsideDir, 'secret.txt'), 'needle');
+      fs.symlinkSync(outsideDir, path.join(workspace, 'escape'), 'dir');
+      await expect(grepTool.execute({ pattern: 'needle', path: 'escape' }, ctx)).rejects.toThrow(
+        /resolves outside the session workspace through a symlink/,
+      );
+    } finally {
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('glob reports a single broken symlink with the singular note', async () => {
+    fs.writeFileSync(path.join(workspace, 'real.txt'), 'x');
+    fs.symlinkSync(path.join(workspace, 'nope.txt'), path.join(workspace, 'dangling.txt'));
+    const result = await globTool.execute({ pattern: '**/*' }, ctx);
+    expect(result.output).toContain('real.txt');
+    expect(result.output).toContain('[1 broken symlink match hidden]');
+    expect(result.output).not.toContain('dangling.txt');
+  });
+
+  it.skipIf(typeof process.getuid === 'function' && process.getuid() === 0)(
+    'grep walk skips an unreadable directory and still searches the rest',
+    async () => {
+      fs.mkdirSync(path.join(workspace, 'locked'));
+      fs.writeFileSync(path.join(workspace, 'locked/secret.txt'), 'needle');
+      fs.writeFileSync(path.join(workspace, 'ok.txt'), 'needle\n');
+      fs.chmodSync(path.join(workspace, 'locked'), 0o000);
+      try {
+        const result = await grepTool.execute({ pattern: 'needle' }, ctx);
+        expect(result.output).toContain('ok.txt:1: needle');
+        expect(result.output).not.toContain('secret.txt');
+      } finally {
+        fs.chmodSync(path.join(workspace, 'locked'), 0o755);
+      }
+    },
+  );
+
+  it('grep glob filter drops a file whose lstat fails', async () => {
+    fs.writeFileSync(path.join(workspace, 'gone.txt'), 'needle\n');
+    fs.writeFileSync(path.join(workspace, 'kept.txt'), 'needle\n');
+    const original = fs.lstatSync;
+    let goneCalls = 0;
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike) => {
+      if (String(target).endsWith('gone.txt')) {
+        goneCalls += 1;
+        throw Object.assign(new Error('vanished'), { code: 'ENOENT' });
+      }
+      return (original as (...a: unknown[]) => fs.Stats)(target);
+    }) as typeof fs.lstatSync);
+    try {
+      const result = await grepTool.execute({ pattern: 'needle', glob: '**/*.txt' }, ctx);
+      expect(spy).toHaveBeenCalled();
+      expect(goneCalls).toBe(1);
+      expect(result.output).toContain('kept.txt:1: needle');
+      expect(result.output).not.toContain('gone.txt');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('search default-path error messages', () => {
+  it('glob reports a missing default base with the dot path', async () => {
+    const missingCtx: ToolContext = {
+      ...ctx,
+      workspace: path.join(workspace, 'no-such-workspace'),
+    };
+    await expect(globTool.execute({ pattern: '**/*' }, missingCtx)).rejects.toThrow(
+      /Path "\." does not exist in the workspace/,
+    );
+  });
+
+  it('grep reports a missing default base with the dot path', async () => {
+    const missingCtx: ToolContext = {
+      ...ctx,
+      workspace: path.join(workspace, 'no-such-workspace'),
+    };
+    await expect(grepTool.execute({ pattern: 'x' }, missingCtx)).rejects.toThrow(
+      /Path "\." does not exist in the workspace/,
+    );
+  });
+
+  it('glob reports multiple broken symlinks with the plural note', async () => {
+    fs.writeFileSync(path.join(workspace, 'real.txt'), 'x');
+    fs.symlinkSync(path.join(workspace, 'nope-1.txt'), path.join(workspace, 'dangling-1.txt'));
+    fs.symlinkSync(path.join(workspace, 'nope-2.txt'), path.join(workspace, 'dangling-2.txt'));
+    const result = await globTool.execute({ pattern: '**/*' }, ctx);
+    expect(result.output).toContain('[2 broken symlink matches hidden]');
+    expect(result.output).not.toContain('dangling-1.txt');
+    expect(result.output).not.toContain('dangling-2.txt');
   });
 });

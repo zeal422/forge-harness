@@ -413,3 +413,120 @@ describe('schema v8 trust seed repair', () => {
     }
   });
 });
+
+function v6Db(sessionsSql: string): string {
+  const dir = tempDir('forge-v6-seed-');
+  const dbPath = path.join(dir, 'harness.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, workspace_path TEXT, scratch_workspace_path TEXT, workspace_kind TEXT NOT NULL DEFAULT 'scratch', created_at TEXT, updated_at TEXT);
+    CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, path TEXT);
+    ${sessionsSql}
+    PRAGMA user_version = 6;
+  `);
+  db.close();
+  return dbPath;
+}
+
+describe('legacy scratch seeding through a real root', () => {
+  it('does not seed a scratch folder that now resolves to a replacement target', () => {
+    const dir = tempDir('forge-v6-symlink-');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'root-')));
+    const elsewhere = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'elsewhere-')));
+    fs.symlinkSync(elsewhere, path.join(root, 's-sym'), 'dir');
+    const dbPath = v6Db(`INSERT INTO sessions VALUES ('s-sym', NULL, NULL, 'scratch', 't', 't');`);
+    withWorkspacesRoot(root, () => {
+      const store = new HarnessStore(dbPath);
+      try {
+        expect(store.schemaApplied()).toBe(9);
+        expect(trustKeys(dbPath)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    });
+  });
+
+  it('skips seeding when the workspaces root cannot be canonicalized', async () => {
+    const { vi } = await import('vitest');
+    const dir = tempDir('forge-v6-noroot-');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'root-')));
+    const dbPath = v6Db(`INSERT INTO sessions VALUES ('s-real', NULL, NULL, 'scratch', 't', 't');`);
+    const original = fs.realpathSync;
+    const spy = vi.spyOn(fs, 'realpathSync').mockImplementation(((target: fs.PathLike) => {
+      if (path.resolve(String(target)) === root) {
+        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      }
+      return (original as (...a: unknown[]) => string)(target);
+    }) as typeof fs.realpathSync);
+    try {
+      withWorkspacesRoot(root, () => {
+        const store = new HarnessStore(dbPath);
+        try {
+          expect(store.schemaApplied()).toBe(9);
+          expect(trustKeys(dbPath)).toEqual([]);
+        } finally {
+          store.close();
+        }
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('seeds the canonical-root spelling when the scratch folder is missing', () => {
+    const dir = tempDir('forge-v6-missing-');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'root-')));
+    const dbPath = v6Db(`INSERT INTO sessions VALUES ('s-miss', NULL, NULL, 'scratch', 't', 't');`);
+    withWorkspacesRoot(root, () => {
+      const store = new HarnessStore(dbPath);
+      try {
+        expect(store.schemaApplied()).toBe(9);
+        expect(trustKeys(dbPath)).toEqual([path.join(root, 's-miss')]);
+      } finally {
+        store.close();
+      }
+    });
+  });
+});
+
+describe('v7 trust repair with unusable session ids', () => {
+  it('skips a session id that cannot derive a managed path under a real root', () => {
+    const dir = tempDir('forge-v7-badid-');
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'root-')));
+    const dbPath = v7Db(
+      `INSERT INTO sessions VALUES ('bad/id', NULL, NULL, 'scratch', 't', 't');
+       INSERT INTO sessions VALUES ('good-1', NULL, NULL, 'scratch', 't', 't');`,
+      `INSERT INTO workspace_trust VALUES ('/somewhere/good-1', 1, 't');`,
+    );
+    withWorkspacesRoot(root, () => {
+      const store = new HarnessStore(dbPath);
+      try {
+        expect(store.schemaApplied()).toBe(9);
+        expect(trustKeys(dbPath)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    });
+  });
+
+  it('skips a session id that cannot derive a managed path under a symlinked root', () => {
+    const dir = tempDir('forge-v7-badid-link-');
+    const realRoot = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'root-')));
+    const linkRoot = path.join(dir, 'root-link');
+    fs.symlinkSync(realRoot, linkRoot, 'dir');
+    const dbPath = v7Db(
+      `INSERT INTO sessions VALUES ('bad/id', NULL, NULL, 'scratch', 't', 't');
+       INSERT INTO sessions VALUES ('good-2', NULL, NULL, 'scratch', 't', 't');`,
+      `INSERT INTO workspace_trust VALUES ('/somewhere/good-2', 1, 't');`,
+    );
+    withWorkspacesRoot(linkRoot, () => {
+      const store = new HarnessStore(dbPath);
+      try {
+        expect(store.schemaApplied()).toBe(9);
+        expect(trustKeys(dbPath)).toEqual([]);
+      } finally {
+        store.close();
+      }
+    });
+  });
+});

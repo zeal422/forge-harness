@@ -150,3 +150,93 @@ function emptyStream(): Response {
   });
   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
 }
+
+describe('abort observed between buffered payloads', () => {
+  function twoFrameStream(first: unknown, second: unknown): Response {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(`data: ${JSON.stringify(first)}\n\ndata: ${JSON.stringify(second)}\n\n`),
+        );
+        controller.close();
+      },
+    });
+    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  it('openai-compatible throws Aborted when the signal fires after the first payload', async () => {
+    const { OpenAICompatibleClient } = await import('@/lib/agent/llm');
+    const deepseek = requireProviderPreset('deepseek');
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async () =>
+      twoFrameStream(
+        { choices: [{ delta: { content: 'Hel' } }] },
+        { choices: [{ delta: { content: 'lo' } }] },
+      ),
+    );
+    const client = new OpenAICompatibleClient(
+      deepseek,
+      { kind: 'api-key', apiKey: 'sk-test-key-123' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const request: LLMRequest = {
+      model: 'deepseek-flash',
+      messages: userOnly,
+      tools: [],
+      signal: controller.signal,
+    };
+    const seen: string[] = [];
+    await expect(
+      (async () => {
+        for await (const chunk of client.stream(request)) {
+          if (chunk.type === 'text') {
+            seen.push(chunk.delta);
+            controller.abort();
+          }
+        }
+      })(),
+    ).rejects.toThrow('Aborted');
+    expect(seen).toEqual(['Hel']);
+  });
+
+  it('openai-responses throws Aborted when the signal fires after the first payload', async () => {
+    const { OpenAIResponsesClient } = await import('@/lib/agent/llm');
+    const openai = requireProviderPreset('openai');
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async () =>
+      twoFrameStream(
+        { type: 'response.output_text.delta', delta: 'Hel' },
+        { type: 'response.output_text.delta', delta: 'lo' },
+      ),
+    );
+    const client = new OpenAIResponsesClient(
+      openai,
+      { kind: 'api-key', apiKey: 'sk-test' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const request: LLMRequest = {
+      model: 'gpt-6.2-sol',
+      messages: userOnly,
+      tools: [
+        {
+          type: 'function',
+          function: { name: 'bash', description: 'run', parameters: { type: 'object' } },
+        },
+      ],
+      signal: controller.signal,
+    };
+    const seen: string[] = [];
+    await expect(
+      (async () => {
+        for await (const chunk of client.stream(request)) {
+          if (chunk.type === 'text') {
+            seen.push(chunk.delta);
+            controller.abort();
+          }
+        }
+      })(),
+    ).rejects.toThrow('Aborted');
+    expect(seen).toEqual(['Hel']);
+  });
+});

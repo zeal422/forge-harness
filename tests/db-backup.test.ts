@@ -266,3 +266,65 @@ describe('pre-migration database backup', () => {
     backup.close();
   });
 });
+
+describe('busy WAL checkpoint guard', () => {
+  it('refuses the pre-migration backup while another connection holds the WAL', async () => {
+    const { backupBeforeMigration } = await import('@/lib/db/schema-migrations');
+    const dbPath = path.join(dir, 'busy.db');
+    const holder = new DatabaseSync(dbPath);
+    holder.exec(
+      "PRAGMA journal_mode = WAL; CREATE TABLE t (value TEXT); INSERT INTO t VALUES ('one');",
+    );
+    const contender = new DatabaseSync(dbPath);
+    holder.exec('BEGIN IMMEDIATE');
+    holder.prepare('INSERT INTO t VALUES (?)').run('two');
+    try {
+      expect(() => backupBeforeMigration(contender, dbPath)).toThrow(
+        /Could not checkpoint the database WAL before the pre-migration backup/,
+      );
+    } finally {
+      holder.exec('ROLLBACK');
+      holder.close();
+      contender.close();
+    }
+    // With the writer gone the same call proceeds and copies the file.
+    const reopened = new DatabaseSync(dbPath);
+    try {
+      backupBeforeMigration(reopened, dbPath);
+      const backupFiles = fs
+        .readdirSync(path.join(dir, 'backups'))
+        .filter((name) => name.endsWith('.db'));
+      expect(backupFiles.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
+describe('checkpoint result without a busy field', () => {
+  it('proceeds with the backup copy when the checkpoint row omits busy', async () => {
+    const { backupBeforeMigration } = await import('@/lib/db/schema-migrations');
+    const dbPath = path.join(dir, 'nobusy.db');
+    fs.writeFileSync(dbPath, 'fake-db-bytes');
+    const fakeDb = {
+      prepare(sql: string) {
+        return {
+          get() {
+            if (sql.includes('user_version')) return { user_version: 0 };
+            if (sql.includes('sqlite_master')) return { n: 3 };
+            return { log: 0, checkpointed: 0 };
+          },
+        };
+      },
+    };
+    backupBeforeMigration(fakeDb as never, dbPath);
+    const backups = fs
+      .readdirSync(path.join(dir, 'backups'))
+      .filter((name) => name.endsWith('.db'));
+    expect(backups.length).toBeGreaterThanOrEqual(1);
+    const contents = backups.map((name) =>
+      fs.readFileSync(path.join(dir, 'backups', name), 'utf8'),
+    );
+    expect(contents).toContain('fake-db-bytes');
+  });
+});

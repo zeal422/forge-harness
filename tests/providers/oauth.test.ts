@@ -330,3 +330,24 @@ describe('atomic redemption', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('non-JSON token endpoint responses', () => {
+  it('fails the standard exchange when the token endpoint returns HTML', async () => {
+    const { state } = createAuthorizeStart('anthropic', 'http://localhost:3000', store);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('<html><body>Bad Gateway</body></html>', {
+            status: 502,
+            headers: { 'Content-Type': 'text/html' },
+          }),
+      ),
+    );
+    await expect(exchangeOAuthCode('anthropic', { code: 'abc', state }, store)).rejects.toThrow(
+      /Token endpoint returned 502/,
+    );
+    expect(store.getPendingOAuthFlow(state)).toBeNull();
+    expect(store.getProviderCredential('anthropic')).toBeNull();
+  });
+});

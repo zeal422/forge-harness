@@ -15,7 +15,7 @@ export const MAX_SKILL_WALK_ENTRIES = 500;
 export const MAX_SKILL_WALK_PER_DIR = 100;
 export const MAX_SKILL_WALK_DEPTH = 32;
 
-const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const NO_FOLLOW = fs.constants.O_NOFOLLOW;
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

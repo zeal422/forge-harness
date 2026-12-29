@@ -394,3 +394,70 @@ describe('custom command discovery failures', () => {
     expect(errors.join('\n')).toContain('could not be read');
   });
 });
+
+describe('custom command post-listing identity races', () => {
+  function spyLstatVerdict(
+    fileName: string,
+    verdict: { symbolicLink?: boolean; file?: boolean },
+  ): void {
+    const original = fs.lstatSync;
+    vi.spyOn(fs, 'lstatSync').mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+      const stat = (original as (...a: unknown[]) => fs.Stats)(target, ...rest);
+      if (String(target).endsWith(fileName)) {
+        if (verdict.symbolicLink !== undefined) stat.isSymbolicLink = () => verdict.symbolicLink!;
+        if (verdict.file !== undefined) stat.isFile = () => verdict.file!;
+      }
+      return stat;
+    }) as typeof fs.lstatSync);
+  }
+
+  it('rejects a command file swapped to a symlink after listing', () => {
+    writeCommand('deploy');
+    spyLstatVerdict('deploy.md', { symbolicLink: true });
+    const { commands, errors } = loadWorkspaceCommands(workspace);
+    expect(commands).toEqual([]);
+    expect(errors.join('\n')).toContain('symlinked command file is rejected');
+  });
+
+  it('rejects a command path that stops being a regular file after listing', () => {
+    writeCommand('deploy');
+    spyLstatVerdict('deploy.md', { symbolicLink: false, file: false });
+    const { commands, errors } = loadWorkspaceCommands(workspace);
+    expect(commands).toEqual([]);
+    expect(errors.join('\n')).toContain('command path is not a regular file');
+  });
+
+  it('loads a blank argument-hint as null', () => {
+    const dir = path.join(workspace, '.forge', 'commands');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'deploy.md'),
+      '---\ndescription: Deploy\nargument-hint:   \n---\n\nbody text\n',
+      'utf8',
+    );
+    const { commands, errors } = loadWorkspaceCommands(workspace);
+    expect(errors).toEqual([]);
+    expect(commands).toHaveLength(1);
+    expect(commands[0]!.argumentHint).toBeNull();
+  });
+
+  it('fails closed when the file descriptor link vanishes after directory verification', () => {
+    writeCommand('deploy', 'template marker');
+    const original = fs.readlinkSync;
+    let calls = 0;
+    vi.spyOn(fs, 'readlinkSync').mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+      calls += 1;
+      if (calls > 1) {
+        const error = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+        error.code = 'ENOENT';
+        throw error;
+      }
+      return (original as (...a: unknown[]) => string)(target, ...rest);
+    }) as typeof fs.readlinkSync);
+    const { commands, errors } = loadWorkspaceCommands(workspace);
+    expect(commands).toEqual([]);
+    expect(errors.join('\n')).toContain(
+      'requires readable /proc/self/fd to verify the opened file',
+    );
+  });
+});

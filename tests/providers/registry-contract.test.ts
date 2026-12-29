@@ -306,6 +306,60 @@ describe('provider catalog contract', () => {
     expect(openrouter.map((issue) => issue.message)).not.toContain(
       'OAuth must declare exactly one of clientId and clientIdEnv',
     );
+    const openrouterWithClient = validateProviderPresets([
+      preset({
+        id: 'openrouter',
+        authMethods: ['oauth'],
+        oauth: { ...oauthBase, clientId: 'built-in' },
+      }),
+    ]);
+    expect(openrouterWithClient.map((issue) => issue.message)).toContain(
+      'OpenRouter OAuth must declare neither clientId nor clientIdEnv',
+    );
+  });
+
+  it('rejects authorizeUrl on device flows and malformed redirectUri values', () => {
+    const device = validateProviderPresets([
+      preset({
+        authMethods: ['oauth'],
+        oauth: {
+          flow: 'device',
+          deviceCodeUrl: 'https://example.com/device',
+          authorizeUrl: 'https://example.com/authorize',
+          tokenUrl: 'https://example.com/token',
+          clientId: 'built-in',
+          notes: '',
+        },
+      }),
+    ]);
+    expect(device.map((issue) => issue.message)).toContain(
+      'device OAuth flow must not declare authorizeUrl',
+    );
+    const base = {
+      flow: 'redirect' as const,
+      authorizeUrl: 'https://example.com/authorize',
+      tokenUrl: 'https://example.com/token',
+      clientId: 'built-in',
+      notes: '',
+    };
+    for (const redirectUri of ['not a url', 'ftp://example.com/callback', 'http://']) {
+      const issues = validateProviderPresets([
+        preset({ authMethods: ['oauth'], oauth: { ...base, redirectUri } }),
+      ]);
+      expect(
+        issues.map((issue) => issue.message),
+        redirectUri,
+      ).toContain('OAuth redirectUri must be a valid http(s) URL');
+    }
+    const good = validateProviderPresets([
+      preset({
+        authMethods: ['oauth'],
+        oauth: { ...base, redirectUri: 'http://localhost:1455/auth/callback' },
+      }),
+    ]);
+    expect(good.map((issue) => issue.message)).not.toContain(
+      'OAuth redirectUri must be a valid http(s) URL',
+    );
   });
 
   it('requires flow-specific OAuth URLs', () => {
@@ -361,5 +415,13 @@ describe('provider catalog contract', () => {
         (issue) => issue.message,
       ),
     ).toContain('static header X-Test contains CR/LF');
+    expect(
+      validateProviderPresets([preset({ headers: { '': 'value' } })]).map((issue) => issue.message),
+    ).toContain('static header name is empty');
+    expect(
+      validateProviderPresets([preset({ headers: { '  ': 'value' } })]).map(
+        (issue) => issue.message,
+      ),
+    ).toContain('static header name is empty');
   });
 });

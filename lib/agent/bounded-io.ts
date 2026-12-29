@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { closeGuarded, fdLinkPath, resolveLink } from './skill-walk';
 
-const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const NO_FOLLOW = fs.constants.O_NOFOLLOW;
 
 export type BoundedHeadRead =
   | { kind: 'ok'; text: string; byteLength: number; truncated: boolean }

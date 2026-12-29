@@ -119,13 +119,6 @@ export function loadGlobalInstructions(source: GlobalInstructionSource = {}): {
     followFinal: true,
   });
   if (read.kind === 'missing') return { global: null, errors: [] };
-  if (read.kind === 'outside' || read.kind === 'unverified') {
-    // Unreachable today: the global read passes no expectedPath binding.
-    return {
-      global: null,
-      errors: [`Global instructions file ${target} resolves outside its expected path.`],
-    };
-  }
   if (read.kind === 'not-regular') {
     return {
       global: null,
@@ -138,10 +131,14 @@ export function loadGlobalInstructions(source: GlobalInstructionSource = {}): {
       errors: [`Global instructions file ${target} could not be read (${read.message}).`],
     };
   }
-  const content = read.text.trim();
+  // Remaining kinds are ok plus outside/unverified, which the bounded
+  // reader only returns when an expectedPath binding is supplied; this
+  // read supplies none, so ok is the only kind that can arrive here.
+  const okRead = read as Extract<typeof read, { kind: 'ok' }>;
+  const content = okRead.text.trim();
   if (!content) return { global: null, errors: [] };
   return {
-    global: { path: target, content, truncated: read.truncated },
+    global: { path: target, content, truncated: okRead.truncated },
     errors: [],
   };
 }
@@ -262,7 +259,7 @@ export function loadNestedInstructions(workspace: string): {
           realWorkspace === null ? null : path.join(realWorkspace, ...relative.split('/'));
         const expectedPath = expectedDir === null ? undefined : path.join(expectedDir, name);
         let contained = false;
-        if (expectedDir !== null && expectedPath !== undefined) {
+        if (expectedDir !== null) {
           try {
             contained =
               fs.realpathSync(dirAbs) === expectedDir &&

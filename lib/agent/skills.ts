@@ -55,7 +55,7 @@ export const MAX_SKILL_BYTES = 32 * 1024;
 export const MAX_SKILL_LABEL_CHARS = 100;
 export const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-const NO_FOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const NO_FOLLOW = fs.constants.O_NOFOLLOW;
 
 export interface LoadedSkills {
   skills: WorkspaceSkill[];

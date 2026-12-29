@@ -527,3 +527,17 @@ describe('bash log placement under deployment defaults', () => {
     }
   });
 });
+
+describe('runBash secret resolution', () => {
+  it('falls back to shape-only redaction when the secret provider returns a non-array', async () => {
+    const result = await runBash({
+      command: 'echo password=hunter2hunter2',
+      workspace,
+      signal: new AbortController().signal,
+      secrets: (() => 'not-an-array') as never,
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('hunter2hunter2');
+    expect(result.stdout).toContain('[redacted]');
+  });
+});

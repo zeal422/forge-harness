@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.8] - 2026-12-29
+
+### Changed
+
+- Coverage gates raised from 98% to 99% on all four metrics (statements, branches, functions, and lines across `lib/`), backed by behavior tests for previously uncovered error paths in the search tools, OAuth flows, database repositories, shell parsers, LLM stream adapters, and redactors.
+- Dead code removed (`sameCanonicalPath`, the unused workspace-trust key wrapper) and unreachable defensive branches simplified across the instruction loaders, hook redirects, session response fitting, and IP validation. Migration rollback paths now share the existing quiet-rollback helper, and no-follow file opens use the platform constant directly.
+
+### Fixed
+
+- Unknown client SSE event types are now shape-redacted at the stream intake boundary instead of being passed through raw, so credential-shaped values in future event payloads are masked before reaching later consumers.
+
 ## [0.3.7] - 2026-12-28
 
 ### Added

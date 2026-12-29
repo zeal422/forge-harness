@@ -193,3 +193,47 @@ describe('fitSessionResponse branch arms', () => {
     expect(withPending.session.systemPrompt).toHaveLength(4000);
   });
 });
+
+describe('schema maxima slicing of project identity fields', () => {
+  it('caps an over-long detail projectId and workspacePath on the Vercel fit path', () => {
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const detail = baseDetail({
+      projectId: 'p'.repeat(300),
+      workspacePath: `/work/${'x'.repeat(6000)}`,
+      messages: [plainMessage(1, 'small')],
+    } as never);
+    const fitted = fitSessionResponse(detail);
+    expect(fitted.session.projectId).toHaveLength(128);
+    expect(fitted.session.projectId).toBe('p'.repeat(128));
+    expect(fitted.session.workspacePath).toHaveLength(4096);
+    expect(fitted.session.workspacePath!.startsWith('/work/')).toBe(true);
+  });
+
+  it('keeps null detail projectId and workspacePath null through the fit', () => {
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const detail = baseDetail({
+      projectId: null,
+      workspacePath: null,
+      messages: [plainMessage(1, 'small')],
+    } as never);
+    const fitted = fitSessionResponse(detail);
+    expect(fitted.session.projectId).toBeNull();
+    expect(fitted.session.workspacePath).toBeNull();
+  });
+
+  it('caps an over-long list summary projectId and workspacePath', async () => {
+    setEnv({ VERCEL: '1', VERCEL_ENV: 'production' });
+    const { fitSessionList } = await import('@/lib/session-response');
+    const summary = {
+      ...baseDetail(),
+      projectId: 'q'.repeat(300),
+      workspacePath: `/w/${'y'.repeat(6000)}`,
+      messages: undefined,
+      todos: undefined,
+      systemPrompt: undefined,
+    } as never;
+    const listed = fitSessionList([summary]);
+    expect(listed[0]!.projectId).toBe('q'.repeat(128));
+    expect(listed[0]!.workspacePath).toHaveLength(4096);
+  });
+});

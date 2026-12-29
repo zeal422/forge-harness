@@ -97,10 +97,6 @@ export function canonicalPathOrNull(target: string): string | null {
   }
 }
 
-export function sameCanonicalPath(left: string, right: string): boolean {
-  return canonicalPathKey(left) === canonicalPathKey(right);
-}
-
 /**
  * True when two workspace references name the same folder without following
  * symlinks: snapshot binding compares the path a session resolved to at

@@ -442,4 +442,33 @@ describe('replay-state accounting', () => {
       base + 40 + 10 + 12 + 30 + JSON.stringify(messages[1]!.responsesOutput![0]).length,
     );
   });
+
+  it('counts a thinking block that carries no prefix hash', () => {
+    const messages: AgentMessage[] = [
+      system(),
+      {
+        role: 'assistant',
+        content: 'ab',
+        thinkingBlocks: [{ type: 'thinking', thinking: 'xyz', signature: 'w', afterBlocks: 0 }],
+      },
+    ];
+    const base = historyChars([system(), { role: 'assistant', content: '' }]);
+    expect(historyChars(messages)).toBe(base + 2 + 3 + 1);
+  });
+
+  it('falls back when the summarizer returns only whitespace', async () => {
+    const messages: AgentMessage[] = [system(), user('first prompt')];
+    for (let index = 0; index < 14; index += 1) {
+      messages.push(user(`old-${index} ${'x'.repeat(4_000)}`));
+    }
+    messages.push(user('recent one'), user('recent two'));
+    const result = await compactHistory(messages, {
+      maxChars: 20_000,
+      keepRecent: 2,
+      summarizer: async () => '   \n\t  ',
+    });
+    expect(result.status).toBe('compacted');
+    expect(result.summary).toContain('Older context omitted');
+    expect(result.messages[1]?.content).toContain('Older context omitted');
+  });
 });

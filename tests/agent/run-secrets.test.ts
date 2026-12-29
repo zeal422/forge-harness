@@ -448,3 +448,14 @@ describe('maskUrlPasswordsDeep', () => {
     expect(JSON.stringify(masked)).toContain('"__proto__":"https://user:[redacted]@example.test/"');
   });
 });
+
+describe('redactStoredToolCall with missing args', () => {
+  it('treats absent args as an empty record', () => {
+    const redacted = redactStoredToolCall(
+      toolCall({ args: undefined as never, result: 'ran clean', data: null }),
+      ['somesecretvalue1'],
+    );
+    expect(redacted.args).toEqual({});
+    expect(redacted.result).toBe('ran clean');
+  });
+});

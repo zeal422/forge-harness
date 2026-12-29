@@ -28,7 +28,7 @@ Agents working in this repo should read `AGENTS.md` and `LESSONS.md` before edit
 - **Persistent history**: SQLite stores sessions, messages, tool calls, diffs, token usage, todos, permission rules and snapshots. Reload the page and the run is still there.
 - **Context compaction**: histories are held to a 160,000-character budget (message content plus tool-call names and arguments). Older messages are summarized, oversized tool results and assistant texts are trimmed with markers, and retained user messages, tool-call arguments, and tool pairs stay intact. If history still cannot fit, the run stops before the model call with an actionable error instead of sending an over-budget request. Manual `/compact` persists the reduction and warns when the result is still over budget. When the summarizer fails or returns no usable text, manual compaction still applies a deterministic fallback note and the UI warns that a fallback was used (`summarySource: 'fallback'`, versus `'model'`). Client-facing compaction summaries are redacted copies.
 - **Live UI**: chat timeline, collapsible tool cards with args, output and diffs, inline approvals, question cards, file tree with code preview, todo tracker, run statistics and a context meter.
-- **Quality gates**: TypeScript strict mode, ESLint 9, Prettier, Vitest with enforced 98% coverage thresholds, Playwright e2e, accessibility checks and visual baselines.
+- **Quality gates**: TypeScript strict mode, ESLint 9, Prettier, Vitest with enforced 99% coverage thresholds, Playwright e2e, accessibility checks and visual baselines.
 
 ## Quick start
 
@@ -303,7 +303,7 @@ bun run verify       # architecture guard + typecheck + lint + format + tests
 bun run check        # golden gate: verify + build
 ```
 
-`bun run test` runs Vitest with coverage and enforces the thresholds from `vitest.config.mts` (98% statements, branches, functions, and lines on `lib/`). The test command fails when a threshold is missed. The suite covers file tools (including symlink escapes and binary files), bash (timeouts, aborts, truncation, blocked commands, sandbox wrapping), glob/grep, permission matrices, history compaction, the full agent loop (tools, approvals with comments, questions, todos, subagents, background tasks, steering, snapshots, cost, hooks, turn limits), the MCP stdio client against a real child-process server, the LLM adapters (SSE parsing, retries, aborts), the provider credential chain and OAuth, the SQLite store (including snapshot and rewind queries), and the web tools with mocked network transports.
+`bun run test` runs Vitest with coverage and enforces the thresholds from `vitest.config.mts` (99% statements, branches, functions, and lines on `lib/`). The test command fails when a threshold is missed. The suite covers file tools (including symlink escapes and binary files), bash (timeouts, aborts, truncation, blocked commands, sandbox wrapping), glob/grep, permission matrices, history compaction, the full agent loop (tools, approvals with comments, questions, todos, subagents, background tasks, steering, snapshots, cost, hooks, turn limits), the MCP stdio client against a real child-process server, the LLM adapters (SSE parsing, retries, aborts), the provider credential chain and OAuth, the SQLite store (including snapshot and rewind queries), and the web tools with mocked network transports.
 
 Playwright expects Chromium. If the bundled browser revision is unavailable, point `PLAYWRIGHT_EXECUTABLE_PATH` at an existing Chromium binary.
 

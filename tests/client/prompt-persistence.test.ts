@@ -6,6 +6,7 @@ import {
   messageMatchesPrompt,
   pollingErrorPersisted,
   promptEvidenceAtSteer,
+  promptFoundInTranscript,
   promptPersistedInSettled,
   promptTextMatches,
 } from '@/lib/client/run-events';
@@ -283,6 +284,112 @@ describe('redaction-aware prompt matching', () => {
     ).toBe(true);
     expect(
       allocatePersistedCopies([{ content: 'ship green', imageData: [], evidence }], settledBoth),
+    ).toEqual([true]);
+  });
+});
+
+describe('prompt matching branch coverage', () => {
+  it('requires every non-empty middle settled segment to appear in order', () => {
+    const settled = 'start [redacted] middle [redacted] end';
+    expect(promptTextMatches('start SECRET middle OTHER end', settled)).toBe(true);
+    expect(promptTextMatches('start end', settled)).toBe(false);
+    expect(
+      promptTextMatches('start SECRETmiddleOTHER end', 'start [redacted]middle[redacted] end'),
+    ).toBe(true);
+  });
+
+  it('falls back to the latest user prompt when the pending index is not a user row', () => {
+    const previous = [user('u1', 'hello'), assistant('a1')];
+    const settled = [user('s1', 'hello')];
+    expect(promptFoundInTranscript(previous, settled, 1)).toBe(true);
+    expect(promptFoundInTranscript(previous, settled, 99)).toBe(true);
+    expect(promptFoundInTranscript([assistant('a0')], settled, 0)).toBe(false);
+    expect(promptFoundInTranscript(previous, settled, null)).toBe(true);
+  });
+
+  it('matches image attachment data per image when counting occurrences', () => {
+    const withImages: ChatMessage = {
+      ...user('srv1', 'look'),
+      meta: {
+        images: [
+          { data: 'img-1', mediaType: 'image/png' },
+          { data: 'img-2', mediaType: 'image/png' },
+        ],
+      },
+    };
+    expect(countPromptOccurrences([withImages], 'look', ['img-1', 'img-2'])).toBe(1);
+    expect(countPromptOccurrences([withImages], 'look', ['img-1', 'other'])).toBe(0);
+    expect(countPromptOccurrences([withImages], 'look', ['img-1'])).toBe(0);
+  });
+
+  it('treats a prior-local prompt without evidence ids as an empty exclusion set', () => {
+    const settled = [user('n1', 'ship green')];
+    expect(
+      promptPersistedInSettled({
+        settledMessages: settled,
+        content: 'ship green',
+        imageData: [],
+        baseCount: 5,
+        priorOccurrences: 0,
+        priorLocalPrompts: [{ content: 'unrelated', imageData: [] }],
+      }),
+    ).toBe(true);
+    const evidence = {
+      baseCount: 0,
+      priorOccurrences: 1,
+      priorLocalPrompts: [{ content: 'ship green', imageData: [] }],
+    };
+    expect(
+      allocatePersistedCopies([{ content: 'ship green', imageData: [], evidence }], settled),
+    ).toEqual([false]);
+  });
+
+  it('defaults server-occurrence padding to the prior count in the allocator', () => {
+    const evidence = {
+      baseCount: 0,
+      priorOccurrences: 1,
+      priorEvidenceIds: ['old'],
+    };
+    const settled = [user('old', 'ship green'), user('new', 'ship green')];
+    expect(
+      allocatePersistedCopies([{ content: 'ship green', imageData: [], evidence }], settled),
+    ).toEqual([true]);
+    expect(
+      allocatePersistedCopies([{ content: 'ship green', imageData: [], evidence }], [settled[0]!]),
+    ).toEqual([false]);
+  });
+});
+
+describe('persisted-copy padding defaults', () => {
+  it('defaults prior server occurrences to the prior count in the growth proof', () => {
+    const settled = [user('old', 'ship green'), user('new', 'ship green')];
+    const args = {
+      content: 'ship green',
+      imageData: [] as string[],
+      baseCount: 99,
+      priorOccurrences: 1,
+      priorEvidenceIds: ['old'],
+    };
+    expect(promptPersistedInSettled({ ...args, settledMessages: settled })).toBe(true);
+    expect(promptPersistedInSettled({ ...args, settledMessages: [settled[0]!] })).toBe(false);
+  });
+
+  it('allocates by base count when no prior-occurrence evidence exists', () => {
+    const settled = [user('m1', 'ship green'), user('m2', 'ship green')];
+    expect(
+      allocatePersistedCopies(
+        [{ content: 'ship green', imageData: [], evidence: { baseCount: 1 } }],
+        settled,
+      ),
+    ).toEqual([true]);
+    expect(
+      allocatePersistedCopies(
+        [{ content: 'ship green', imageData: [], evidence: { baseCount: 1 } }],
+        [settled[0]!],
+      ),
+    ).toEqual([false]);
+    expect(
+      allocatePersistedCopies([{ content: 'ship green', imageData: [] }], [settled[0]!]),
     ).toEqual([true]);
   });
 });

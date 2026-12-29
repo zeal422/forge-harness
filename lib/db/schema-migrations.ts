@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { rollbackQuietly } from './mappers';
 import { SCHEMA_VERSION } from './schema';
 
 /**
@@ -40,13 +41,7 @@ export function rebuildOAuthPendingV9(db: DatabaseSync): void {
     }
     db.exec('COMMIT');
   } catch (error) {
-    if (db.isTransaction) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Preserve the original migration error below.
-      }
-    }
+    rollbackQuietly(db);
     throw error;
   }
 }

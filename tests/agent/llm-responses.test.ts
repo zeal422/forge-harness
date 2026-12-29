@@ -657,3 +657,30 @@ describe('factory selection', () => {
     }
   });
 });
+
+describe('OpenAIResponsesClient duplicate and unknown events', () => {
+  it('suppresses a repeated output item and ignores unknown event types', async () => {
+    const events = turnOneEvents();
+    const duplicated = [
+      events[0],
+      { type: 'response.queued' },
+      ...events.slice(1, events.length - 1),
+      // Repeat of the reasoning item done frame: same dedupe key.
+      events[0],
+      events[events.length - 1],
+    ];
+    const fetchMock = vi.fn(async () => sseResponse(duplicated));
+    const client = new OpenAIResponsesClient(
+      openai,
+      { kind: 'api-key', apiKey: 'sk-test' },
+      fetchMock as unknown as typeof fetch,
+    );
+    const chunks = await collect(client, makeRequest());
+    const outputs = chunks.filter((chunk) => chunk.type === 'responses_output');
+    expect(outputs).toHaveLength(2);
+    expect(chunks.filter((chunk) => chunk.type === 'text')).toEqual([
+      { type: 'text', delta: 'working' },
+    ]);
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: 'tool_calls' });
+  });
+});

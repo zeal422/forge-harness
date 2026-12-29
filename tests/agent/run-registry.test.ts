@@ -550,3 +550,96 @@ describe('question option ids and scoped answers', () => {
     await expect(second).resolves.toBe('');
   });
 });
+
+describe('RunRegistry workspace use and stale finishes', () => {
+  it('reports a workspace in use only for other running sessions', () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1', '/tmp/forge-ws-shared');
+    expect(registry.isWorkspaceInUse('/tmp/forge-ws-shared')).toBe(true);
+    expect(registry.isWorkspaceInUse('/tmp/forge-ws-shared', 's1')).toBe(false);
+    expect(registry.isWorkspaceInUse('/tmp/forge-ws-other')).toBe(false);
+    registry.finish('s1', 'completed');
+    expect(registry.isWorkspaceInUse('/tmp/forge-ws-shared')).toBe(false);
+  });
+
+  it('keeps a replaced question pending when the superseded attempt aborts', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const first = new AbortController();
+    const second = new AbortController();
+    const firstPromise = registry.requestQuestion('s1', question('q1'), first.signal);
+    const secondPromise = registry.requestQuestion(
+      's1',
+      { ...question('q2'), interactionId: 'int-q1' },
+      second.signal,
+    );
+    first.abort();
+    await expect(firstPromise).resolves.toBe('');
+    // The newer pending question sharing the interaction id survived the
+    // superseded attempt's cleanup and can still be answered.
+    expect(registry.answerQuestion('s1', 'q2', 'int-q1', 'blue')).toBe('resolved');
+    await expect(secondPromise).resolves.toBe('blue');
+    registry.finish('s1', 'completed');
+  });
+
+  it('keeps a replaced approval pending when the superseded attempt aborts', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const first = new AbortController();
+    const second = new AbortController();
+    const firstPromise = registry.requestApproval('s1', approval('c1'), first.signal);
+    const secondPromise = registry.requestApproval(
+      's1',
+      { ...approval('c2'), interactionId: 'int-c1' },
+      second.signal,
+    );
+    first.abort();
+    await expect(firstPromise).resolves.toEqual({ decision: 'deny' });
+    expect(registry.resolveApproval('s1', 'c2', 'int-c1', 'allow')).toBe(true);
+    await expect(secondPromise).resolves.toEqual({ decision: 'allow' });
+    registry.finish('s1', 'completed');
+  });
+
+  it('rejects an over-long literal answer to a question without options', async () => {
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const promise = registry.requestQuestion(
+      's1',
+      { ...question('q1'), options: undefined },
+      new AbortController().signal,
+    );
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', 'x'.repeat(8_001))).toBe(
+      'answer-too-long',
+    );
+    expect(registry.answerQuestion('s1', 'q1', 'int-q1', 'short')).toBe('resolved');
+    await expect(promise).resolves.toBe('short');
+    registry.finish('s1', 'completed');
+  });
+});
+
+describe('run interaction callbacks', () => {
+  it('defaults the question instance id to the call id', async () => {
+    const { createRunInteractionCallbacks } = await import('@/lib/agent/run-interactions');
+    const registry = new RunRegistry();
+    registry.start('s1', 'r1');
+    const callbacks = createRunInteractionCallbacks({
+      registry,
+      sessionId: 's1',
+      signal: new AbortController().signal,
+    });
+    const promise = callbacks.askUser(
+      'Which?',
+      ['red'],
+      'call-9',
+      undefined,
+      undefined,
+      'int-9',
+      undefined,
+    );
+    const pending = registry.listPending('s1').questions[0]!;
+    expect(pending.toolCallInstanceId).toBe('call-9');
+    expect(registry.answerQuestion('s1', 'call-9', 'int-9', 'red')).toBe('resolved');
+    await expect(promise).resolves.toBe('red');
+    registry.finish('s1', 'completed');
+  });
+});

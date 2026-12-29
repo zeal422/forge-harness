@@ -6,6 +6,7 @@ import {
   managedWorkspacePath,
   resolveWorkspacesRoot,
 } from '../workspace';
+import { rollbackQuietly } from './mappers';
 import { repairV7TrustSeeds } from './repositories/workspace-trust';
 import { rebuildOAuthPendingV9 } from './schema-migrations';
 
@@ -185,13 +186,7 @@ function rebuildPermissionRulesWithSessionFk(db: DatabaseSync): void {
     db.exec('CREATE INDEX IF NOT EXISTS idx_rules_tool ON permission_rules(tool)');
     db.exec('COMMIT');
   } catch (error) {
-    if (db.isTransaction) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Preserve the original migration error below.
-      }
-    }
+    rollbackQuietly(db);
     throw error;
   }
 }
@@ -212,13 +207,7 @@ function execMigrationTransaction(db: DatabaseSync, statements: string[]): void 
     for (const statement of statements) db.exec(statement);
     db.exec('COMMIT');
   } catch (error) {
-    if (db.isTransaction) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Preserve the original migration error below.
-      }
-    }
+    rollbackQuietly(db);
     throw error;
   }
 }
@@ -317,13 +306,7 @@ export function migrate(db: DatabaseSync): void {
     }
     db.exec('COMMIT');
   } catch (error) {
-    if (db.isTransaction) {
-      try {
-        db.exec('ROLLBACK');
-      } catch {
-        // Preserve the original migration error below.
-      }
-    }
+    rollbackQuietly(db);
     throw error;
   }
   // Snapshots bind to the workspace they were captured in so a rewind can
@@ -407,13 +390,7 @@ export function migrate(db: DatabaseSync): void {
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       db.exec('COMMIT');
     } catch (error) {
-      if (db.isTransaction) {
-        try {
-          db.exec('ROLLBACK');
-        } catch {
-          // Preserve the original migration error below.
-        }
-      }
+      rollbackQuietly(db);
       throw error;
     }
   }

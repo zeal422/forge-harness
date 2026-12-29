@@ -30,6 +30,13 @@ const HOOK_TIMEOUT_MS = 5_000;
 const HOOK_OUTPUT_CHARS = 4_000;
 /** Hook response bodies are tiny JSON documents; anything bigger is ignored. */
 const HOOK_RESPONSE_MAX_CHARS = 100_000;
+/** Headers coupled to a request body; dropped when a redirect rewrites to GET. */
+const BODY_COUPLED_HEADERS = new Set([
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'transfer-encoding',
+]);
 
 export interface HookToolPayload {
   callId: string;
@@ -161,13 +168,7 @@ async function pinnedHookFetch(input: string, init?: RequestInit): Promise<Respo
         // Drop every body-coupled header, not just Content-Type, so a
         // redirected GET can never carry stale body framing.
         for (const key of Object.keys(headers)) {
-          const lower = key.toLowerCase();
-          if (
-            lower === 'content-type' ||
-            lower === 'content-length' ||
-            lower === 'content-encoding' ||
-            lower === 'transfer-encoding'
-          ) {
+          if (BODY_COUPLED_HEADERS.has(key.toLowerCase())) {
             delete headers[key];
           }
         }

@@ -243,3 +243,61 @@ describe('OpenRouter atomic redemption', () => {
     }
   });
 });
+
+describe('OpenRouter entry ownership', () => {
+  it('rejects a seeded exchange that is not the current attempt after a start', async () => {
+    const start = await startOAuthFlow('openrouter', ORIGIN, store);
+    if (start.kind !== 'redirect') throw new Error('expected redirect');
+    store.setPendingOAuthFlow({
+      state: 'seeded-other-state',
+      providerId: 'openrouter',
+      codeVerifier: 'seeded-verifier',
+      redirectUri: `${ORIGIN}/api/providers/openrouter/oauth/callback`,
+      createdAt: Date.now(),
+      flowKind: 'redirect',
+      appOrigin: ORIGIN,
+      deviceCode: null,
+      intervalMs: null,
+      expiresAt: Date.now() + 600_000,
+    });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ key: 'sk-or-x' })));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      exchangeOAuthCode('openrouter', { code: 'x', state: 'seeded-other-state' }, store, ORIGIN),
+    ).rejects.toThrow(/Unknown or expired OAuth flow/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects exchanges that omit state or origin at dispatch', async () => {
+    await expect(exchangeOAuthCode('openrouter', { code: 'x' }, store)).rejects.toThrow(
+      /Unknown or expired OAuth flow/,
+    );
+    const start = await startOAuthFlow('openrouter', ORIGIN, store);
+    if (start.kind !== 'redirect') throw new Error('expected redirect');
+    await expect(
+      exchangeOAuthCode('openrouter', { code: 'x', state: start.state }, store),
+    ).rejects.toThrow(/Unknown or expired OAuth flow/);
+  });
+});
+
+describe('OpenRouter non-JSON token response', () => {
+  it('fails the exchange when the key endpoint returns HTML', async () => {
+    const start = await startOAuthFlow('openrouter', ORIGIN, store);
+    if (start.kind !== 'redirect') throw new Error('expected redirect');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('<html><body>Bad Gateway</body></html>', {
+            status: 502,
+            headers: { 'Content-Type': 'text/html' },
+          }),
+      ),
+    );
+    await expect(
+      exchangeOAuthCode('openrouter', { code: 'x', state: start.state }, store, ORIGIN),
+    ).rejects.toThrow(/Key endpoint returned 502/);
+    expect(store.getPendingOAuthFlow(start.state)).toBeNull();
+    expect(store.getProviderCredential('openrouter')).toBeNull();
+  });
+});

@@ -41,8 +41,10 @@ function parseIpv6Groups(address: string): number[] | null {
       ? null
       : groups;
   };
-  const head = parsePart(halves[0] ?? '');
-  const tail = halves.length === 2 ? parsePart(halves[1] ?? '') : [];
+  // split always yields at least one element, and halves[1] exists when
+  // length is 2, so both indexes are defined here.
+  const head = parsePart(halves[0]!);
+  const tail = halves.length === 2 ? parsePart(halves[1]!) : [];
   if (head === null || tail === null) return null;
   const missing = 8 - head.length - tail.length - tailGroups.length;
   if (halves.length === 1 ? missing !== 0 : missing < 0) return null;
@@ -76,10 +78,8 @@ function embeddedIpv4(groups: number[] | null): string | null {
   const nat64 =
     groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((group) => group === 0);
   if (!compatible && !nat64) return null;
-  const sixth = groups[6];
-  const seventh = groups[7];
-  if (sixth === undefined || seventh === undefined) return null;
-  return ipv4FromGroups(sixth, seventh);
+  // Length is exactly 8 above, so both groups exist.
+  return ipv4FromGroups(groups[6]!, groups[7]!);
 }
 
 function isLocalNat64Prefix(groups: number[] | null): boolean {

@@ -142,7 +142,6 @@ export function parseSlashCommand(
   const match = trimmed.match(/^\/(\S+)(?:\s+([\s\S]*))?$/);
   if (!match) return null;
   const name = match[1]!.toLowerCase();
-  if (!name) return null;
   const args = match[2] ?? '';
   const command = SLASH_COMMANDS.find((candidate) => candidate.name === name);
   if (command) return { kind: 'command', command, args };

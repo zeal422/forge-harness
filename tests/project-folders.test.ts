@@ -105,3 +105,12 @@ describe('defaultProjectName', () => {
     expect(defaultProjectName(path.sep)).toBe('root');
   });
 });
+
+describe('listProjectDirectories at the filesystem root', () => {
+  it('reports no parent for the root directory', () => {
+    const listing = listProjectDirectories('/');
+    expect(listing.path).toBe('/');
+    expect(listing.parent).toBeNull();
+    expect(Array.isArray(listing.entries)).toBe(true);
+  });
+});

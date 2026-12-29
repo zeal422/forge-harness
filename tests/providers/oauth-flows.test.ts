@@ -682,3 +682,28 @@ describe('Copilot atomic consumption', () => {
     expect(store.getProviderCredential('github-copilot')).toBeNull();
   });
 });
+
+describe('OAuth callback page on Vercel', () => {
+  it('stamps the boot id header only in a Vercel deployment', async () => {
+    const { renderOAuthCallback } = await import('@/lib/providers/oauth-callback-html');
+    const savedVercel = process.env.VERCEL;
+    const savedEnv = process.env.VERCEL_ENV;
+    try {
+      delete process.env.VERCEL;
+      delete process.env.VERCEL_ENV;
+      const local = renderOAuthCallback('openrouter', true, 'connected');
+      expect(local.headers.get('x-forge-boot-id')).toBeNull();
+
+      process.env.VERCEL = '1';
+      process.env.VERCEL_ENV = 'production';
+      const vercel = renderOAuthCallback('openrouter', true, 'connected');
+      expect(vercel.headers.get('x-forge-boot-id')).toBeTruthy();
+      expect(vercel.headers.get('cache-control')).toContain('no-store');
+    } finally {
+      if (savedVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = savedVercel;
+      if (savedEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = savedEnv;
+    }
+  });
+});

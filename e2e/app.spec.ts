@@ -720,11 +720,11 @@ test('opens Settings providers with the preset catalog', async ({ page }) => {
 test('uses the accent colour for dropdown selections', async ({ page }) => {
   await createSessionViaUi(page);
   await page.locator('button[aria-label$="Provider"]:visible').click();
-  await page.getByRole('option', { name: 'DeepSeek' }).click();
+  await page.getByRole('option', { name: 'Ollama (local)' }).click();
   await page.locator('button[aria-label$="Model"]').click();
-  await page.getByRole('option', { name: 'DeepSeek Flash' }).click();
+  await page.getByRole('option', { selected: true }).click();
   await page.locator('button[aria-label$="Model"]').click();
-  const selected = page.getByRole('option', { name: 'DeepSeek Flash', selected: true });
+  const selected = page.getByRole('option', { selected: true });
   await expect(selected).toBeVisible();
   // The accent lime #c6f24e renders as rgb(198, 242, 78). toHaveCSS retries
   // until the paint lands; a one-shot getComputedStyle read raced the render

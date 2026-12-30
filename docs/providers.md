@@ -97,7 +97,7 @@ Pending flows expire (10 minutes for redirect flows; the provider-stated lifetim
 
 ## Switching providers per session
 
-The composer has two dropdowns: **Provider** and **Model**. Changing either applies to the next run of the current session; the session row remembers `providerId` and `model`, so resuming it keeps the provider context. Presets (grouped under `lib/providers/presets-*.ts` and assembled in `lib/providers/presets.ts`) also define the model suggestions per provider, so the model list works without `HARNESS_MODELS`.
+The composer has two dropdowns: **Provider** and **Model**. The provider dropdown (and the same pickers in the run panel and Settings defaults) lists only providers that have a credential (stored or env key), credential-free local runtimes, and the provider the current session or saved default already uses, so an unconfigured provider never renders blank. Other cloud presets stay in Settings > Providers, where keys are added, and remain reachable with the typed `/provider` command over the full catalog. Long option lists include a filter box at the top of the menu, so a provider below the fold can be found by typing its name or id. Changing either applies to the next run of the current session; the session row remembers `providerId` and `model`, so resuming it keeps the provider context. Presets (grouped under `lib/providers/presets-*.ts` and assembled in `lib/providers/presets.ts`) also define the model suggestions per provider, so the model list works without `HARNESS_MODELS`. The NVIDIA NIM preset lists 14 chat models: the previous five plus NVIDIA's general chat Free Endpoint models. Free Endpoint is NVIDIA's trial tier, so that part of the list can drift as NVIDIA changes the offering.
 
 ## Adding a provider
 

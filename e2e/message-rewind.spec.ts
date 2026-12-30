@@ -195,3 +195,52 @@ test('rewind menu clamps inside the chat column and supports keyboard focus', as
     )
     .toBe(true);
 });
+
+test('short user message bubble is compact and the rewind trigger sits outside it', async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const session = await createViaApi(request, `Rewind bubble ${Date.now()}`);
+  const real = (await (await request.get(`/api/sessions/${session.id}`)).json()).session as Record<
+    string,
+    unknown
+  >;
+  const targetMessage = {
+    id: 'user-bubble-1',
+    sessionId: session.id,
+    role: 'user',
+    content: 'hey',
+    meta: {},
+    createdAt: new Date().toISOString(),
+    toolCalls: [],
+  };
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        json: { session: { ...real, status: 'idle', messages: [targetMessage] } },
+      });
+    }
+    return route.fallback();
+  });
+
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await selectSessionByTitle(page, session.title);
+
+  const bubble = page.locator('[data-testid="user-message-bubble"]');
+  await expect(bubble).toBeVisible();
+  const box = await bubble.boundingBox();
+  expect(box).not.toBeNull();
+  // One short line plus padding: the hidden rewind row must not inflate it.
+  expect(box!.height).toBeLessThan(60);
+  const triggerOutside = await page.evaluate(() => {
+    const bubbleEl = document.querySelector('[data-testid="user-message-bubble"]');
+    const triggerEl = document.querySelector(
+      '[title="Rewind options for this message (this message stays; Conversation only and Code + conversation drop later messages)"]',
+    );
+    return bubbleEl !== null && triggerEl !== null && !bubbleEl.contains(triggerEl);
+  });
+  expect(triggerOutside).toBe(true);
+});

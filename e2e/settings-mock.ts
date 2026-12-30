@@ -20,6 +20,7 @@ export const MOCK_PROVIDERS = [
     defaultModel: 'gpt-6.2-sol',
     authMethods: ['api-key'],
     requiresAuth: true,
+    configured: true,
     oauthAvailable: false,
   },
   {
@@ -32,6 +33,7 @@ export const MOCK_PROVIDERS = [
     defaultModel: 'claude-sonnet-5-6',
     authMethods: ['api-key'],
     requiresAuth: true,
+    configured: true,
     oauthAvailable: false,
   },
   {
@@ -45,6 +47,7 @@ export const MOCK_PROVIDERS = [
     defaultModel: 'glm-5.4',
     authMethods: ['api-key'],
     requiresAuth: true,
+    configured: true,
     oauthAvailable: false,
   },
   {
@@ -54,6 +57,7 @@ export const MOCK_PROVIDERS = [
     defaultModel: 'gpt-5.3-codex',
     authMethods: ['oauth'],
     requiresAuth: true,
+    configured: true,
     oauthAvailable: true,
   },
 ];

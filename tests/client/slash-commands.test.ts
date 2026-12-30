@@ -14,6 +14,7 @@ const provider: ConfigProviderSummary = {
   defaultModel: 'gpt-6.2-sol',
   authMethods: ['api-key'],
   requiresAuth: true,
+  configured: true,
   oauthAvailable: false,
 };
 

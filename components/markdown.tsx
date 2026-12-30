@@ -1,6 +1,6 @@
 'use client';
 
-import { isValidElement, useState, type ReactNode } from 'react';
+import { isValidElement, memo, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy } from 'lucide-react';
@@ -73,30 +73,45 @@ function MarkdownCode({ className, children }: { className?: string; children?: 
   );
 }
 
-export function Markdown({ content, className }: { content: string; className?: string }) {
+function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
+
+function MarkdownTable({ children }: { children?: ReactNode }) {
+  return (
+    <div className="border-line overflow-x-auto rounded-lg border">
+      <table>{children}</table>
+    </div>
+  );
+}
+
+// Module-level so ReactMarkdown sees stable component identities: inline
+// definitions remount tables and links on every parent re-render.
+const markdownComponents = {
+  pre: MarkdownPre,
+  code: MarkdownCode,
+  a: MarkdownLink,
+  table: MarkdownTable,
+};
+
+export const Markdown = memo(function Markdown({
+  content,
+  className,
+}: {
+  content: string;
+  className?: string;
+}) {
   return (
     <div
       className={cx('prose-chat min-w-0 text-[13.5px] leading-relaxed text-[#d5dee6]', className)}
     >
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={{
-          pre: MarkdownPre,
-          code: MarkdownCode,
-          a: ({ href, children: linkChildren }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {linkChildren}
-            </a>
-          ),
-          table: ({ children }) => (
-            <div className="border-line overflow-x-auto rounded-lg border">
-              <table>{children}</table>
-            </div>
-          ),
-        }}
-      >
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {content}
       </ReactMarkdown>
     </div>
   );
-}
+});

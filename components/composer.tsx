@@ -14,6 +14,7 @@ import {
 import { ArrowUp, CornerDownRight, FolderGit2, ImagePlus, Square, X } from 'lucide-react';
 import type { PermissionMode } from '@/lib/types';
 import type { ConfigProviderSummary } from '@/lib/client/types';
+import { providerOptionHint } from '@/lib/client/provider-selection';
 import { parseSlashCommand, type SlashCommand } from '@/lib/client/slash';
 import { cx } from '@/lib/utils';
 import { Select } from './ui/select';
@@ -237,7 +238,7 @@ export function Composer({
   const providerOptions = providers.map((provider) => ({
     value: provider.id,
     label: provider.label,
-    hint: provider.requiresAuth ? undefined : 'local',
+    hint: providerOptionHint(provider),
   }));
   const modelOptions = models.map((m) => ({ value: m.id, label: m.label }));
   const modeOptions = (permissionModes ?? ['auto', 'default', 'plan']).map((option) => ({

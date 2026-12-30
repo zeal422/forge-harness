@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Activity, FolderTree, ListChecks, X } from 'lucide-react';
 import type { AppConfig } from '@/lib/client/types';
 import type { ProjectRecord, SessionDetail, SessionSummary, TodoItem } from '@/lib/types';
@@ -20,7 +20,7 @@ export const RIGHT_TABS = [
 
 export type RightTab = (typeof RIGHT_TABS)[number]['id'];
 
-export function RightPanel({
+export const RightPanel = memo(function RightPanel({
   rightTab,
   onTabChange,
   sessionId,
@@ -150,4 +150,4 @@ export function RightPanel({
       </div>
     </div>
   );
-}
+});

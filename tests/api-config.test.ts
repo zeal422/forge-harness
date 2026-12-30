@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET } from '@/app/api/config/route';
+import { getStore } from '@/lib/db';
+import { listProviderPresets } from '@/lib/providers/registry';
 import packageJson from '@/package.json';
 
 const KEYS = ['VERCEL', 'VERCEL_ENV', 'npm_package_version'] as const;
@@ -68,5 +70,67 @@ describe('GET /api/config deployment limits', () => {
     const res = await GET();
     const body = (await res.json()) as { version?: string };
     expect(body.version).toBe('9.9.9-test');
+  });
+});
+
+describe('GET /api/config configured flags', () => {
+  interface ConfigBody {
+    providers: Array<{ id: string; configured: boolean; requiresAuth: boolean }>;
+    defaultProvider: string;
+    llmConfigured: boolean;
+  }
+
+  function byId(body: ConfigBody, id: string) {
+    return body.providers.find((provider) => provider.id === id);
+  }
+
+  function clearProviderEnvs(): void {
+    // Every preset env key and stored credential, so a key present in the
+    // developer shell cannot leak a configured flag into these assertions.
+    for (const preset of listProviderPresets()) {
+      for (const key of preset.envKeys) vi.stubEnv(key, '');
+      getStore().deleteProviderCredential(preset.id);
+    }
+    vi.stubEnv('FORGE_DEFAULT_PROVIDER', '');
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    getStore().deleteProviderCredential('anthropic');
+    getStore().deleteProviderCredential('nvidia');
+  });
+
+  it('marks env-key and stored credentials configured, others not', async () => {
+    clearProviderEnvs();
+    vi.stubEnv('NVIDIA_API_KEY', 'nvapi-testkey123');
+    getStore().setProviderCredential('anthropic', { kind: 'api-key', apiKey: 'sk-test-123456' });
+    const body = (await (await GET()).json()) as ConfigBody;
+    expect(body.providers).toHaveLength(30);
+    expect(byId(body, 'nvidia')?.configured).toBe(true);
+    expect(byId(body, 'anthropic')?.configured).toBe(true);
+    expect(byId(body, 'openai')?.configured).toBe(false);
+    // Credential-free locals carry no credential flag; selection keeps them via requiresAuth.
+    expect(byId(body, 'ollama')).toMatchObject({ configured: false, requiresAuth: false });
+    expect(body.llmConfigured).toBe(true);
+  });
+
+  it('treats a whitespace-only env key as unconfigured', async () => {
+    clearProviderEnvs();
+    vi.stubEnv('NVIDIA_API_KEY', '   ');
+    const body = (await (await GET()).json()) as ConfigBody;
+    expect(byId(body, 'nvidia')?.configured).toBe(false);
+    expect(body.llmConfigured).toBe(false);
+  });
+
+  it('keeps the effective-defaults fallback over the same configured ids', async () => {
+    clearProviderEnvs();
+    getStore().setProviderCredential('anthropic', { kind: 'api-key', apiKey: 'sk-test-123456' });
+    const body = (await (await GET()).json()) as ConfigBody;
+    expect(body.defaultProvider).toBe('anthropic');
+
+    clearProviderEnvs();
+    const bare = (await (await GET()).json()) as ConfigBody;
+    expect(bare.defaultProvider).toBe('openai');
+    expect(bare.llmConfigured).toBe(false);
   });
 });

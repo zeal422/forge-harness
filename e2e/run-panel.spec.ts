@@ -319,15 +319,15 @@ test('run panel resets the model when the provider changes', async ({ page, requ
   const config = (await (await request.get('/api/config')).json()) as {
     providers: Array<{ id: string; defaultModel: string }>;
   };
-  const anthropic = config.providers.find((provider) => provider.id === 'anthropic');
-  expect(anthropic).toBeDefined();
+  const ollama = config.providers.find((provider) => provider.id === 'ollama');
+  expect(ollama).toBeDefined();
 
   const modelInput = page.locator('label:has-text("Model") input');
   const before = await modelInput.inputValue();
   await page.locator('label:has-text("Provider") button').first().click();
-  await page.getByRole('option', { name: 'Anthropic', exact: true }).click();
+  await page.getByRole('option', { name: 'Ollama (local)', exact: true }).click();
 
-  await expect(modelInput).toHaveValue(anthropic!.defaultModel);
+  await expect(modelInput).toHaveValue(ollama!.defaultModel);
   expect(await modelInput.inputValue()).not.toBe(before);
 });
 
@@ -465,8 +465,11 @@ test('dropdowns stay inside the viewport: composer opens up, run panel opens dow
       const menuEl = Array.from(document.querySelectorAll('[role="listbox"]')).find(
         (el) => el.getClientRects().length > 0,
       )!;
-      const menu = menuEl.getBoundingClientRect();
-      const trigger = menuEl.parentElement!.firstElementChild!.getBoundingClientRect();
+      // The listbox is the options scroller inside the menu shell; measure
+      // the shell for bounds and walk to the root for the trigger rect.
+      const menuShell = menuEl.parentElement!;
+      const menu = menuShell.getBoundingClientRect();
+      const trigger = menuShell.parentElement!.firstElementChild!.getBoundingClientRect();
       return {
         top: menu.top,
         bottom: menu.bottom,
@@ -489,8 +492,8 @@ test('dropdowns stay inside the viewport: composer opens up, run panel opens dow
   expect(up.bottom).toBeLessThanOrEqual(up.height);
   expect(up.left).toBeGreaterThanOrEqual(0);
   expect(up.right).toBeLessThanOrEqual(up.width);
-  await page.getByRole('option', { name: 'OpenAI' }).click();
-  await expect(composerProvider).toContainText('OpenAI');
+  await page.getByRole('option', { name: 'Ollama (local)' }).click();
+  await expect(composerProvider).toContainText('Ollama (local)');
 
   const composerMode = page.locator(
     'button[aria-haspopup="listbox"][aria-label$="Permission mode"]',

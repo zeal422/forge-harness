@@ -1,6 +1,6 @@
 import { json, requestOrigin } from '@/lib/api';
 import { getStore } from '@/lib/db';
-import { isAnyProviderConfigured, listConfiguredProviderIds } from '@/lib/providers/credentials';
+import { listConfiguredProviderIds } from '@/lib/providers/credentials';
 import { listProviderPresets } from '@/lib/providers/registry';
 import { isOAuthAvailable } from '@/lib/providers/oauth';
 import { resolveWorkspacesRoot } from '@/lib/workspace';
@@ -18,11 +18,17 @@ export interface ConfigProvider {
   defaultModel: string;
   authMethods: AuthMethod[];
   requiresAuth: boolean;
+  configured: boolean;
   oauthAvailable: boolean;
   oauthNotes?: string;
 }
 
 export async function GET(req?: Request) {
+  // Configured ids are resolved once: the per-provider flags below, the
+  // effective-defaults fallback, and llmConfigured must all agree.
+  const store = getStore();
+  const configuredIds = listConfiguredProviderIds(store);
+  const configuredSet = new Set(configuredIds);
   const providers: ConfigProvider[] = listProviderPresets().map((preset) => ({
     id: preset.id,
     label: preset.label,
@@ -30,6 +36,7 @@ export async function GET(req?: Request) {
     defaultModel: preset.defaultModel,
     authMethods: preset.authMethods,
     requiresAuth: preset.requiresAuth,
+    configured: configuredSet.has(preset.id),
     oauthAvailable: preset.oauth
       ? isOAuthAvailable(preset, req ? requestOrigin(req) : undefined)
       : false,
@@ -38,11 +45,13 @@ export async function GET(req?: Request) {
   // Stored Settings defaults win over the FORGE_DEFAULT_PROVIDER env
   // fallback, then the first configured provider, then the catalog
   // default (see lib/app-settings).
-  const store = getStore();
   const effective = resolveEffectiveDefaults(
     store.getAppSettings(),
     process.env.FORGE_DEFAULT_PROVIDER,
-    { hosted: isVercelDeployment(), configuredProviderIds: listConfiguredProviderIds(store) },
+    {
+      hosted: isVercelDeployment(),
+      configuredProviderIds: configuredIds,
+    },
   );
   const fallback =
     providers.find((provider) => provider.id === effective.providerId) ?? providers[0]!;
@@ -57,7 +66,7 @@ export async function GET(req?: Request) {
     projectsEnabled: !isVercelDeployment(),
     permissionModes: isVercelDeployment() ? ['auto'] : ['auto', 'default', 'plan'],
     workspaceRoot: resolveWorkspacesRoot(),
-    llmConfigured: isAnyProviderConfigured(getStore()),
+    llmConfigured: configuredIds.length > 0,
     thinking: process.env.HARNESS_THINKING === 'enabled',
     version: process.env.npm_package_version ?? packageJson.version,
     messageBodyLimitBytes: effectiveBodyLimit(MAX_MESSAGE_BODY_BYTES),

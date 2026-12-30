@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/client/api';
 import type { AppConfig, EffectiveAppSettings } from '@/lib/client/types';
 import type { PermissionMode } from '@/lib/types';
+import { selectSelectableProviders } from '@/lib/client/provider-selection';
 import { MODE_LABELS } from '../permission-modes';
 import { Button, Spinner } from '../ui';
 import { Select } from '../ui/select';
@@ -169,7 +170,13 @@ export function SettingsModels({
               const nextProvider = config.providers.find((item) => item.id === next);
               setModelDraft(nextProvider?.defaultModel ?? nextProvider?.models[0]?.id ?? '');
             }}
-            options={config.providers.map((item) => ({ value: item.id, label: item.label }))}
+            options={selectSelectableProviders(config.providers, [
+              providerId,
+              settings.defaultProviderId,
+            ]).map((item) => ({
+              value: item.id,
+              label: item.label,
+            }))}
           />
         </div>
         <div>

@@ -6,6 +6,7 @@ import type { AppConfig } from '@/lib/client/types';
 import type { PermissionMode, SessionDetail } from '@/lib/types';
 import { cx, formatCost, formatDuration, formatTokens, pluralize } from '@/lib/utils';
 import { deleteSessionConfirmMessage } from '@/lib/client/workspace-delete';
+import { selectSelectableProviders } from '@/lib/client/provider-selection';
 import { Badge, Button } from './ui';
 import { Select } from './ui/select';
 import { MODE_LABELS, MODE_TOOLTIPS } from './permission-modes';
@@ -181,7 +182,10 @@ function RunPanelInner({
                     setModel(fallbackModel);
                   }
                 }}
-                options={config.providers.map((item) => ({
+                options={selectSelectableProviders(config.providers, [
+                  providerId,
+                  session.providerId,
+                ]).map((item) => ({
                   value: item.id,
                   label: item.label,
                 }))}

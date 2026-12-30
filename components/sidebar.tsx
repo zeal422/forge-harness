@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Circle, Plus, Search, Settings, Trash2 } from 'lucide-react';
 import type { ProjectRecord, SessionSummary } from '@/lib/types';
 import { cx, relativeTime } from '@/lib/utils';
@@ -94,7 +94,7 @@ function SessionRow({
   );
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   sessions,
   projects,
   projectFilter,
@@ -313,4 +313,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

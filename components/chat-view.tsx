@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUpRight, FolderGit2, LoaderCircle } from 'lucide-react';
 import type { ApprovalRequest, ChatMessage, QuestionRequest } from '@/lib/types';
 import type { RunState } from '@/lib/client/types';
@@ -48,7 +48,7 @@ export interface ChatViewProps {
   workspacePath?: string;
 }
 
-export function ChatView({
+export const ChatView = memo(function ChatView({
   hasSession,
   messages,
   streamingId,
@@ -254,4 +254,4 @@ export function ChatView({
       ) : null}
     </div>
   );
-}
+});

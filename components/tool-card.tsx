@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Ban,
   Bot,
@@ -233,7 +233,7 @@ export interface ToolCardProps {
   ) => Promise<void>;
 }
 
-export function ToolCard({
+export const ToolCard = memo(function ToolCard({
   call,
   approval,
   question,
@@ -403,4 +403,4 @@ export function ToolCard({
       ) : null}
     </div>
   );
-}
+});

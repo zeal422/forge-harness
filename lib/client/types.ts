@@ -9,6 +9,7 @@ export interface ConfigProviderSummary {
   defaultModel: string;
   authMethods: AuthMethod[];
   requiresAuth: boolean;
+  configured: boolean;
   oauthAvailable: boolean;
   oauthNotes?: string;
 }

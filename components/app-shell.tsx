@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppConfig } from '@/lib/client/types';
 import type { SessionDetail, SessionSummary } from '@/lib/types';
 import { INITIAL_RUN_UI, type RunUiState } from '@/lib/client/run-events';
+import { selectSelectableProviders } from '@/lib/client/provider-selection';
+import { useShellCallbacks } from './app-shell/use-shell-callbacks';
 import { Sidebar } from './sidebar';
 import { AppFrame } from './app-shell/app-frame';
 import { useSettingsProjects } from './app-shell/use-settings-projects';
@@ -36,7 +38,6 @@ export function AppShell() {
   const [model, setModel] = useState('gpt-6.2-sol');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = sessionId ?? 'new';
-  const draft = drafts[draftKey] ?? '';
   const setDraft = useCallback(
     (value: string | ((previous: string) => string)) => {
       setDrafts((previous) => ({
@@ -284,6 +285,7 @@ export function AppShell() {
     setUi,
     activeSessionRef,
   });
+  const shellCallbacks = useShellCallbacks({ openSettings, setMobilePanel, setRightOpen });
   const customSlashCommands = useCustomSlashCommands(sessionId, ui.workspaceVersion);
   const { submit, helpOpen, closeHelp } = useComposerSubmit({
     sessionId,
@@ -329,7 +331,6 @@ export function AppShell() {
     );
   }
   const activeProvider = config.providers.find((item) => item.id === providerId);
-  const models = activeProvider?.models ?? [{ id: model, label: model }];
   const sidebar = (
     <Sidebar
       sessions={sessions}
@@ -342,11 +343,10 @@ export function AppShell() {
       onSelect={handleSelectSession}
       onNew={requestNewSession}
       onDelete={handleDeleteSession}
-      onOpenSettings={(trigger) => openSettings('providers', trigger)}
+      onOpenSettings={shellCallbacks.onOpenSettings}
       workspaceRoot={config.workspaceRoot}
     />
   );
-  const rightVisible = mobilePanel === 'right' || (rightOpen && lgUp);
   const rightPanel = (
     <RightPanel
       rightTab={rightTab}
@@ -357,10 +357,10 @@ export function AppShell() {
       editor={runPanelEditor}
       todos={ui.todos}
       workspaceVersion={ui.workspaceVersion}
-      visible={rightVisible}
+      visible={mobilePanel === 'right' || (rightOpen && lgUp)}
       running={ui.run.status === 'running'}
       onDelete={handleDeleteSession}
-      onCloseMobile={() => setMobilePanel('none')}
+      onCloseMobile={shellCallbacks.closeMobilePanel}
       workspacePath={effectiveWorkspace}
       projectName={activeProject?.name ?? null}
       sessions={sessions}
@@ -372,7 +372,7 @@ export function AppShell() {
       sidebar={sidebar}
       rightPanel={rightPanel}
       mobilePanel={mobilePanel}
-      onCloseMobilePanel={() => setMobilePanel('none')}
+      onCloseMobilePanel={shellCallbacks.closeMobilePanel}
       toast={toast}
       overlays={overlays}
       header={{
@@ -381,9 +381,9 @@ export function AppShell() {
         running: ui.run.status === 'running',
         llmConfigured: config.llmConfigured,
         rightOpen,
-        onOpenSessions: () => setMobilePanel('sessions'),
-        onOpenMobileRight: () => setMobilePanel('right'),
-        onToggleRight: () => setRightOpen((value) => !value),
+        onOpenSessions: shellCallbacks.onOpenSessions,
+        onOpenMobileRight: shellCallbacks.onOpenMobileRight,
+        onToggleRight: shellCallbacks.onToggleRight,
       }}
       sessionLoadError={sessionLoadError}
       failedSessionId={failedSessionId}
@@ -405,7 +405,7 @@ export function AppShell() {
         canRewind: ui.run.status !== 'running',
       }}
       composer={{
-        value: draft,
+        value: drafts[draftKey] ?? '',
         onChange: setDraft,
         sessionId,
         workspacePath: effectiveWorkspace,
@@ -423,14 +423,14 @@ export function AppShell() {
         errorPersisted: ui.run.errorPersisted,
         errorAttempt: ui.run.errorAttempt,
         providerId,
-        providers: config.providers,
+        providers: selectSelectableProviders(config.providers, providerId),
         onProviderChange: (next) => {
           composerEdits.setProviderId(next);
           const provider = config.providers.find((item) => item.id === next);
           if (provider) composerEdits.setModel(provider.defaultModel);
         },
         model,
-        models,
+        models: activeProvider?.models ?? [{ id: model, label: model }],
         onModelChange: composerEdits.setModel,
         mode,
         onModeChange: (next) => void composerEdits.changeMode(next),

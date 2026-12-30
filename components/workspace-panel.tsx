@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronRight,
   Copy,
@@ -116,7 +116,7 @@ function CodeView({ content }: { content: string }) {
   );
 }
 
-export function WorkspacePanel({
+export const WorkspacePanel = memo(function WorkspacePanel({
   sessionId,
   version,
   enabled = true,
@@ -409,4 +409,4 @@ export function WorkspacePanel({
       ) : null}
     </div>
   );
-}
+});

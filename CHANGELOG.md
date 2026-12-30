@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.3.9] - 2026-12-29
+
+### Changed
+
+- Composer, run panel, and Settings default provider menus now show only configured providers, credential-free local runtimes, and the provider already in effect for the session or saved default. Unconfigured cloud presets remain in Settings > Providers (where keys are added) and reachable through the typed `/provider` command. `/api/config` reports a per-provider `configured` flag from the same stored-credential and env-key resolution used for defaults.
+- The NVIDIA NIM preset now lists 14 chat models: the previous five plus NVIDIA's nine general chat Free Endpoint models (Nemotron 3.5 Super VL/Lightning/Bolt, Nemotron 3 Ultra and Nano Omni Reasoning, Laguna XS 2.1, Step 5 Preview, and Inkling 2 Mini/Small). Free Endpoint is NVIDIA's trial tier and can drift.
+- User message bubbles are compact now: content only in a borderless rounded bubble, with the rewind control in a hover-revealed row beneath it instead of occupying space inside the bubble.
+
+### Fixed
+
+- Long option lists (more than 12 options, such as the 14 NVIDIA NIM models) now include a filter box, so options below the fold of the height-capped menu can be found by typing instead of scrolling. Provider pickers show only eligible providers, so NVIDIA NIM appears in provider search only when it is configured or current. Short lists such as permission modes are unchanged.
+- Typing in long conversations no longer re-renders and re-parses the whole transcript per keystroke: the shell and transcript components are memoized with stable callbacks and Markdown components, and blank streamed text deltas no longer churn UI state.
+
 ## [0.3.8] - 2026-12-29
 
 ### Changed

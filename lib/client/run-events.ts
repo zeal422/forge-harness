@@ -10,6 +10,9 @@ import { localId } from './hooks';
 import { IDLE_RUN, type RunState } from './types';
 import { nowIso, patchMessage, patchToolCall } from './transcript';
 import { promptPersistedInSettled, promptShapeEquals } from './prompt-persistence';
+
+import { markRunProof, type RunProofMaps } from './run-proof';
+export { emptyRunProofMaps, markRunProof, takeRunProof, type RunProofMaps } from './run-proof';
 import type { PromptEvidenceInput } from './prompt-persistence';
 import {
   sanitizeAgentEvent,
@@ -96,6 +99,10 @@ export function applyRunEvent(state: RunUiState, event: AgentEvent): RunUiState 
         streamingId: event.messageId,
       };
     case 'text_delta':
+      // Sanitized deltas arrive blank (withheld in the intake buffer until
+      // assistant_end), so a blank delta changes nothing and must keep the
+      // exact state reference for memoized consumers.
+      if (event.delta === '') return state;
       return {
         ...state,
         messages: patchMessage(state.messages, event.messageId, (message) => ({
@@ -330,52 +337,6 @@ export function submissionPersisted(
   });
 }
 
-/**
- * Records persistence proof for a stream event against the send sequence
- * that owns it: run_started proves the prompt persisted, a non-error
- * run_completed proves the run settled. Keyed by sequence so an older
- * finalizer cannot consume a newer send's proof.
- */
-export interface RunProofMaps {
-  seqs: Map<string, number>;
-  /** Keys are `${sessionId}#${sendSeq}` so one send cannot overwrite another's proof. */
-  started: Set<string>;
-  completed: Set<string>;
-}
-
-function proofKey(sessionId: string, seq: number): string {
-  return `${sessionId}#${seq}`;
-}
-
-export function emptyRunProofMaps(): RunProofMaps {
-  return { seqs: new Map(), started: new Set(), completed: new Set() };
-}
-
-export function markRunProof(
-  event: AgentEvent,
-  proof: RunProofMaps,
-  activeSessionId: string | null,
-  expectedSeq?: number,
-): void {
-  if (event.type === 'run_started') {
-    const seq = proof.seqs.get(event.sessionId);
-    if (seq !== undefined && (expectedSeq === undefined || seq === expectedSeq)) {
-      proof.started.add(proofKey(event.sessionId, seq));
-    }
-  }
-  if (event.type === 'run_completed' && event.status !== 'error' && activeSessionId) {
-    const seq = proof.seqs.get(activeSessionId);
-    if (seq !== undefined && (expectedSeq === undefined || seq === expectedSeq)) {
-      // An aborted completion proves persistence only when the prompt
-      // was appended (run_started seen): an abort during setup emits
-      // run_completed(aborted) with nothing persisted.
-      if (event.status !== 'aborted' || proof.started.has(proofKey(activeSessionId, seq))) {
-        proof.completed.add(proofKey(activeSessionId, seq));
-      }
-    }
-  }
-}
-
 export function applyStreamEvent(
   event: AgentEvent,
   proof: RunProofMaps,
@@ -394,6 +355,10 @@ export function applyStreamEvent(
     showToast(`forge.json: ${sanitized.messages.join(' · ')}`);
     return;
   }
+  // Withheld text_delta frames already landed in the intake buffer during
+  // sanitization; applying them would only churn state. Proof marking above
+  // already ran, and assistant_end or the terminal flush materializes text.
+  if (sanitized.type === 'text_delta' && sanitized.delta === '') return;
   const terminal =
     sanitized.type === 'run_completed' || (sanitized.type === 'error' && sanitized.fatal === true);
   if (terminal && intake.buffers.size > 0) {
@@ -414,18 +379,6 @@ export function applyStreamEvent(
     });
   }
   setUi((previous) => applyRunEvent(previous, sanitized));
-}
-
-/** Reads and clears the proof entries owned by one send sequence. */
-export function takeRunProof(
-  proof: RunProofMaps,
-  sessionId: string,
-  seq: number,
-): { started: boolean; completed: boolean } {
-  const key = proofKey(sessionId, seq);
-  const started = proof.started.delete(key);
-  const completed = proof.completed.delete(key);
-  return { started, completed };
 }
 
 /**

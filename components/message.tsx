@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Archive, History } from 'lucide-react';
 import type { ApprovalRequest, ChatMessage, QuestionRequest, TokenUsage } from '@/lib/types';
 import { formatDuration, formatTokens, relativeTime } from '@/lib/utils';
@@ -280,7 +280,7 @@ function RewindMenu({
   );
 }
 
-export function MessageItem({
+export const MessageItem = memo(function MessageItem({
   message,
   streaming,
   approvals,
@@ -320,10 +320,11 @@ export function MessageItem({
       );
     }
     return (
-      <div className={synthetic ? 'flex justify-end' : 'group flex justify-end'}>
+      <div className={synthetic ? 'flex justify-end' : 'group flex flex-col items-end gap-1'}>
         <div
-          className={`border-line-strong bg-surface-2 max-w-[86%] rounded-2xl rounded-br-md border px-4 py-3${
-            synthetic ? 'border-dashed opacity-80' : ''
+          data-testid="user-message-bubble"
+          className={`bg-surface-2 max-w-[80%] rounded-2xl p-3 ${
+            synthetic ? 'border-line-strong border border-dashed opacity-80' : ''
           }`}
         >
           {message.meta.images?.length ? (
@@ -344,18 +345,18 @@ export function MessageItem({
               {message.content}
             </p>
           ) : null}
-          {onRewind && !synthetic && !streaming ? (
-            <div
-              className={
-                canRewind
-                  ? 'mt-1.5 flex justify-end opacity-100 transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100'
-                  : 'mt-1.5 flex justify-end opacity-40'
-              }
-            >
-              <RewindMenu messageId={message.id} busy={canRewind === false} onRewind={onRewind} />
-            </div>
-          ) : null}
         </div>
+        {onRewind && !synthetic && !streaming ? (
+          <div
+            className={
+              canRewind
+                ? 'flex justify-end pe-0.5 opacity-100 transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100'
+                : 'flex justify-end pe-0.5 opacity-40'
+            }
+          >
+            <RewindMenu messageId={message.id} busy={canRewind === false} onRewind={onRewind} />
+          </div>
+        ) : null}
       </div>
     );
   }
@@ -411,4 +412,4 @@ export function MessageItem({
       ) : null}
     </div>
   );
-}
+});

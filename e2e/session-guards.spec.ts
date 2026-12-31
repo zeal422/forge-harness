@@ -174,15 +174,15 @@ test('deleting the failed session clears its load error banner', async ({ page }
   await expect(banner).toBeVisible();
 
   // Deleting a different session leaves the failed session's banner alone.
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: `Delete ${fakeOther.title}` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
   await expect(page.getByRole('button', { name: `Delete ${fakeOther.title}` })).toHaveCount(0, {
     timeout: 15_000,
   });
   await expect(banner).toBeVisible();
 
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: `Delete ${fake.title}` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
   await expect(banner).toHaveCount(0, { timeout: 15_000 });
   await expect(page.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
 });
@@ -764,8 +764,8 @@ test('sending during a delete-replacement load is rejected and restored', async 
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await expect(page.locator('header p').first()).toHaveText(fakeA.title);
 
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: `Delete ${fakeA.title}` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
   await bInFlight;
 
   const composer = page.locator('[data-testid="composer-input"]');

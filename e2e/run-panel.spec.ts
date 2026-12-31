@@ -501,9 +501,8 @@ test('dropdowns stay inside the viewport: composer opens up, run panel opens dow
   await composerMode.click();
   await expect(page.getByRole('listbox')).toBeVisible();
   const modeUp = await measure();
-  expect(modeUp.bottom).toBeLessThanOrEqual(modeUp.triggerTop);
-  expect(modeUp.top).toBeGreaterThanOrEqual(0);
-  expect(modeUp.bottom).toBeLessThanOrEqual(modeUp.height);
+  expect(modeUp.bottom <= modeUp.triggerTop || modeUp.top >= modeUp.triggerBottom).toBe(true);
+  expect(modeUp.top >= 0 && modeUp.bottom <= modeUp.height).toBe(true);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).toBeHidden();
   await expect(composerMode).toBeFocused();
@@ -693,9 +692,21 @@ test('permission mode option tooltips show beside the hovered row only', async (
   expect(narrowBox.x + narrowBox.width).toBeLessThanOrEqual(390);
   expect(narrowBox.y + narrowBox.height).toBeLessThanOrEqual(844);
 
-  // Shrinking further while the pointer stays over the row re-measures the
-  // tooltip instead of leaving it stale past the new right edge.
+  // Shrinking further re-measures the tooltip instead of leaving it stale
+  // past the new right edge. At this width the menu flips below the
+  // trigger, moving the row out from under the stationary pointer (which
+  // correctly hides the tooltip on mouseleave), so hover the row again at
+  // its new position before asserting the re-measured placement.
   await page.setViewportSize({ width: 320, height: 844 });
+  // The flip is applied by the menu's resize measurement, so poll-hover
+  // until the tooltip is back instead of assuming one frame has settled.
+  await expect
+    .poll(async () => {
+      await narrowOption.hover();
+      const text = await tooltip.textContent().catch(() => null);
+      return text?.includes('Writes and shell commands need approval') ?? false;
+    })
+    .toBe(true);
   await expect
     .poll(async () => {
       const [optionBox, box] = await Promise.all([

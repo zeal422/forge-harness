@@ -91,7 +91,7 @@ test.describe('visual and accessibility coverage', () => {
       await page.addStyleTag({
         content: '* { animation: none !important; transition: none !important; }',
       });
-      await expect(page.locator('main')).toContainText('ctx ~0');
+      await expect(page.locator('main')).toContainText('Context 0% used');
       await page.evaluate(async () => {
         await document.fonts.ready;
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));

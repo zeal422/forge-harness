@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { MOCK_PROVIDERS, mockSettingsServer } from './settings-mock';
+import { MOCK_PROVIDERS, MOCK_STATS, MOCK_TIMESTAMPS, mockSettingsServer } from './settings-mock';
 import { selectSidebarProjectFilter } from './new-session';
 
 async function openSettings(page: Page): Promise<Page> {
@@ -153,8 +153,8 @@ test.describe.serial('settings window races', () => {
       await page.goto('/');
       await expect(page.getByText('FORGE').first()).toBeVisible();
       await expect(page.locator('header')).toContainText('openai');
-      page.once('dialog', (browserDialog) => void browserDialog.accept());
       await page.locator('button[aria-label="Delete Source session"]').click();
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
       await deleteStarted;
       // Save new defaults while the delete is still in flight.
       await page.locator('button:has-text("Settings")').first().click();
@@ -385,20 +385,8 @@ test.describe.serial('settings window races', () => {
   test('deleting the active session resets the composer when the replacement load fails', async ({
     page,
   }) => {
-    const stats = {
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      toolCalls: 0,
-      turns: 0,
-      durationMs: 0,
-      costUsd: 0,
-    };
-    const timestamps = {
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-    };
-    const summary = (id: string, title: string) => ({
+    const src = { providerId: 'anthropic', model: 'claude-sonnet-5-6', permissionMode: 'plan' };
+    const summary = (id: string, title: string, overrides: Record<string, unknown> = {}) => ({
       id,
       title,
       status: 'idle',
@@ -409,8 +397,9 @@ test.describe.serial('settings window races', () => {
       workspacePath: null,
       workspaceKind: 'scratch',
       messageCount: 0,
-      stats,
-      ...timestamps,
+      stats: MOCK_STATS,
+      ...MOCK_TIMESTAMPS,
+      ...overrides,
     });
     await mockSettingsServer(page, {
       handle: async ({ route, pathname, method }) => {
@@ -419,10 +408,23 @@ test.describe.serial('settings window races', () => {
             status: 200,
             json: {
               sessions: [
-                summary('source-1', 'Source session'),
+                summary('source-1', 'Source session', src),
                 summary('second-1', 'Second session'),
               ],
             },
+          });
+          return true;
+        }
+        if (pathname === '/api/sessions/source-1' && method === 'GET') {
+          const session = {
+            ...summary('source-1', 'Source session', src),
+            systemPrompt: null,
+            todos: [],
+            messages: [],
+          };
+          await route.fulfill({
+            status: 200,
+            json: { session, pending: { approvals: [], questions: [] } },
           });
           return true;
         }
@@ -435,11 +437,18 @@ test.describe.serial('settings window races', () => {
     });
     await page.goto('/');
     await expect(page.getByText('FORGE').first()).toBeVisible();
-    await expect(page.locator('header')).toContainText('openai');
-    page.once('dialog', (browserDialog) => void browserDialog.accept());
+    await expect(page.locator('header')).toContainText('anthropic');
+    await expect(page.getByLabel(/Anthropic: Provider/)).toBeVisible();
     await page.locator('button[aria-label="Delete Source session"]').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
+    await expect(page.locator('[role="status"]:has-text("replacement boom")')).toBeVisible();
     await expect(page.getByLabel(/OpenAI: Provider/)).toBeVisible();
     await expect(page.getByLabel(/GPT-6.2 Sol: Model/)).toBeVisible();
+    await expect(page.getByLabel(/: Permission mode/)).toContainText('Default');
+    await expect(page.locator('[role="alert"]:has-text("replacement boom")')).toBeVisible();
+    await page.locator('button[aria-label="Delete Second session"]').dispatchEvent('click');
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
+    await expect(page.locator('[role="alert"]:has-text("replacement boom")')).toBeHidden();
   });
 
   test('a superseded settings refresh does not overwrite saved defaults', async ({ page }) => {

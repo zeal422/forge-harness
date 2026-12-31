@@ -73,6 +73,92 @@ describe('projects repository', () => {
     expect(store.deleteProject(project.id)).toBe(false);
   });
 
+  it('purge deletes the project and its sessions with child rows, leaving other projects and files untouched', () => {
+    const project = store.createProject({ name: 'Alpha', path: folderA });
+    const other = store.createProject({ name: 'Beta', path: folderB });
+    const marker = path.join(folderA, 'keep.txt');
+    fs.writeFileSync(marker, 'precious');
+    const doomed = store.createSession({ projectId: project.id, workspacePath: folderA });
+    const spared = store.createSession({ projectId: other.id, workspacePath: folderB });
+    const doomedMessage = store.appendMessage(doomed.id, 'user', 'hello purge');
+    store.appendMessage(spared.id, 'user', 'hello spared');
+    store.addToolCall({
+      sessionId: doomed.id,
+      messageId: doomedMessage.id,
+      tool: 'bash',
+      args: { command: 'ls' },
+    });
+    store.addSnapshot({
+      sessionId: doomed.id,
+      messageId: doomedMessage.id,
+      files: [{ path: 'a.txt', existed: true, content: 'x' }],
+    });
+    store.addPermissionRule({
+      tool: 'bash',
+      pattern: '',
+      effect: 'allow',
+      scope: 'session',
+      sessionId: doomed.id,
+    });
+    store.updateAppSettings({ lastProjectId: project.id });
+
+    const result = store.purgeProject(project.id);
+
+    expect(result).toEqual({ status: 'purged', deletedSessionIds: [doomed.id] });
+    expect(store.getProject(project.id)).toBeNull();
+    expect(store.getSession(doomed.id)).toBeNull();
+    expect(store.getSession(spared.id)?.projectId).toBe(other.id);
+    expect(store.getAppSettings().lastProjectId).toBeNull();
+    expect(fs.existsSync(marker)).toBe(true);
+    // Child rows cascaded with the session, never orphaned.
+    expect(store.listPermissionRules(doomed.id)).toEqual([]);
+    const raw = new DatabaseSync(path.join(dir, 'test.db'));
+    const countFor = (table: string, sessionId: string) =>
+      (
+        raw.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE session_id = ?`).get(sessionId) as {
+          n: number;
+        }
+      ).n;
+    expect(countFor('messages', doomed.id)).toBe(0);
+    expect(countFor('tool_calls', doomed.id)).toBe(0);
+    expect(countFor('snapshots', doomed.id)).toBe(0);
+    expect(countFor('messages', spared.id)).toBe(1);
+    raw.close();
+    const session = store.getSession(spared.id)!;
+    expect(session.messages).toHaveLength(1);
+  });
+
+  it('purge rolls back everything while a run owns a project session', () => {
+    const project = store.createProject({ name: 'Alpha', path: folderA });
+    const session = store.createSession({ projectId: project.id, workspacePath: folderA });
+    expect(store.claimSessionRun(session.id, {}, 'owner-1')).toBe(true);
+
+    expect(store.purgeProject(project.id)).toEqual({ status: 'busy' });
+    expect(store.getProject(project.id)?.id).toBe(project.id);
+    expect(store.getSession(session.id)?.status).toBe('running');
+  });
+
+  it('purge deletes a stale running session with no run owner', () => {
+    const project = store.createProject({ name: 'Alpha', path: folderA });
+    const session = store.createSession({ projectId: project.id, workspacePath: folderA });
+    // Simulate a crashed run the stale sweep has not reconciled yet.
+    const db = new DatabaseSync(path.join(dir, 'test.db'));
+    db.prepare("UPDATE sessions SET status = 'running', run_owner = NULL WHERE id = ?").run(
+      session.id,
+    );
+    db.close();
+
+    expect(store.purgeProject(project.id)).toEqual({
+      status: 'purged',
+      deletedSessionIds: [session.id],
+    });
+    expect(store.getSession(session.id)).toBeNull();
+  });
+
+  it('purge of a missing project reports not-found', () => {
+    expect(store.purgeProject('missing')).toEqual({ status: 'not-found' });
+  });
+
   it('rolls back a folder change that would duplicate another project path', () => {
     store.createProject({ name: 'Alpha', path: folderA });
     const beta = store.createProject({ name: 'Beta', path: folderB });

@@ -90,11 +90,11 @@ test.describe.serial('projects', () => {
       await expect(page.getByText('hello project')).toBeVisible();
 
       // Deleting the session removes the row only; the folder stays intact.
-      page.once('dialog', (browserDialog) => void browserDialog.accept());
       const deleteButton = page
         .getByRole('region', { name: project.name })
         .getByRole('button', { name: 'Delete New session' });
       await deleteButton.click();
+      await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
       await expect(deleteButton).toBeHidden();
       expect(fs.readFileSync(marker, 'utf8')).toBe('hello project');
       expect((await request.get('/api/projects')).status()).toBe(200);
@@ -104,11 +104,15 @@ test.describe.serial('projects', () => {
       await openSettings(page);
       const again = page.getByRole('dialog', { name: /Settings/ });
       await again.getByRole('button', { name: 'Projects', exact: true }).click();
-      page.once('dialog', (browserDialog) => void browserDialog.accept());
       await again
         .locator(`#settings-project-${project.id}`)
         .getByRole('button', { name: /Unregister/ })
         .click();
+      const unregisterDialog = page.getByRole('alertdialog');
+      await expect(unregisterDialog).toContainText('stay on disk');
+      await expect(unregisterDialog).toContainText('detached from the project');
+      await expect(unregisterDialog).not.toContainText('cannot be undone');
+      await unregisterDialog.getByRole('button', { name: 'Unregister project' }).click();
       await expect(again.getByText(/Project unregistered/)).toBeVisible();
       expect(fs.readFileSync(marker, 'utf8')).toBe('hello project');
       const after = await (await request.get('/api/projects')).json();
@@ -252,10 +256,13 @@ test.describe.serial('projects', () => {
       await openSettings(page);
       const again = page.getByRole('dialog', { name: /Settings/ });
       await again.getByRole('button', { name: 'Projects', exact: true }).click();
-      page.once('dialog', (browserDialog) => void browserDialog.accept());
       await again
         .locator(`#settings-project-${projectId}`)
         .getByRole('button', { name: /Unregister/ })
+        .click();
+      await page
+        .getByRole('alertdialog')
+        .getByRole('button', { name: 'Unregister project' })
         .click();
       await expect(again.getByText(/Project unregistered/)).toBeVisible();
       projectId = null;
@@ -404,10 +411,13 @@ test.describe.serial('projects', () => {
       await openSettings(page);
       let dialog = page.getByRole('dialog', { name: /Settings/ });
       await dialog.getByRole('button', { name: 'Projects', exact: true }).click();
-      page.once('dialog', (browserDialog) => void browserDialog.accept());
       await dialog
         .locator(`#settings-project-${projectA.id}`)
         .getByRole('button', { name: /Unregister/ })
+        .click();
+      await page
+        .getByRole('alertdialog')
+        .getByRole('button', { name: 'Unregister project' })
         .click();
       await expect(dialog.getByText(/Project unregistered/)).toBeVisible();
       projectA = null;

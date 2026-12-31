@@ -3,9 +3,9 @@
 import { useMemo } from 'react';
 import type { SessionDetail } from '@/lib/types';
 import type { AppConfig } from '@/lib/client/types';
-import { estimateCharsToTokens } from '@/lib/utils';
+import { computeContextUsage, type ContextUsage } from '@/lib/client/context-usage';
 
-/** Estimated context usage chip data for the composer. */
+/** Estimated context usage for the composer, or null without a session. */
 export function useContextInfo({
   session,
   model,
@@ -16,32 +16,12 @@ export function useContextInfo({
   model: string;
   providerId: string;
   config: AppConfig | null;
-}) {
+}): ContextUsage | null {
   return useMemo(() => {
     if (!session) return null;
     const activeProvider = config?.providers.find((item) => item.id === providerId);
-    const models = activeProvider?.models ?? [{ id: model, label: model }];
-    const contextChars =
-      (session.systemPrompt?.length ?? 0) +
-      session.messages.reduce(
-        (sum, message) =>
-          sum +
-          message.content.length +
-          message.toolCalls.reduce(
-            (callSum, call) =>
-              callSum +
-              (call.result?.length ?? 0) +
-              (typeof call.data === 'string' ? call.data.length : 0),
-            0,
-          ),
-        0,
-      );
-    return {
-      estimatedTokens: estimateCharsToTokens(contextChars),
-      limitTokens:
-        models.find((item) => item.id === model)?.contextWindow ??
-        activeProvider?.models.find((item) => item.id === model)?.contextWindow ??
-        null,
-    };
+    const limitTokens =
+      activeProvider?.models.find((item) => item.id === model)?.contextWindow ?? null;
+    return computeContextUsage(session.messages, limitTokens);
   }, [config, model, providerId, session]);
 }

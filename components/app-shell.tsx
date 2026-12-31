@@ -127,7 +127,7 @@ export function AppShell() {
     switchingRefs,
     selectSession,
     newSession,
-    deleteSession,
+    deleteFlow,
     deleteInFlight,
     rewind,
     approve,
@@ -237,15 +237,12 @@ export function AppShell() {
     setLoading,
   });
   useEffect(
-    () => () => {
-      runStreamController.current?.abort();
-      clearRunPolling();
-    },
+    () => () => (runStreamController.current?.abort(), clearRunPolling()),
     [clearRunPolling],
   );
-  const { handleSelectSession, handleDeleteSession, handleNewSession } = useSessionHandlers({
+  const { handleSelectSession, handleNewSession, deleteUi } = useSessionHandlers({
     selectSession,
-    deleteSession,
+    deleteFlow,
     newSession,
     purgeScope: scoped.purgeScope,
     purgeRestoreRef: scoped.purgeRestoreRef,
@@ -284,6 +281,8 @@ export function AppShell() {
     deletedIdsRef,
     setUi,
     activeSessionRef,
+    onSessionsRemoved: deleteUi.handleSessionsRemoved,
+    sessionDeleteDialog: deleteUi.sessionDeleteDialog,
   });
   const shellCallbacks = useShellCallbacks({ openSettings, setMobilePanel, setRightOpen });
   const customSlashCommands = useCustomSlashCommands(sessionId, ui.workspaceVersion);
@@ -342,7 +341,7 @@ export function AppShell() {
       llmConfigured={config.llmConfigured}
       onSelect={handleSelectSession}
       onNew={requestNewSession}
-      onDelete={handleDeleteSession}
+      onRequestDelete={deleteUi.requestDeleteSession}
       onOpenSettings={shellCallbacks.onOpenSettings}
       workspaceRoot={config.workspaceRoot}
     />
@@ -359,7 +358,7 @@ export function AppShell() {
       workspaceVersion={ui.workspaceVersion}
       visible={mobilePanel === 'right' || (rightOpen && lgUp)}
       running={ui.run.status === 'running'}
-      onDelete={handleDeleteSession}
+      onRequestDelete={deleteUi.requestDeleteSession}
       onCloseMobile={shellCallbacks.closeMobilePanel}
       workspacePath={effectiveWorkspace}
       projectName={activeProject?.name ?? null}

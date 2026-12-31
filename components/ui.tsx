@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode, RefAttributes } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { cx } from '@/lib/utils';
 
@@ -17,13 +17,14 @@ const variantClasses: Record<ButtonVariant, string> = {
 };
 
 const sizeClasses: Record<ButtonSize, string> = {
-  sm: 'h-7 px-2.5 text-xs gap-1.5 rounded-md',
+  sm: 'h-8 px-3 text-xs gap-2 rounded-md',
   md: 'h-9 px-3.5 text-sm gap-2 rounded-lg',
   lg: 'h-11 px-5 text-sm gap-2 rounded-xl',
   icon: 'h-8 w-8 justify-center rounded-lg',
 };
 
-export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps
+  extends ButtonHTMLAttributes<HTMLButtonElement>, RefAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: ButtonSize;
   loading?: boolean;
@@ -37,10 +38,12 @@ export function Button({
   children,
   disabled,
   type = 'button',
+  ref,
   ...props
 }: ButtonProps) {
   return (
     <button
+      ref={ref}
       type={type}
       className={cx(
         'focus-visible:ring-lime/60 inline-flex items-center justify-center whitespace-nowrap transition-colors select-none focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed',
@@ -80,7 +83,7 @@ export function Badge({
   return (
     <span
       className={cx(
-        'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px] tracking-wide uppercase',
+        'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[10px] leading-none tracking-wide uppercase',
         badgeClasses[variant],
         className,
       )}
@@ -96,7 +99,7 @@ export function Spinner({ className }: { className?: string }) {
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="border-line-strong bg-surface-2 text-muted rounded border px-1.5 py-0.5 font-mono text-[10px]">
+    <kbd className="border-line-strong bg-surface-2 text-muted rounded border px-2 py-0.5 font-mono text-[10px]">
       {children}
     </kbd>
   );

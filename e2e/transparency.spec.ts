@@ -63,10 +63,26 @@ test.describe('run transparency', () => {
     await page.getByText('Compacted context').click();
     await expect(page.getByText('shipped the doctor command')).toBeVisible();
 
-    // Context meter near the composer: size estimate plus the documented
-    // Qwen3.8 27B window (128k).
-    await expect(page.getByText(/ctx ~\d/)).toBeVisible();
-    await expect(page.getByText(/128\.0k limit · \d+%/)).toBeVisible();
+    // Context pill near the composer: headline percent is against the
+    // history budget; the popover shows the documented Qwen3.8 27B
+    // window (128k) as the secondary block plus the breakdown. Fixture
+    // math: user 109 chars, assistant 28, tool calls 61, results 45,
+    // per-category ceil tokens 28 + 7 + 16 + 12 = 63.
+    const contextButton = page.getByRole('button', { name: /Context \d+% used/ });
+    await expect(contextButton).toContainText('Context 0% used · ~63');
+    await contextButton.click();
+    const contextDialog = page.getByRole('dialog', { name: 'Context window' });
+    await expect(contextDialog).toContainText('History before compaction');
+    await expect(contextDialog).toContainText('/ ~40.0k tokens · 0% used');
+    await expect(contextDialog).toContainText('Model window');
+    await expect(contextDialog).toContainText('/ 128.0k tokens · 0% used');
+    await expect(contextDialog).toContainText('User messages');
+    await expect(contextDialog).toContainText('~28');
+    await expect(contextDialog).toContainText('~7');
+    await expect(contextDialog).toContainText('~16');
+    await expect(contextDialog).toContainText('~12');
+    await expect(contextDialog).toContainText(/Stored transcript|stored transcript/);
+    await page.keyboard.press('Escape');
 
     // Per-tool rollup in the run panel: counts, failures and total time.
     await page.getByRole('button', { name: 'Run', exact: true }).click();
@@ -86,6 +102,8 @@ test.describe('run transparency', () => {
     await page.getByRole('button', { name: 'Run', exact: true }).click();
     await expect(page.getByText('per-tool timings')).toBeVisible();
     await expect(page.getByText('Compacted context')).toBeVisible();
-    await expect(page.getByText(/ctx ~\d/)).toBeVisible();
+    await expect(page.getByRole('button', { name: /Context \d+% used/ })).toContainText(
+      'Context 0% used · ~63',
+    );
   });
 });

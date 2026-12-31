@@ -1,11 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Folder, X } from 'lucide-react';
+import { Folder, Trash2, X } from 'lucide-react';
 import { apiFetch } from '@/lib/client/api';
 import type { ProjectRecord } from '@/lib/types';
 import { cx } from '@/lib/utils';
 import { Badge, Button } from '../ui';
+import { ConfirmDialog } from '../ui/confirm-dialog';
+import { hasOpenAlertDialog } from '@/lib/client/modal-layer';
 import { FolderBrowser } from './folder-browser';
 
 const inputClass =
@@ -28,6 +30,8 @@ export function ProjectPicker({
   projectsEnabled,
   onConfirm,
   onCancel,
+  onPurgeProject,
+  removingIds,
 }: {
   projects: ProjectRecord[];
   /** Sidebar-filter preselection: a project id, null for scratch, or undefined for the last-used default. */
@@ -36,6 +40,9 @@ export function ProjectPicker({
   projectsEnabled: boolean;
   onConfirm: (projectId: string | null, created?: ProjectRecord) => void;
   onCancel: () => void;
+  /** Permanently deletes the project and its sessions; resolves with deleted session ids. */
+  onPurgeProject: (project: ProjectRecord) => Promise<string[]>;
+  removingIds: readonly string[];
 }) {
   const active = projects.filter((project) => !project.archived);
   const initial =
@@ -65,7 +72,15 @@ export function ProjectPicker({
   const [prevActiveKey, setPrevActiveKey] = useState(activeKey);
   if (activeKey !== prevActiveKey) {
     setPrevActiveKey(activeKey);
-    if (!hasPreferred && !userPicked) {
+    // A deleted project can leave the selection dangling: fall back to
+    // the usual order and clear the explicit pick so a late last-project
+    // restore may still apply to the refreshed value.
+    if (selected && !active.some((project) => project.id === selected)) {
+      setSelected(
+        active.find((project) => project.id === lastProjectId)?.id ?? active[0]?.id ?? null,
+      );
+      setUserPicked(false);
+    } else if (!hasPreferred && !userPicked) {
       setSelected(
         active.find((project) => project.id === lastProjectId)?.id ?? active[0]?.id ?? null,
       );
@@ -81,6 +96,7 @@ export function ProjectPicker({
   const [pathDraft, setPathDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [pendingPurge, setPendingPurge] = useState<ProjectRecord | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const onCancelRef = useRef(onCancel);
   const confirmGenerationRef = useRef(0);
@@ -106,6 +122,7 @@ export function ProjectPicker({
   useEffect(() => {
     panelRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
+      if (hasOpenAlertDialog()) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -135,7 +152,18 @@ export function ProjectPicker({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
+  // A purge unmounts the focused trash/radio row; land on the checked
+  // radio (or the panel) instead of stranding focus on the body.
+  useEffect(() => {
+    if (document.activeElement !== document.body) return;
+    const checked = panelRef.current?.querySelector<HTMLElement>(
+      '[role="radio"][aria-checked="true"]',
+    );
+    (checked ?? panelRef.current)?.focus();
+  }, [activeKey]);
+
   const createAndConfirm = async (folderPath: string) => {
+    if (removingIds.length > 0) return;
     const myGeneration = ++confirmGenerationRef.current;
     setCreating(true);
     setError(null);
@@ -199,28 +227,43 @@ export function ProjectPicker({
               const isLast = project.id === lastProjectId;
               const isSelected = selected === project.id;
               return (
-                <button
-                  key={project.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  onClick={() => pickProject(project.id)}
-                  className={cx(
-                    'w-full rounded-lg border px-3 py-2 text-left transition-colors',
-                    isSelected
-                      ? 'border-lime/30 bg-lime/[0.07]'
-                      : 'border-line bg-surface-2 hover:bg-surface-3',
-                  )}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="text-fg text-xs font-medium">{project.name}</span>
-                    {isLast ? <Badge variant="accent">last used</Badge> : null}
-                    {project.pinned ? <Badge variant="info">pinned</Badge> : null}
-                  </span>
-                  <span className="text-muted-2 mt-0.5 block truncate font-mono text-[10px]">
-                    {project.path}
-                  </span>
-                </button>
+                <div key={project.id} className="group relative">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => pickProject(project.id)}
+                    className={cx(
+                      'flex w-full min-w-0 items-center gap-2 rounded-lg border py-2 pr-11 pl-3 text-left transition-colors',
+                      isSelected
+                        ? 'border-lime/30 bg-lime/[0.07]'
+                        : 'border-line bg-surface-2 group-hover:bg-surface-3',
+                    )}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-medium">{project.name}</span>
+                      <span className="text-muted-2 mt-0.5 block truncate font-mono text-[10px]">
+                        {project.path}
+                      </span>
+                    </span>
+                    {isLast || project.pinned ? (
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        {isLast ? <Badge variant="accent">last used</Badge> : null}
+                        {project.pinned ? <Badge variant="info">pinned</Badge> : null}
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete project ${project.name}`}
+                    title="Delete project"
+                    disabled={creating || removingIds.length > 0}
+                    onClick={() => setPendingPurge(project)}
+                    className="text-muted-2 hover:text-danger focus-visible:ring-lime/50 absolute top-1/2 right-1.5 -translate-y-1/2 rounded-md p-2 opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:outline-none disabled:opacity-40"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               );
             })}
             <button
@@ -266,7 +309,7 @@ export function ProjectPicker({
                   size="sm"
                   variant="outline"
                   loading={creating}
-                  disabled={!pathDraft.trim()}
+                  disabled={!pathDraft.trim() || removingIds.length > 0}
                   onClick={() => void createAndConfirm(pathDraft)}
                 >
                   Add folder and start
@@ -310,12 +353,44 @@ export function ProjectPicker({
             variant="primary"
             size="sm"
             loading={creating}
+            disabled={removingIds.length > 0}
             onClick={() => onConfirm(selected)}
           >
             Start session
           </Button>
         </div>
       </div>
+      <ConfirmDialog
+        open={pendingPurge !== null}
+        title={pendingPurge ? `Delete project "${pendingPurge.name}"?` : ''}
+        description="This cannot be undone. The project and all sessions in it will be permanently deleted. Folders and files on disk are not touched."
+        emphasis="cannot be undone"
+        confirmLabel="Delete project"
+        destructive
+        onConfirm={() => {
+          const project = pendingPurge;
+          setPendingPurge(null);
+          if (!project) return;
+          setError(null);
+          // Defer past the dialog's focus restore: removal disables the
+          // trash buttons synchronously, which would swallow it.
+          requestAnimationFrame(() => {
+            void onPurgeProject(project).catch((caught) => {
+              setError(caught instanceof Error ? caught.message : 'Failed to delete the project.');
+              // Removal disabled the focused trash button synchronously,
+              // dropping focus to the body; land back on the selection.
+              requestAnimationFrame(() => {
+                if (document.activeElement !== document.body) return;
+                const checked = panelRef.current?.querySelector<HTMLElement>(
+                  '[role="radio"][aria-checked="true"]',
+                );
+                (checked ?? panelRef.current)?.focus();
+              });
+            });
+          });
+        }}
+        onCancel={() => setPendingPurge(null)}
+      />
     </div>
   );
 }

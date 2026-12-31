@@ -5,7 +5,6 @@ import { Download, RefreshCw, Save, Trash2 } from 'lucide-react';
 import type { AppConfig } from '@/lib/client/types';
 import type { PermissionMode, SessionDetail } from '@/lib/types';
 import { cx, formatCost, formatDuration, formatTokens, pluralize } from '@/lib/utils';
-import { deleteSessionConfirmMessage } from '@/lib/client/workspace-delete';
 import { selectSelectableProviders } from '@/lib/client/provider-selection';
 import { Badge, Button } from './ui';
 import { Select } from './ui/select';
@@ -17,20 +16,20 @@ function RunPanelInner({
   config,
   editor,
   running,
-  onDelete,
+  onRequestDelete,
   workspacePath,
   projectName,
-  workspaceProtected = false,
+  workspaceProtected,
 }: {
   session: SessionDetail;
   config: AppConfig;
   editor: ReturnType<typeof useRunPanelEditor>;
   /** UI run state: the optimistic send is running before the detail says so. */
   running: boolean;
-  onDelete: (id: string) => void;
+  onRequestDelete: (session: SessionDetail, workspaceProtected: boolean) => void;
   workspacePath?: string;
   projectName?: string | null;
-  workspaceProtected?: boolean;
+  workspaceProtected: boolean;
 }) {
   const {
     title,
@@ -98,7 +97,7 @@ function RunPanelInner({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <p className="text-muted-2 px-3 pt-3 font-mono text-[9px] tracking-widest uppercase">
+      <p className="text-muted-2 px-3 pt-4 font-mono text-[10px] tracking-widest uppercase">
         last run
       </p>
       <p className="text-muted px-3 pb-1 font-mono text-[10px]">
@@ -113,7 +112,7 @@ function RunPanelInner({
               card.label === 'est. cost' && 'col-span-2',
             )}
           >
-            <p className="text-muted-2 font-mono text-[9px] tracking-widest uppercase">
+            <p className="text-muted-2 font-mono text-[10px] tracking-widest uppercase">
               {card.label}
             </p>
             <p className="mt-0.5 font-mono text-base text-[#e4ebf1]">{card.value}</p>
@@ -123,7 +122,7 @@ function RunPanelInner({
 
       {toolRows.size > 0 ? (
         <div className="border-line mt-2 border-t px-3 py-3">
-          <p className="text-muted-2 mb-2 font-mono text-[9px] tracking-widest uppercase">
+          <p className="text-muted-2 mb-2.5 font-mono text-[10px] tracking-widest uppercase">
             per-tool timings
           </p>
           <table className="w-full font-mono text-[10px]">
@@ -152,7 +151,7 @@ function RunPanelInner({
       ) : null}
 
       <div className="border-line border-t px-3 py-3">
-        <p className="text-muted-2 mb-2 font-mono text-[9px] tracking-widest uppercase">
+        <p className="text-muted-2 mb-2.5 font-mono text-[10px] tracking-widest uppercase">
           session settings
         </p>
         <div className="space-y-2.5">
@@ -221,7 +220,7 @@ function RunPanelInner({
               className="border-line-strong text-fg focus:border-lime/50 h-8 w-full rounded-md border bg-[#0a0e13] px-2.5 font-mono text-[11px] focus:outline-none"
             />
             {provider ? (
-              <span className="text-muted-2 mt-1 block font-mono text-[9px]">
+              <span className="text-muted-2 mt-1 block font-mono text-[10px] leading-relaxed">
                 suggestions: {provider.models.map((item) => item.id).join(', ')}
               </span>
             ) : null}
@@ -261,7 +260,9 @@ function RunPanelInner({
       </div>
 
       <div className="border-line border-t px-3 py-3">
-        <p className="text-muted-2 mb-2 font-mono text-[9px] tracking-widest uppercase">session</p>
+        <p className="text-muted-2 mb-2.5 font-mono text-[10px] tracking-widest uppercase">
+          session
+        </p>
         <dl className="text-muted space-y-1 font-mono text-[10px]">
           <div className="flex justify-between gap-2">
             <dt className="text-muted-2">id</dt>
@@ -316,9 +317,7 @@ function RunPanelInner({
             size="sm"
             variant="danger"
             onClick={() => {
-              if (window.confirm(deleteSessionConfirmMessage(session.title, workspaceProtected))) {
-                onDelete(session.id);
-              }
+              onRequestDelete(session, workspaceProtected);
             }}
           >
             <Trash2 className="h-3 w-3" /> Delete
@@ -327,7 +326,7 @@ function RunPanelInner({
       </div>
 
       <div className="border-line border-t px-3 py-3">
-        <p className="text-muted-2 mb-1.5 font-mono text-[9px] tracking-widest uppercase">
+        <p className="text-muted-2 mb-2.5 font-mono text-[10px] tracking-widest uppercase">
           model health
         </p>
         <div className="flex flex-wrap gap-1.5">
@@ -337,7 +336,7 @@ function RunPanelInner({
           <Badge variant="neutral">thinking {config.thinking ? 'on' : 'off'}</Badge>
           <Badge variant="neutral">v{config.version}</Badge>
         </div>
-        <p className="text-muted-2 mt-2 font-mono text-[9px] leading-relaxed">
+        <p className="text-muted-2 mt-2 font-mono text-[10px] leading-relaxed">
           Workspace: {workspacePath ?? config.workspaceRoot}
         </p>
       </div>

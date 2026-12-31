@@ -53,6 +53,13 @@ export function estimateTokens(text: string): number {
   return estimateCharsToTokens(text.length);
 }
 
+/**
+ * Character-history budget shared by automatic and manual compaction.
+ * Lives here because the client context estimate needs the same value
+ * and must never drift from the server-side budget.
+ */
+export const DEFAULT_MAX_HISTORY_CHARS = 160_000;
+
 /** USD cost display; hides the card value when pricing was unknown (0). */
 export function formatCost(usd: number | null | undefined): string {
   if (usd === null || usd === undefined || !Number.isFinite(usd)) return '-';

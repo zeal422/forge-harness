@@ -73,8 +73,15 @@ export function sessionDeleteFailureMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Failed to delete session.';
 }
 
-export function deleteSessionConfirmMessage(title: string, workspaceProtected: boolean): string {
-  return workspaceProtected
-    ? `Delete session "${title}"? Its folder and files stay on disk.`
-    : `Delete session "${title}" and its workspace?`;
+/** Title and body for the session-delete confirmation dialog. */
+export function sessionDeleteCopy(
+  title: string,
+  workspaceProtected: boolean,
+): { title: string; description: string } {
+  return {
+    title: `Delete session "${title}"?`,
+    description: workspaceProtected
+      ? 'This cannot be undone. The session will be permanently deleted, but its folder and files stay on disk.'
+      : 'This cannot be undone. The session and its workspace folder and files will be permanently deleted.',
+  };
 }

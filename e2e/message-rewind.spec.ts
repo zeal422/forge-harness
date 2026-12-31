@@ -196,6 +196,58 @@ test('rewind menu clamps inside the chat column and supports keyboard focus', as
     .toBe(true);
 });
 
+test('Escape closes the rewind menu before the open context popover', async ({ page, request }) => {
+  const session = await createViaApi(request, `Rewind escape ${Date.now()}`);
+  const real = (await (await request.get(`/api/sessions/${session.id}`)).json()).session as Record<
+    string,
+    unknown
+  >;
+  const targetMessage = {
+    id: 'user-escape-1',
+    sessionId: session.id,
+    role: 'user',
+    content: 'escape target message',
+    meta: {},
+    createdAt: new Date().toISOString(),
+    toolCalls: [],
+  };
+  await page.route(`**/api/sessions/${session.id}`, async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        json: { session: { ...real, status: 'idle', messages: [targetMessage] } },
+      });
+    }
+    return route.fallback();
+  });
+  await page.reload();
+  await expect(page.getByText('FORGE').first()).toBeVisible();
+  await selectSessionByTitle(page, session.title);
+  await page.getByText('escape target message').hover();
+
+  const popover = page.getByRole('dialog', { name: 'Context window' });
+  await page.getByRole('button', { name: /Context \d+% used/ }).click();
+  await expect(popover).toBeVisible();
+
+  const trigger = page.locator(
+    '[title="Rewind options for this message (this message stays; Conversation only and Code + conversation drop later messages)"]',
+  );
+  await trigger.evaluate((element) => element.focus());
+  await page.keyboard.press('ArrowDown');
+  const menu = page.locator('[role="menu"]');
+  await expect(menu).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute('role') === 'menuitem'))
+    .toBe(true);
+
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(popover).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+});
+
 test('short user message bubble is compact and the rewind trigger sits outside it', async ({
   page,
   request,

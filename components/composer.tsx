@@ -16,6 +16,7 @@ import type { PermissionMode } from '@/lib/types';
 import type { ConfigProviderSummary } from '@/lib/client/types';
 import { providerOptionHint } from '@/lib/client/provider-selection';
 import { parseSlashCommand, type SlashCommand } from '@/lib/client/slash';
+import type { ContextUsage } from '@/lib/client/context-usage';
 import { cx } from '@/lib/utils';
 import { Select } from './ui/select';
 import { ContextMeter } from './context-meter';
@@ -26,11 +27,6 @@ export type { ComposerImage } from './composer-images';
 import { Kbd } from './ui';
 import { MODE_LABELS, MODE_TOOLTIPS } from './permission-modes';
 import { useSlashPalette } from './use-slash-palette';
-const MODE_HINTS: Record<PermissionMode, string> = {
-  auto: 'Auto: tools run without approval',
-  default: 'Default: writes and shell need approval',
-  plan: 'Plan: read-only research',
-};
 export interface ComposerProps {
   value: string;
   onChange: Dispatch<SetStateAction<string>>;
@@ -75,7 +71,7 @@ export interface ComposerProps {
   /** Modes offered by the server config; absent means all three locally. */
   permissionModes?: PermissionMode[];
   /** Estimated next-run context size and the model's documented window. */
-  contextInfo?: { estimatedTokens: number; limitTokens: number | null } | null;
+  contextInfo?: ContextUsage | null;
   /**
    * Effective server message-body limit. Cumulative image-budget enforcement
    * applies only below the local default; absent means local behavior.
@@ -331,11 +327,11 @@ export function Composer({
                 : 'Describe a coding task, paste an error, or drop in a screenshot…'
             }
             rows={1}
-            className="text-fg max-h-60 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[15px] leading-relaxed placeholder:text-[#9aa9b8] focus:outline-none"
+            className="text-fg max-h-60 w-full resize-none bg-transparent px-4 pt-3.5 pb-2.5 text-[15px] leading-relaxed placeholder:text-[#9aa9b8] focus:outline-none"
           />
           <div
             data-testid="composer-row"
-            className={cx('flex items-center gap-2 px-2.5 pb-2', running && 'flex-wrap')}
+            className={cx('flex items-center gap-2 px-3 pb-2.5 sm:gap-2.5', running && 'flex-wrap')}
           >
             <input
               ref={fileInputRef}
@@ -351,7 +347,7 @@ export function Composer({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="text-muted-2 hover:bg-surface-3 hover:text-fg flex h-8 items-center gap-1.5 rounded-lg border border-transparent px-2 text-xs transition-colors"
+              className="text-muted-2 hover:bg-surface-3 hover:text-fg flex h-8 items-center gap-1.5 rounded-lg border border-transparent px-2.5 text-xs transition-colors sm:h-9"
               title={
                 running
                   ? 'Images are sent with a new run; steering messages are text-only'
@@ -367,7 +363,7 @@ export function Composer({
               options={modeOptions}
               disabled={running}
               ariaLabel="Permission mode"
-              className="w-[76px] min-w-0 sm:w-[92px]"
+              className="w-[76px] min-w-0 sm:w-[104px]"
             />
             <Select
               value={providerId}
@@ -389,7 +385,7 @@ export function Composer({
               ariaLabel="Model"
               className="w-[112px] min-w-0 sm:w-[170px]"
             />
-            <span className="text-muted-2 hidden min-w-0 flex-1 truncate font-mono text-[9px] lg:block">
+            <span className="text-muted-2 hidden min-w-0 flex-1 truncate font-mono text-[10px] lg:block">
               <Kbd>Enter</Kbd> send · <Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> newline
             </span>
             {running ? (
@@ -398,7 +394,7 @@ export function Composer({
                   type="button"
                   onClick={submit}
                   disabled={!value.trim()}
-                  className="border-lime/40 bg-lime/10 text-lime hover:bg-lime/20 ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-40"
+                  className="border-lime/40 bg-lime/10 text-lime hover:bg-lime/20 ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors disabled:opacity-40 sm:h-9"
                   title="Send as steering message for the running agent"
                 >
                   <CornerDownRight className="h-3 w-3" /> Steer
@@ -406,7 +402,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={onStop}
-                  className="border-danger/30 bg-danger/10 text-danger hover:bg-danger/20 flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors"
+                  className="border-danger/30 bg-danger/10 text-danger hover:bg-danger/20 flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors sm:h-9"
                 >
                   <Square className="h-3 w-3 fill-current" /> Stop
                 </button>
@@ -416,7 +412,7 @@ export function Composer({
                 type="button"
                 onClick={submit}
                 disabled={!value.trim() && images.length === 0}
-                className="bg-lime hover:bg-lime-dim disabled:border-lime/30 ml-auto flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#0b0e05] transition-colors disabled:bg-[#39451f] disabled:text-[#b7c48a]"
+                className="bg-lime hover:bg-lime-dim disabled:border-lime/30 ml-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#0b0e05] transition-colors disabled:bg-[#39451f] disabled:text-[#b7c48a] sm:h-9 sm:w-9"
                 aria-label="Send message"
                 title="Send message"
               >
@@ -425,10 +421,10 @@ export function Composer({
             )}
           </div>
         </div>
-        <p className="text-muted-2 mt-1.5 flex flex-wrap items-center gap-x-2 pl-[17px] font-mono text-[9px]">
+        <div className="text-muted-2 mt-2.5 flex items-center gap-x-3 pl-[17px] font-mono text-[10px]">
           {workspacePath ? (
             <span
-              className="hidden max-w-full min-w-0 items-center gap-1 sm:inline-flex"
+              className="hidden max-w-full min-w-0 items-center gap-1.5 sm:inline-flex"
               title={workspacePath}
             >
               <FolderGit2 className="text-lime h-3 w-3 shrink-0" />
@@ -436,12 +432,7 @@ export function Composer({
             </span>
           ) : null}
           {contextInfo ? <ContextMeter info={contextInfo} /> : null}
-          <span>
-            {MODE_HINTS[mode]} · <Kbd>/</Kbd>help for commands · Forge can read, write and execute
-            code in this session&apos;s sandbox. Review approvals before allowing destructive
-            commands.
-          </span>
-        </p>
+        </div>
       </div>
     </div>
   );

@@ -310,11 +310,7 @@ export function useSessionActions({
       creatingRef.current = true;
       let createdId: string | null = null;
       try {
-        // With an active session the composer state belongs to that
-        // session, so the new one omits provider/model/mode and the server
-        // applies the saved Settings defaults. With no active session the
-        // composer state is the no-session draft (synced to defaults on
-        // boot/refresh, or explicitly edited) and is sent as-is.
+        // With an active session the server applies defaults; with none, the draft state is sent as-is.
         const hasActiveSession = activeSessionRef.current !== null;
         const { session: created } = await apiFetch<{ session: SessionDetail }>('/api/sessions', {
           method: 'POST',
@@ -323,6 +319,12 @@ export function useSessionActions({
             ...(projectId === undefined ? {} : { projectId }),
           }),
         });
+        // Purged while creation was in flight: never resurrect it.
+        if (deletedIdsRef.current.has(created.id)) {
+          resetDiscardConfirmation();
+          showToast('The new session was deleted before it finished creating.');
+          return null;
+        }
         if (!confirmLeave()) {
           resetDiscardConfirmation();
           const displayMode = seedFromSession(created, { activate: false });
@@ -379,13 +381,14 @@ export function useSessionActions({
     ],
   );
 
-  const { deleteSession, deleteInFlight } = useSessionDelete({
+  const { deleteSession, deleteInFlight, replaceAfterRemoval } = useSessionDelete({
     running,
     creatingRef,
     deletedIdsRef,
     sessionsRef,
     failedSessionIdRef,
-    switchingToRef,
+    switchingRefs: { switchingToRef, loadGenerationRef: loadGeneration, deletingIdsRef },
+    sessionId,
     activeSessionRef,
     clearSwitching,
     loadSession,
@@ -397,7 +400,6 @@ export function useSessionActions({
     setUi,
     showToast,
     deletingRef,
-    deletingIdsRef,
     resetNoSessionComposer,
   });
 
@@ -438,7 +440,7 @@ export function useSessionActions({
     switchingRefs: { switchingToRef, loadGenerationRef: loadGeneration, deletingIdsRef },
     selectSession,
     newSession,
-    deleteSession,
+    deleteFlow: { deleteSession, replaceAfterRemoval },
     rewind,
     approve,
     answer,

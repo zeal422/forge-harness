@@ -165,7 +165,7 @@ function RewindMenu({
           }
         }}
         title="Rewind options for this message (this message stays; Conversation only and Code + conversation drop later messages)"
-        className="text-muted-2 hover:text-lime inline-flex h-6 items-center gap-1 rounded px-1 font-mono text-[9px] tracking-widest uppercase transition-colors disabled:opacity-40"
+        className="text-muted-2 hover:text-lime inline-flex h-7 items-center gap-1.5 rounded px-2 font-mono text-[10px] tracking-widest uppercase transition-colors disabled:opacity-40"
       >
         <History className="h-3 w-3" /> rewind
       </button>

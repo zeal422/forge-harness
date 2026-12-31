@@ -77,35 +77,31 @@ test('sidebar delete asks for confirmation before deleting', async ({ page, requ
   const session = await createViaApi(request, `Delete me ${stamp}`);
   await page.reload();
   await expect(page.getByText('FORGE').first()).toBeVisible();
-
+  const nativeDialogs: string[] = [];
+  page.on('dialog', (dialog) => void nativeDialogs.push(dialog.message()));
   const trash = page.getByRole('button', { name: `Delete ${session.title}` });
   await expect(trash).toBeAttached();
-  // The trash button is hover-revealed (opacity 0 until row hover), which
-  // fights click actionability, so dispatch the click on the element.
   const clickTrash = async () => {
     await expect(trash).toBeAttached();
     await trash.dispatchEvent('click');
   };
-
-  // Respond to confirms from a page handler so the synchronous dialog
-  // cannot deadlock against the click that opened it.
-  const dialogMessages: string[] = [];
-  let respondAccept = false;
-  page.on('dialog', async (dialog) => {
-    dialogMessages.push(dialog.message());
-    if (respondAccept) await dialog.accept();
-    else await dialog.dismiss();
-  });
-
+  const dialog = page.getByRole('alertdialog');
   await clickTrash();
-  await expect.poll(() => dialogMessages.length).toBe(1);
-  expect(dialogMessages[0]).toContain(session.title);
+  await expect(dialog).toContainText(`Delete session "${session.title}"?`);
+  await expect(dialog).toContainText('cannot be undone');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
   await expect(trash).toBeVisible();
-  respondAccept = true;
   await clickTrash();
+  await page.mouse.click(8, 8);
+  await expect(dialog).toBeHidden();
+  await clickTrash();
+  await dialog.getByRole('button', { name: 'Delete session' }).click();
   await expect
     .poll(async () => page.getByRole('button', { name: `Delete ${session.title}` }).count())
     .toBe(0);
+  expect(nativeDialogs).toEqual([]);
 });
 test('a failed session load shows an alert with retry instead of an empty state', async ({
   page,
@@ -781,18 +777,17 @@ test('a failed delete request keeps the draft and attachments', async ({ page, r
   });
   await expect(page.locator('img[alt="keep.png"]')).toBeVisible();
 
-  page.on('dialog', async (dialog) => dialog.accept());
+  const confirm = page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' });
   const trash = page.getByRole('button', { name: `Delete ${session.title}` });
   await trash.dispatchEvent('click');
+  await confirm.click();
   await expect(page.locator('[role="status"]:has-text("delete boom")')).toBeVisible();
-  // Nothing was purged: the session still exists with its composer intact.
   await expect(composer).toHaveValue('keep this draft');
   await expect(page.locator('img[alt="keep.png"]')).toBeVisible();
   await expect(page.locator('header p').first()).toHaveText(session.title);
-
-  // Once the server confirms the delete, the row is gone for good.
   deleteFailing = false;
   await trash.dispatchEvent('click');
+  await confirm.click();
   await expect
     .poll(async () => page.getByRole('button', { name: `Delete ${session.title}` }).count())
     .toBe(0);

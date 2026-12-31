@@ -1,14 +1,11 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Circle, Plus, Search, Settings, Trash2 } from 'lucide-react';
 import type { ProjectRecord, SessionSummary } from '@/lib/types';
 import { cx, relativeTime } from '@/lib/utils';
 import { useRelativeTick } from '@/lib/client/hooks';
-import {
-  deleteSessionConfirmMessage,
-  isSessionWorkspaceProtected,
-} from '@/lib/client/workspace-delete';
+import { isSessionWorkspaceProtected } from '@/lib/client/workspace-delete';
 import { Button } from './ui';
 import { Select, type SelectOption } from './ui/select';
 
@@ -25,7 +22,7 @@ export interface SidebarProps {
   llmConfigured: boolean;
   onSelect: (id: string) => void;
   onNew: () => void;
-  onDelete: (id: string) => void;
+  onRequestDelete: (session: SessionSummary, workspaceProtected: boolean) => void;
   onOpenSettings: (trigger: HTMLElement) => void;
   workspaceRoot: string;
 }
@@ -35,14 +32,14 @@ function SessionRow({
   active,
   running,
   onSelect,
-  onDelete,
+  onRequestDelete,
   workspaceProtected,
 }: {
   session: SessionSummary;
   active: boolean;
   running: boolean;
   onSelect: (id: string) => void;
-  onDelete: (id: string) => void;
+  onRequestDelete: (session: SessionSummary, workspaceProtected: boolean) => void;
   workspaceProtected: boolean;
 }) {
   return (
@@ -51,17 +48,16 @@ function SessionRow({
         type="button"
         onClick={() => onSelect(session.id)}
         className={cx(
-          'w-full rounded-lg px-2.5 py-2 pr-7 text-left transition-colors',
+          'w-full rounded-lg px-2.5 py-2 pr-7 text-left transition-colors lg:pr-2.5',
           active
             ? 'border-lime/25 bg-lime/[0.07] border'
             : 'hover:bg-surface-3 border border-transparent',
         )}
       >
-        <p className="truncate text-xs font-medium text-[#dbe4ec]">{session.title}</p>
-        <p className="text-muted-2 mt-1 flex items-center gap-1.5 font-mono text-[9.5px]">
+        <p className="flex items-center gap-2">
           <Circle
             className={cx(
-              'h-1.5 w-1.5',
+              'h-1.5 w-1.5 shrink-0',
               session.status === 'running'
                 ? 'fill-blue text-blue'
                 : session.status === 'error'
@@ -69,11 +65,17 @@ function SessionRow({
                   : 'fill-muted-2 text-muted-2',
             )}
           />
-          <span className="truncate">{session.model}</span>
-          <span>·</span>
-          <span>{relativeTime(session.updatedAt)}</span>
-          <span>·</span>
-          <span>{session.messageCount} msg</span>
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-[#dbe4ec]">
+            {session.title}
+          </span>
+          <span className="text-muted-2 shrink-0 font-mono text-[10px] whitespace-nowrap lg:mr-5">
+            {relativeTime(session.updatedAt)} · {session.messageCount} msg
+          </span>
+        </p>
+        <p className="text-muted-2 mt-1 font-mono text-[10px]">
+          <span className="block truncate tracking-[-0.06em]" title={session.model}>
+            {session.model}
+          </span>
         </p>
       </button>
       <button
@@ -81,12 +83,10 @@ function SessionRow({
         aria-label={`Delete ${session.title}`}
         onClick={(event) => {
           event.stopPropagation();
-          if (window.confirm(deleteSessionConfirmMessage(session.title, workspaceProtected))) {
-            onDelete(session.id);
-          }
+          onRequestDelete(session, workspaceProtected);
         }}
         disabled={running}
-        className="text-muted-2 hover:bg-danger/10 hover:text-danger focus-visible:text-danger absolute top-1/2 right-1.5 flex -translate-y-1/2 rounded p-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40 max-lg:opacity-100"
+        className="text-muted-2 bg-surface hover:text-danger focus-visible:text-danger absolute top-1/2 right-1.5 flex -translate-y-1/2 rounded p-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-40 max-lg:opacity-100"
       >
         <Trash2 className="h-3 w-3" />
       </button>
@@ -104,10 +104,18 @@ export const Sidebar = memo(function Sidebar({
   llmConfigured,
   onSelect,
   onNew,
-  onDelete,
+  onRequestDelete,
   onOpenSettings,
   workspaceRoot,
 }: SidebarProps) {
+  const newSessionRef = useRef<HTMLButtonElement>(null);
+  const prevSessionCountRef = useRef(sessions.length);
+  useEffect(() => {
+    const shrank = sessions.length < prevSessionCountRef.current;
+    prevSessionCountRef.current = sessions.length;
+    // A deleted row held focus; falling to the body strands keyboard users.
+    if (shrank && document.activeElement === document.body) newSessionRef.current?.focus();
+  }, [sessions.length]);
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   // Keeps the "2m ago" column honest as time passes.
@@ -185,7 +193,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
         <div className="min-w-0">
           <p className="text-fg font-mono text-sm font-semibold tracking-[0.2em]">FORGE</p>
-          <p className="text-muted-2 font-mono text-[9px] tracking-[0.18em] uppercase">
+          <p className="text-muted-2 font-mono text-[10px] tracking-[0.18em] uppercase">
             coding harness
           </p>
         </div>
@@ -199,7 +207,12 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       <div className="px-3">
-        <Button variant="primary" className="w-full justify-between" onClick={onNew}>
+        <Button
+          ref={newSessionRef}
+          variant="primary"
+          className="w-full justify-between"
+          onClick={onNew}
+        >
           <span className="flex items-center gap-2">
             <Plus className="h-4 w-4" /> New session
           </span>
@@ -207,7 +220,7 @@ export const Sidebar = memo(function Sidebar({
               the button is named exactly by its visible text. */}
           <kbd
             aria-hidden
-            className="rounded bg-black/20 px-1.5 py-0.5 font-mono text-[9px] text-[#0b0e05]/70"
+            className="rounded bg-black/20 px-2 py-0.5 font-mono text-[10px] text-[#0b0e05]/70"
           >
             ⌘K
           </kbd>
@@ -250,7 +263,7 @@ export const Sidebar = memo(function Sidebar({
                     type="button"
                     aria-expanded={!isCollapsed}
                     onClick={() => toggleGroup(group.key)}
-                    className="text-muted-2 hover:text-fg flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left font-mono text-[9.5px] tracking-widest uppercase"
+                    className="text-muted-2 hover:text-fg flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-mono text-[10px] tracking-widest uppercase"
                   >
                     {isCollapsed ? (
                       <ChevronRight className="h-3 w-3" />
@@ -261,7 +274,7 @@ export const Sidebar = memo(function Sidebar({
                     <span>{group.sessions.length}</span>
                   </button>
                   {isCollapsed ? null : (
-                    <ul className="mt-1 space-y-0.5">
+                    <ul className="mt-1.5 space-y-1">
                       {group.sessions.map((session) => (
                         <SessionRow
                           key={session.id}
@@ -269,7 +282,7 @@ export const Sidebar = memo(function Sidebar({
                           active={session.id === activeId}
                           running={running}
                           onSelect={onSelect}
-                          onDelete={onDelete}
+                          onRequestDelete={onRequestDelete}
                           workspaceProtected={isSessionWorkspaceProtected(
                             session,
                             sessions,
@@ -298,7 +311,7 @@ export const Sidebar = memo(function Sidebar({
             <Settings className="h-3 w-3" /> Settings
           </span>
         </button>
-        <div className="text-muted-2 flex items-center justify-between font-mono text-[9px] tracking-widest uppercase">
+        <div className="text-muted-2 flex items-center justify-between font-mono text-[10px] tracking-widest uppercase">
           <span>local runtime</span>
           <span className="flex items-center gap-1.5">
             <span
@@ -307,7 +320,7 @@ export const Sidebar = memo(function Sidebar({
             {llmConfigured ? 'model ready' : 'no model'}
           </span>
         </div>
-        <p className="text-muted-2 mt-1 truncate font-mono text-[9px]">
+        <p className="text-muted-2 mt-1 truncate font-mono text-[10px]">
           sqlite · sandboxed tools · sse
         </p>
       </div>

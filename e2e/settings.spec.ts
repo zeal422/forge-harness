@@ -745,8 +745,8 @@ test.describe.serial('settings window', () => {
     await page.goto('/');
     await expect(page.getByText('FORGE').first()).toBeVisible();
     await expect(page.locator('header')).toContainText('openai');
-    page.once('dialog', (browserDialog) => void browserDialog.accept());
     await page.locator('button[aria-label="Delete Source session"]').click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
     await expect
       .poll(() => page.locator('button[aria-label="Delete Source session"]').count())
       .toBe(0);

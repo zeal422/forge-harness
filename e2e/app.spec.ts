@@ -614,8 +614,8 @@ test('deletes sessions after confirmation', async ({ page }) => {
   await expect(page.getByText('FORGE').first()).toBeVisible();
   await page.locator('button:has-text("Doomed session")').first().click();
   await expect(page.locator('header').getByText('Doomed session')).toBeVisible();
-  page.once('dialog', (dialog) => dialog.accept());
   await page.locator(`button[aria-label="Delete Doomed session"]`).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
   await expect(page.locator('header').getByText('Doomed session')).toBeHidden({ timeout: 15_000 });
 });
 test('exports the transcript', async ({ page }) => {

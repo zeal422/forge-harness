@@ -107,3 +107,59 @@ export function deleteProject(db: DatabaseSync, id: string): boolean {
     throw error;
   }
 }
+
+export type ProjectPurgeResult =
+  { status: 'purged'; deletedSessionIds: string[] } | { status: 'not-found' } | { status: 'busy' };
+
+/**
+ * Permanently deletes a project and every session in it (session records
+ * only; folders and files on disk are never touched). The active-run
+ * guard reads run_owner inside the same IMMEDIATE transaction: claim
+ * sets status and owner together, so owner IS NOT NULL is the live-run
+ * signal, while a stale running row with NULL owner has no live run
+ * (claims require status <> 'running', so nothing can start on it) and
+ * is safe to delete. Child rows cascade via foreign keys; scoped
+ * permission rules are deleted explicitly for legacy rows that predate
+ * the session foreign key, mirroring deleteSession.
+ */
+export function purgeProject(db: DatabaseSync, id: string): ProjectPurgeResult {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const current = getProject(db, id);
+    if (!current) {
+      db.exec('ROLLBACK');
+      return { status: 'not-found' };
+    }
+    const busy = db
+      .prepare('SELECT COUNT(*) AS n FROM sessions WHERE project_id = ? AND run_owner IS NOT NULL')
+      .get(id) as unknown as { n: number };
+    if (busy.n > 0) {
+      db.exec('ROLLBACK');
+      return { status: 'busy' };
+    }
+    const sessionRows = db
+      .prepare('SELECT id FROM sessions WHERE project_id = ?')
+      .all(id) as unknown as Array<{ id: string }>;
+    const deletedSessionIds = sessionRows.map((row) => row.id);
+    for (const sessionId of deletedSessionIds) {
+      db.prepare('DELETE FROM permission_rules WHERE session_id = ?').run(sessionId);
+    }
+    db.prepare('DELETE FROM sessions WHERE project_id = ?').run(id);
+    const settingsColumns = db
+      .prepare('PRAGMA table_info(app_settings)')
+      .all() as unknown as Array<{
+      name: string;
+    }>;
+    if (settingsColumns.length > 0) {
+      db.prepare('UPDATE app_settings SET last_project_id = NULL WHERE last_project_id = ?').run(
+        id,
+      );
+    }
+    db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    db.exec('COMMIT');
+    return { status: 'purged', deletedSessionIds };
+  } catch (error) {
+    rollbackQuietly(db);
+    throw error;
+  }
+}

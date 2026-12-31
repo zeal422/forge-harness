@@ -62,6 +62,20 @@ export const MOCK_PROVIDERS = [
   },
 ];
 
+export const MOCK_STATS = {
+  promptTokens: 0,
+  completionTokens: 0,
+  totalTokens: 0,
+  toolCalls: 0,
+  turns: 0,
+  durationMs: 0,
+  costUsd: 0,
+};
+export const MOCK_TIMESTAMPS = {
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
 /**
  * Page-route mock of the settings/config/sessions/providers surface so UI
  * settings tests never mutate the shared e2e server's global defaults or
@@ -96,19 +110,6 @@ export async function mockSettingsServer(
     lastProjectId: options.lastProjectId ?? null,
     sessionDeleted: false,
   };
-  const stats = {
-    promptTokens: 0,
-    completionTokens: 0,
-    totalTokens: 0,
-    toolCalls: 0,
-    turns: 0,
-    durationMs: 0,
-    costUsd: 0,
-  };
-  const timestamps = {
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
-  };
   const sourceSummary = {
     id: 'source-1',
     title: options.sourceTitle ?? 'Source session',
@@ -119,8 +120,8 @@ export async function mockSettingsServer(
     projectId: null,
     workspacePath: null,
     messageCount: 0,
-    stats,
-    ...timestamps,
+    stats: MOCK_STATS,
+    ...MOCK_TIMESTAMPS,
   };
   const sourceDetail = { ...sourceSummary, systemPrompt: null, todos: [], messages: [] };
   let lastCreated = sourceDetail;

@@ -6,6 +6,7 @@ import { apiFetch } from '@/lib/client/api';
 import type { ProjectRecord } from '@/lib/types';
 import { cx } from '@/lib/utils';
 import { Badge, Button, Spinner } from '../ui';
+import { ConfirmDialog } from '../ui/confirm-dialog';
 import { FolderBrowser } from './folder-browser';
 
 const inputClass =
@@ -14,10 +15,15 @@ const inputClass =
 export function SettingsProjects({
   projectsEnabled,
   onChanged,
+  projectRemoval,
 }: {
   projectsEnabled: boolean;
   /** Fired after any create, update, or unregister so the shell can refresh. */
   onChanged: () => void;
+  projectRemoval: {
+    removeProject: (project: ProjectRecord, mode: 'unregister' | 'purge') => Promise<string[]>;
+    removingIds: readonly string[];
+  };
 }) {
   const [projects, setProjects] = useState<ProjectRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -30,6 +36,8 @@ export function SettingsProjects({
   const [creating, setCreating] = useState(false);
   const [folderFor, setFolderFor] = useState<string | null>(null);
   const [renameDrafts, setRenameDrafts] = useState<Record<string, string>>({});
+  const [pendingUnregister, setPendingUnregister] = useState<ProjectRecord | null>(null);
+  const anchorRef = useRef<HTMLDivElement>(null);
 
   // Monotonic refresh sequence: a stale GET that resolves after a newer
   // mutation refresh must not overwrite the fresher list or error.
@@ -141,7 +149,12 @@ export function SettingsProjects({
           deployments. Sessions here use scratch workspaces that reset with the instance.
         </p>
       ) : (
-        <div id="settings-add-project" className="border-line bg-surface-2 rounded-xl border p-3">
+        <div
+          ref={anchorRef}
+          tabIndex={-1}
+          id="settings-add-project"
+          className="border-line bg-surface-2 rounded-xl border p-3"
+        >
           <p className="text-fg flex items-center gap-1.5 text-xs font-medium">
             <FolderPlus className="h-3.5 w-3.5" /> Add a project folder
           </p>
@@ -318,23 +331,10 @@ export function SettingsProjects({
                   <Button
                     size="sm"
                     variant="danger"
-                    loading={pendingIds.has(project.id)}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          `Unregister "${project.name}"? Its folder and files stay on disk; sessions keep working in that folder, detached from the project.`,
-                        )
-                      ) {
-                        void act(
-                          project.id,
-                          () =>
-                            apiFetch(`/api/projects/${encodeURIComponent(project.id)}`, {
-                              method: 'DELETE',
-                            }),
-                          'Project unregistered. Its folder was not touched.',
-                        );
-                      }
-                    }}
+                    loading={
+                      pendingIds.has(project.id) || projectRemoval.removingIds.includes(project.id)
+                    }
+                    onClick={() => setPendingUnregister(project)}
                   >
                     <Trash2 className="h-3 w-3" /> Unregister
                   </Button>
@@ -360,6 +360,31 @@ export function SettingsProjects({
           </ul>
         )}
       </div>
+      <ConfirmDialog
+        open={pendingUnregister !== null}
+        title={pendingUnregister ? `Unregister "${pendingUnregister.name}"?` : ''}
+        description="The project will be removed from Forge. Its folder and files stay on disk, and its sessions keep working in that folder, detached from the project. Re-adding the folder later creates a new project."
+        confirmLabel="Unregister project"
+        destructive
+        onConfirm={() => {
+          const project = pendingUnregister;
+          setPendingUnregister(null);
+          if (!project) return;
+          // Defer past the dialog's focus restore: act disables the
+          // originating button synchronously, which would swallow it.
+          requestAnimationFrame(() => {
+            void act(
+              project.id,
+              () => projectRemoval.removeProject(project, 'unregister'),
+              'Project unregistered. Its folder was not touched.',
+            ).then(() => {
+              // The unmounted row held focus; land on the section anchor.
+              if (document.activeElement === document.body) anchorRef.current?.focus();
+            });
+          });
+        }}
+        onCancel={() => setPendingUnregister(null)}
+      />
     </div>
   );
 }

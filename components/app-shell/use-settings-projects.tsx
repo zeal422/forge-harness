@@ -7,6 +7,7 @@ import {
   useState,
   type Dispatch,
   type MutableRefObject,
+  type ReactNode,
   type SetStateAction,
 } from 'react';
 import { apiFetch } from '@/lib/client/api';
@@ -83,6 +84,8 @@ export function useSettingsProjects({
   deletedIdsRef,
   setUi,
   activeSessionRef,
+  onSessionsRemoved,
+  sessionDeleteDialog,
 }: {
   config: AppConfig | null;
   session: SessionDetail | null;
@@ -101,6 +104,8 @@ export function useSettingsProjects({
   deletedIdsRef: MutableRefObject<Set<string>>;
   setUi: Dispatch<SetStateAction<RunUiState>>;
   activeSessionRef: MutableRefObject<string | null>;
+  onSessionsRemoved: (ids: Iterable<string>) => Promise<void>;
+  sessionDeleteDialog: ReactNode;
 }) {
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [projectFilter, setProjectFilterState] = useState<string>(ALL_PROJECTS_FILTER);
@@ -277,6 +282,44 @@ export function useSettingsProjects({
     }
   }, []);
 
+  const [removingIds, setRemovingIds] = useState<readonly string[]>([]);
+
+  // Shared removal: unregister detaches sessions; purge deletes their records.
+  const removeProject = useCallback(
+    async (project: ProjectRecord, mode: 'unregister' | 'purge'): Promise<string[]> => {
+      setRemovingIds((previous) => [...previous, project.id]);
+      try {
+        if (mode === 'unregister') {
+          // The Settings surface refreshes via its own onChanged; purge
+          // below guarantees its refresh in finally.
+          await apiFetch(`/api/projects/${encodeURIComponent(project.id)}`, { method: 'DELETE' });
+          return [];
+        }
+        const result = await apiFetch<{ deletedSessionIds: string[] }>(
+          `/api/projects/${encodeURIComponent(project.id)}/purge`,
+          { method: 'POST' },
+        );
+        for (const sessionId of result.deletedSessionIds) deletedIdsRef.current.add(sessionId);
+        if (lastProjectIdRef.current === project.id) recordLastProject(null);
+        projectsRef.current = projectsRef.current.filter((item) => item.id !== project.id);
+        setProjects(projectsRef.current);
+        try {
+          await onSessionsRemoved(result.deletedSessionIds);
+        } catch {
+          throw new Error(
+            `Project "${project.name}" was deleted, but local session cleanup failed. Reload the page if anything looks stale.`,
+          );
+        } finally {
+          handleProjectsChanged();
+        }
+        return result.deletedSessionIds;
+      } finally {
+        setRemovingIds((previous) => previous.filter((id) => id !== project.id));
+      }
+    },
+    [deletedIdsRef, handleProjectsChanged, onSessionsRemoved, recordLastProject],
+  );
+
   const onProjectFilterChange = useCallback(
     (value: string) => {
       projectFilterRef.current = value;
@@ -371,6 +414,7 @@ export function useSettingsProjects({
           onClose={closeSettings}
           onConfigChanged={onConfigChanged}
           onProjectsChanged={handleProjectsChanged}
+          projectRemoval={{ removeProject, removingIds }}
         />
       ) : null}
       {pickerOpen && config ? (
@@ -381,8 +425,11 @@ export function useSettingsProjects({
           projectsEnabled={config.projectsEnabled !== false}
           onConfirm={confirmNewSession}
           onCancel={() => setPickerOpen(false)}
+          onPurgeProject={(project) => removeProject(project, 'purge')}
+          removingIds={removingIds}
         />
       ) : null}
+      {sessionDeleteDialog}
     </>
   );
 

@@ -595,8 +595,8 @@ test('deleting a session with an in-flight load does not resurrect it', async ({
   // Switch to B with its load held, then delete B before it resolves.
   await page.locator(`button:has-text("${fakeB.title}")`).first().click();
   await bInFlight;
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: `Delete ${fakeB.title}` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
   await expect(page.getByRole('button', { name: `Delete ${fakeB.title}` })).toHaveCount(0, {
     timeout: 15_000,
   });

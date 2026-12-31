@@ -27,7 +27,7 @@ Next.js API routes (port 3000)
   ├── /api/providers/:id/oauth/*     OAuth start + callback (PKCE)
   ├── /api/settings                  persisted defaults (GET/PATCH, strict validation)
   ├── /api/projects                  project folders: list, add, rename, pin, archive,
-  │                                  change folder, unregister (metadata only)
+  │                                  change folder, unregister (metadata only), purge (picker, sessions too)
   ├── /api/projects/browse           server-side subdirectory listing for the picker
   └── /api/config, /api/health
                                │
@@ -150,7 +150,7 @@ Scratch sessions keep workspaces under `HARNESS_WORKSPACES/<sessionId>/`. Sessio
 
 Run statistics live in `sessions.stats_json` (`RunStats`, `lib/types.ts`): token counters, tool-call count, turns, total runtime and accumulated cost accumulate across runs; `providerId` and `model` describe the most recent run and are replaced on each new run. The loop only merges usage the provider actually reported. A provider without usage reporting leaves the counters at zero, and the run panel shows "not reported" instead of inventing a number. Per-tool timing comes from the `tool_calls` rows (`duration_ms`, `status`); the run panel rolls them up per tool name and the transcript shows the same duration and status on each tool card. All of it is read from the store on render, so a page reload shows the same numbers.
 
-The composer shows a context meter: a rough estimate of the next run's context (persisted transcript + system prompt, ~4 characters per token via `estimateCharsToTokens`) against the model's documented window (`contextWindow` in the provider presets; absent for models without a published limit, and the meter then says "limit unknown"). When compaction has run, its persisted summary message renders as an expandable "Compacted context" card in the transcript.
+The composer shows a context pill ("Context N% used", 11px with a status ring) that opens a popover with the estimate breakdown. The headline percent is against Forge's history budget before auto-compaction (`DEFAULT_MAX_HISTORY_CHARS` in `lib/utils.ts`, shared with `lib/agent/compaction.ts`), because that budget binds long before documented model windows (mostly 1M+ tokens) fill. The popover also shows the model window (`contextWindow` in the provider presets) as a secondary bar when documented, and says so honestly when it is not. The estimate (`lib/client/context-usage.ts`) mirrors the client-visible part of `historyChars(historyFromMessages(messages))`: user and assistant content, tool names plus stringified arguments, and tool result text with the same fallbacks history rebuild emits, at ~4 characters per token via `estimateCharsToTokens`, with per-category tokens summed exactly to the total. It excludes the assembled per-run system prompt and prompt context, images, and server-side replay state (reasoning and signed thinking blocks are stripped from client serializations), so actual usage can be higher and the popover discloses that. The stored `session.systemPrompt` field is not counted: the loop and history builder never read it. When compaction has run, its persisted summary message renders as an expandable "Compacted context" card in the transcript.
 
 ## Provider adapters
 

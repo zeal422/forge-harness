@@ -340,7 +340,7 @@ export const ToolCard = memo(function ToolCard({
         <div className="border-line border-t px-3 py-3">
           <div className="grid gap-3">
             <div>
-              <p className="text-muted-2 mb-1 font-mono text-[9px] tracking-widest uppercase">
+              <p className="text-muted-2 mb-1.5 font-mono text-[10px] tracking-widest uppercase">
                 Arguments
               </p>
               <pre className="max-h-40 overflow-auto rounded bg-[#0a0e13] p-2 font-mono text-[10px] leading-relaxed text-[#c8d3de]">
@@ -349,7 +349,7 @@ export const ToolCard = memo(function ToolCard({
             </div>
             {diff ? (
               <div>
-                <p className="text-muted-2 mb-1 font-mono text-[9px] tracking-widest uppercase">
+                <p className="text-muted-2 mb-1.5 font-mono text-[10px] tracking-widest uppercase">
                   Changes
                 </p>
                 <DiffView diff={diff} />
@@ -357,7 +357,7 @@ export const ToolCard = memo(function ToolCard({
             ) : null}
             {subagentLogs?.length ? (
               <div>
-                <p className="text-muted-2 mb-1 font-mono text-[9px] tracking-widest uppercase">
+                <p className="text-muted-2 mb-1.5 font-mono text-[10px] tracking-widest uppercase">
                   Subagent activity
                 </p>
                 <div className="space-y-1">
@@ -371,7 +371,7 @@ export const ToolCard = memo(function ToolCard({
             ) : null}
             {resultText ? (
               <div>
-                <p className="text-muted-2 mb-1 font-mono text-[9px] tracking-widest uppercase">
+                <p className="text-muted-2 mb-1.5 font-mono text-[10px] tracking-widest uppercase">
                   Result
                 </p>
                 <pre

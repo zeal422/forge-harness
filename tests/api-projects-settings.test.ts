@@ -9,6 +9,7 @@ import {
   DELETE as deleteProjectRoute,
 } from '@/app/api/projects/[id]/route';
 import { GET as browseProjects } from '@/app/api/projects/browse/route';
+import { POST as purgeProjectRoute } from '@/app/api/projects/[id]/purge/route';
 import { GET as getSettings, PATCH as patchSettings } from '@/app/api/settings/route';
 import { GET as getConfig } from '@/app/api/config/route';
 import { POST as createSession } from '@/app/api/sessions/route';
@@ -254,6 +255,72 @@ describe('project routes', () => {
         .listSessions()
         .some((item) => item.projectId === project.project.id),
     ).toBe(false);
+  });
+
+  it('purge deletes the project and its sessions but never folder files', async () => {
+    const project = getStore().createProject({ name: 'Alpha', path: folderA });
+    const other = getStore().createProject({ name: 'Beta', path: folderB });
+    const marker = path.join(folderA, 'keep.txt');
+    fs.writeFileSync(marker, 'precious');
+    const doomed = getStore().createSession({
+      projectId: project.id,
+      workspacePath: folderA,
+    });
+    const spared = getStore().createSession({ projectId: other.id, workspacePath: folderB });
+    const ctx = { params: Promise.resolve({ id: project.id }) };
+
+    const res = await purgeProjectRoute(jsonRequest('http://localhost', 'POST', {}), ctx);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, deletedSessionIds: [doomed.id] });
+    expect(getStore().getProject(project.id)).toBeNull();
+    expect(getStore().getSession(doomed.id)).toBeNull();
+    expect(getStore().getSession(spared.id)?.projectId).toBe(other.id);
+    expect(fs.existsSync(marker)).toBe(true);
+  });
+
+  it('purge returns 404 for a missing project', async () => {
+    const ctx = { params: Promise.resolve({ id: 'missing' }) };
+    const res = await purgeProjectRoute(jsonRequest('http://localhost', 'POST', {}), ctx);
+    expect(res.status).toBe(404);
+  });
+
+  it('purge refuses while a run is active in the project folder', async () => {
+    const project = getStore().createProject({ name: 'Alpha', path: folderA });
+    const session = getStore().createSession({
+      projectId: project.id,
+      workspacePath: folderA,
+    });
+    const ctx = { params: Promise.resolve({ id: project.id }) };
+    const registry = getRunRegistry();
+    registry.start(session.id, 'active-run', folderA);
+    try {
+      const res = await purgeProjectRoute(jsonRequest('http://localhost', 'POST', {}), ctx);
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.code).toBe('project-workspace-busy');
+      expect(getStore().getProject(project.id)?.id).toBe(project.id);
+      expect(getStore().getSession(session.id)).not.toBeNull();
+    } finally {
+      registry.finish(session.id, 'completed');
+    }
+  });
+
+  it('purge refuses on a claimed run_owner even without a registered run', async () => {
+    const project = getStore().createProject({ name: 'Alpha', path: folderA });
+    const session = getStore().createSession({
+      projectId: project.id,
+      workspacePath: folderA,
+    });
+    expect(getStore().claimSessionRun(session.id, {}, 'owner-1')).toBe(true);
+    const ctx = { params: Promise.resolve({ id: project.id }) };
+
+    const res = await purgeProjectRoute(jsonRequest('http://localhost', 'POST', {}), ctx);
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe('project-workspace-busy');
+    expect(getStore().getProject(project.id)?.id).toBe(project.id);
+    expect(getStore().getSession(session.id)?.status).toBe('running');
   });
 
   it('browses directories only and rejects hostile paths', async () => {

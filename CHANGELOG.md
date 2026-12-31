@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- The new-session project picker can delete a project permanently: a trash button per project opens a themed confirmation warning that the project and all sessions in it will be permanently deleted (folders and files on disk are not touched). This is distinct from unregistering in Settings, which keeps sessions detached in their folder. Purge refuses with a conflict while any run owns a session in the project. Project rows are full-width cards with the delete button inside the card at the right edge, and the last-used and pinned badges are centered in the row.
+
+### Changed
+
+- The composer context meter is now a visible, tappable pill ("Context N% used") with a popover breakdown. The headline percent is against Forge's history budget before auto-compaction (160,000 characters, about 40k estimated tokens), because that is the limit sessions actually hit; the model's documented window is shown as a secondary bar when known. The estimate counts the stored transcript at about 4 characters per token (user and assistant messages, tool calls, and tool results, mirroring the history the next run sends) and excludes the assembled system prompt, per-run prompt context, images, and server-side replay state, which the popover discloses.
+- Shell surfaces (composer, sidebar, run panel, chat, tool cards, and shared pills/selects) have more air and larger secondary text: secondary and label text is at least 10px, pills and badges get more padding, select triggers and option rows are taller, and the composer footer is one compact row (path chip beside the context pill, hint copy removed) instead of one run-on wrapped line. Sidebar session rows are deliberate two-line rows: status, title, time, and message count on the first line, and the model alone on the second line where it truncates cleanly instead of wrapping.
+- Session delete and project unregister now ask through a themed in-app confirmation dialog (focus starts on Cancel, Escape or backdrop cancels, focus returns to the trigger) instead of the browser's native confirm. The two discard-changes prompts remain native dialogs for now. The dialog caps its height to the viewport and scrolls internally so its controls stay reachable on short screens.
+
+### Fixed
+
+- When the replacement session fails to load after a delete, the error toast now shows and the composer resets to saved defaults (previously both were skipped).
+- Deleting a session whose load failed, or purging a project containing one, now clears the stale load-error banner and loads the remaining replacement session instead of leaving the deleted session selected.
+- Deleting the committed session while another session is still loading no longer cancels that pending switch, Add folder and Start stay blocked while a project removal is in flight, and a post-purge local cleanup failure now reports that the project was deleted instead of a generic failure.
+
 ## [0.3.9] - 2026-12-29
 
 ### Changed

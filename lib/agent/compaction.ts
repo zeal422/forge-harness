@@ -1,10 +1,11 @@
 import type { AgentMessage, LLMClient } from './types';
 import { SUMMARIZER_PROMPT } from './prompts';
+import { DEFAULT_MAX_HISTORY_CHARS } from '../utils';
 
 export type Summarizer = (messages: AgentMessage[], signal?: AbortSignal) => Promise<string>;
 
-/** Character-history budget shared by automatic and manual compaction. */
-export const DEFAULT_MAX_HISTORY_CHARS = 160_000;
+/** Re-exported so existing server imports keep one source of truth in lib/utils. */
+export { DEFAULT_MAX_HISTORY_CHARS };
 
 export type CompactionOverBudgetReason =
   'preflight-over-budget' | 'post-summary-over-budget' | 'trim-over-budget';

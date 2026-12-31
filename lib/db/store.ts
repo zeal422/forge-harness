@@ -72,7 +72,9 @@ import {
   getProject,
   getProjectByPath,
   listProjects,
+  purgeProject,
   updateProject,
+  type ProjectPurgeResult,
 } from './repositories/projects';
 import {
   getAppSettings,
@@ -395,6 +397,9 @@ export class HarnessStore {
   /** Unregisters project metadata only; sessions keep their folder snapshot. */
   deleteProject(id: string): boolean {
     return deleteProject(this.db, id);
+  }
+  purgeProject(id: string): ProjectPurgeResult {
+    return purgeProject(this.db, id);
   }
   getAppSettings(): StoredAppSettings {
     return getAppSettings(this.db);

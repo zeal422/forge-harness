@@ -186,7 +186,7 @@ export const ChatView = memo(function ChatView({
 
           {run.compaction ? (
             <div className="border-warn/25 bg-warn/[0.05] rounded-lg border px-3 py-2">
-              <p className="text-warn font-mono text-[9px] tracking-widest uppercase">
+              <p className="text-warn font-mono text-[10px] tracking-widest uppercase">
                 Context compacted
               </p>
               <p className="text-muted mt-1 line-clamp-3 text-[11px] leading-relaxed">

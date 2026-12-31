@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  deleteSessionConfirmMessage,
+  sessionDeleteCopy,
   isSessionWorkspaceProtected,
   sessionDeleteFailureMessage,
 } from '@/lib/client/workspace-delete';
@@ -48,9 +48,11 @@ describe('session workspace protection wording', () => {
       workspacePath: '/tmp/project-a',
     });
     expect(isSessionWorkspaceProtected(detached, [detached], [], ROOT)).toBe(true);
-    expect(deleteSessionConfirmMessage('Detached', true)).toBe(
-      'Delete session "Detached"? Its folder and files stay on disk.',
-    );
+    expect(sessionDeleteCopy('Detached', true)).toEqual({
+      title: 'Delete session "Detached"?',
+      description:
+        'This cannot be undone. The session will be permanently deleted, but its folder and files stay on disk.',
+    });
   });
 
   it('protects a scratch session referenced by a nested project folder', () => {
@@ -80,9 +82,11 @@ describe('session workspace protection wording', () => {
     expect(isSessionWorkspaceProtected(scratch, [scratch], [project('parent', ROOT)], ROOT)).toBe(
       false,
     );
-    expect(deleteSessionConfirmMessage('Scratch', false)).toBe(
-      'Delete session "Scratch" and its workspace?',
-    );
+    expect(sessionDeleteCopy('Scratch', false)).toEqual({
+      title: 'Delete session "Scratch"?',
+      description:
+        'This cannot be undone. The session and its workspace folder and files will be permanently deleted.',
+    });
   });
 
   it('handles root, relative, backslash, and normalized path spellings', () => {

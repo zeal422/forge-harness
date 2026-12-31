@@ -669,8 +669,8 @@ test('an expansion resolving during a held DELETE sends nothing and deletion com
   await inFlight;
 
   const deletion = await holdDelete(page, a.sessionId, true);
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: `Delete ${titleA}` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
   await deletion.inFlight;
 
   release();
@@ -708,8 +708,8 @@ test('an expansion resolving during a failed DELETE restores the draft in the ke
   await inFlight;
 
   const deletion = await holdDelete(page, sessionId, false);
-  page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: `Delete ${title}` }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete session' }).click();
   await deletion.inFlight;
 
   release();

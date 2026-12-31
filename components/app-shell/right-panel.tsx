@@ -31,7 +31,7 @@ export const RightPanel = memo(function RightPanel({
   workspaceVersion,
   visible,
   running,
-  onDelete,
+  onRequestDelete,
   onCloseMobile,
   workspacePath,
   projectName,
@@ -49,7 +49,7 @@ export const RightPanel = memo(function RightPanel({
   /** Whether this panel is actually on screen; hidden panels must not fetch. */
   visible: boolean;
   running: boolean;
-  onDelete: (id: string) => void;
+  onRequestDelete: (session: SessionDetail, workspaceProtected: boolean) => void;
   onCloseMobile: () => void;
   workspacePath?: string;
   projectName?: string | null;
@@ -135,7 +135,7 @@ export const RightPanel = memo(function RightPanel({
               config={config}
               editor={editor}
               running={running}
-              onDelete={onDelete}
+              onRequestDelete={onRequestDelete}
               workspacePath={workspacePath}
               projectName={projectName}
               workspaceProtected={isSessionWorkspaceProtected(

@@ -46,7 +46,8 @@ export function Select({
   title,
   ariaLabel,
   id,
-  size = 'sm',
+  // Default md (36px) matches composer controls; dense panels pass sm.
+  size = 'md',
   align = 'left',
 }: SelectProps) {
   const [open, setOpen] = useState(false);
@@ -255,8 +256,8 @@ export function Select({
       return;
     }
     if (rootRef.current) {
-      // Option rows are 28px tall; 10px covers menu padding and borders.
-      const estimated = Math.min(MENU_MAX_HEIGHT, options.length * 28 + 10);
+      // Option rows are 32px tall; 14px covers menu padding and borders.
+      const estimated = Math.min(MENU_MAX_HEIGHT, options.length * 32 + 14);
       const next = computePlacement(rootRef.current.getBoundingClientRect(), estimated);
       setPlacement(next.placement);
       setMenuMaxHeight(next.maxHeight);
@@ -266,7 +267,8 @@ export function Select({
 
   const selectedOption = options.find((option) => option.value === value);
   const visibleOptions = filterable ? filterSelectOptions(options, filterQuery) : options;
-  const triggerSize = size === 'sm' ? 'h-7 px-2 text-[10px]' : 'h-8 px-2.5 text-xs';
+  const triggerSize =
+    size === 'sm' ? 'h-8 px-2.5 text-[11px]' : 'h-8 px-2.5 text-[11px] sm:h-9 sm:px-3 sm:text-xs';
 
   const moveFocus = (event: KeyboardEvent<HTMLButtonElement>) => {
     const buttons = Array.from(
@@ -356,7 +358,7 @@ export function Select({
                   onChange={(event) => setFilterQuery(event.target.value)}
                   onKeyDown={onFilterKeyDown}
                   placeholder="Search..."
-                  className="border-line bg-surface-2 text-fg placeholder:text-muted-2 focus-visible:ring-lime/50 h-8 w-full rounded-md border pr-2 pl-7 text-xs focus-visible:ring-2 focus-visible:outline-none"
+                  className="border-line bg-surface-2 text-fg placeholder:text-muted-2 focus-visible:ring-lime/50 h-9 w-full rounded-md border pr-2 pl-7 text-xs focus-visible:ring-2 focus-visible:outline-none"
                 />
               </div>
             </div>
@@ -365,7 +367,7 @@ export function Select({
             ref={listboxRef}
             role="listbox"
             aria-label={ariaLabel}
-            className="min-h-0 flex-1 overflow-y-auto py-1"
+            className="min-h-0 flex-1 overflow-y-auto py-1.5"
           >
             {visibleOptions.map((option) => {
               const isSelected = option.value === value;
@@ -390,7 +392,7 @@ export function Select({
                       selectOption(option.value);
                     }}
                     className={cx(
-                      'flex w-full items-center justify-between gap-3 px-2.5 py-1.5 text-left text-xs transition-colors',
+                      'flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors',
                       isSelected
                         ? 'bg-lime font-semibold text-[#0b0e05]'
                         : 'hover:bg-lime/10 hover:text-fg text-[#c4d0db]',
@@ -401,7 +403,7 @@ export function Select({
                       {option.hint ? (
                         <span
                           className={cx(
-                            'font-mono text-[9px]',
+                            'font-mono text-[10px]',
                             isSelected ? 'text-[#0b0e05]/70' : 'text-muted-2',
                           )}
                         >

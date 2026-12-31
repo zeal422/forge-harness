@@ -20,6 +20,7 @@ import {
 import type { AppConfig } from '@/lib/client/types';
 import type { ProjectRecord } from '@/lib/types';
 import { cx } from '@/lib/utils';
+import { hasOpenAlertDialog } from '@/lib/client/modal-layer';
 import { Button } from '../ui';
 import { SettingsGeneral, SettingsModels, SettingsRuntime } from './settings-defaults';
 import { SettingsProjects } from './settings-projects';
@@ -86,6 +87,7 @@ export function SettingsWindow({
   onClose,
   onConfigChanged,
   onProjectsChanged,
+  projectRemoval,
 }: {
   section: SettingsSectionId;
   config: AppConfig;
@@ -95,6 +97,10 @@ export function SettingsWindow({
   onClose: () => void;
   onConfigChanged: () => void;
   onProjectsChanged: () => void;
+  projectRemoval: {
+    removeProject: (project: ProjectRecord, mode: 'unregister' | 'purge') => Promise<string[]>;
+    removingIds: readonly string[];
+  };
 }) {
   const [query, setQuery] = useState('');
   const [activeResult, setActiveResult] = useState(0);
@@ -120,6 +126,7 @@ export function SettingsWindow({
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     panel?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
+      if (hasOpenAlertDialog()) return;
       if (event.key === 'Escape') {
         // Escape with a live search query clears the search first; only a
         // second Escape (query empty) closes the window.
@@ -388,6 +395,7 @@ export function SettingsWindow({
               <SettingsProjects
                 projectsEnabled={config.projectsEnabled !== false}
                 onChanged={onProjectsChanged}
+                projectRemoval={projectRemoval}
               />
             ) : (
               <SettingsRuntime config={config} projectCount={activeProjectCount} />
